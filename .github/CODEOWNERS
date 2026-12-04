@@ -1,13 +1,13 @@
-# The operator reviews every change to these before it reaches production.
-# Replace @almithani with the operator's GitHub username if it differs.
+# An operator reviews every change to these before it reaches production.
+# Operators: either one can approve. Replace or add GitHub usernames as operators change.
 # src/, seed/, tests/, TESTS.md and TODO.md are intentionally unowned.
-/AGENTS.md         @almithani
-/CLAUDE.md         @almithani
-/.agent/           @almithani
-/.claude/          @almithani
-/.github/          @almithani
-/scripts/          @almithani
-/migrations/       @almithani
-/astro.config.mjs  @almithani
-/wrangler.jsonc    @almithani
-/package.json      @almithani
+/AGENTS.md         @almithani @nynysaf
+/CLAUDE.md         @almithani @nynysaf
+/.agent/           @almithani @nynysaf
+/.claude/          @almithani @nynysaf
+/.github/          @almithani @nynysaf
+/scripts/          @almithani @nynysaf
+/migrations/       @almithani @nynysaf
+/astro.config.mjs  @almithani @nynysaf
+/wrangler.jsonc    @almithani @nynysaf
+/package.json      @almithani @nynysaf
