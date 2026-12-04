@@ -923,6 +923,15 @@ export async function getOrCreateDmThread(userA: number, userB: number): Promise
   return thread.id;
 }
 
+export async function isThreadParticipant(threadId: number, userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM steward_thread_participants WHERE thread_id = ? AND user_id = ?`,
+  )
+    .bind(threadId, userId)
+    .first();
+  return Boolean(row);
+}
+
 export async function addStewardMessage(threadId: number, fromUserId: number, body: string): Promise<void> {
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   await env.DB.prepare(

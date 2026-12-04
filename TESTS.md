@@ -50,3 +50,5 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Local preview seeds a demo network with stewards, partners, and connections visible on the map. (tests/stewards-platform.spec.ts)
 - [manual] Dashboard sections use even spacing (one gap between panels; Events today / Upcoming share the same inner gap; Commons is full-width).
 - [auto] Circles page has All circles tabs and embeds a circles map; official-link nominate UI is hidden for now but the API still works. (tests/stewards-platform.spec.ts)
+- [auto] A display name containing "</script>" can't inject a script into the network or circle map pages; the embedded data still loads. (tests/stewards-platform.spec.ts)
+- [auto] Only people in a private conversation can post to it; anyone else gets "not found". (tests/stewards-platform.spec.ts)

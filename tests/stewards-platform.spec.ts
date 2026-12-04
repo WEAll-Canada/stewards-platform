@@ -705,3 +705,70 @@ test("circle map page embeds graph data and official link API still works", asyn
   // 200 if newly set/refreshed, 400 if already active from seed
   expect([200, 400]).toContain(nominate.status());
 });
+
+test("a display name with </script> can't inject a script into the network or circle maps", async ({ request }) => {
+  const evil = 'Theo</script><script>window.__xss=1</script>';
+  const cookie = await login(request, "theo@demo.weall.local");
+  const res = await request.post("/api/profile", {
+    headers: { cookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      display_name: evil,
+      bio: "",
+      location: "",
+      partner_org: "",
+      visibility: "stewards",
+      allow_directory: true,
+      allow_messages: true,
+      email_updates: true,
+      profile_type: "steward",
+      contact_links: "theo@demo.weall.local",
+      regions: "Ontario",
+      map_address: "",
+      sector: "Network",
+      sector_other: "",
+      interests: ["Community Economics"],
+      interest_other: "",
+      about: "Testing escaping.",
+    },
+  });
+  expect(res.status()).toBe(200);
+
+  for (const [path, id] of [
+    ["/stewards/network", "network-data"],
+    ["/stewards/circles", "circle-map-data"],
+  ]) {
+    const page = await request.get(path, { headers: { cookie } });
+    expect(page.status()).toBe(200);
+    const html = await page.text();
+    expect(html).not.toContain("<script>window.__xss=1</script>");
+    // The embedded JSON still parses and keeps the name exactly as typed.
+    const json = html.match(new RegExp(`<script id="${id}"[^>]*>([\\s\\S]*?)</script>`))?.[1] ?? "";
+    expect(JSON.parse(json)).toBeTruthy();
+    if (id === "network-data") {
+      expect(JSON.parse(json).nodes.some((n: { name: string }) => n.name === evil)).toBe(true);
+    }
+  }
+});
+
+test("only people in a conversation can post to it", async ({ request }) => {
+  const maya = await login(request, "maya@demo.weall.local");
+  const first = await request.post("/api/messages/steward", {
+    headers: { cookie: maya, "Content-Type": "application/json", ...asVisitor() },
+    data: { toUserId: 101, body: "Hi Samir, private note." },
+  });
+  expect(first.status()).toBe(200);
+  const { threadId } = await first.json();
+
+  const elena = await login(request, "elena@demo.weall.local");
+  const intrude = await request.post("/api/messages/steward", {
+    headers: { cookie: elena, "Content-Type": "application/json", ...asVisitor() },
+    data: { threadId, body: "I should not be able to post here." },
+  });
+  expect(intrude.status()).toBe(404);
+
+  const reply = await request.post("/api/messages/steward", {
+    headers: { cookie: maya, "Content-Type": "application/json", ...asVisitor() },
+    data: { threadId, body: "Follow-up in my own conversation." },
+  });
+  expect(reply.status()).toBe(200);
+});

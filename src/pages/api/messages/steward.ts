@@ -1,6 +1,12 @@
 import type { APIRoute } from "astro";
 import { currentUser } from "../../../lib/auth";
-import { addStewardMessage, getOrCreateDmThread, getUserById, userCanMessage } from "../../../lib/db";
+import {
+  addStewardMessage,
+  getOrCreateDmThread,
+  getUserById,
+  isThreadParticipant,
+  userCanMessage,
+} from "../../../lib/db";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
@@ -38,6 +44,9 @@ export const POST: APIRoute = async ({ request }) => {
       return Response.json({ error: "That steward is not accepting messages." }, { status: 403 });
     }
     threadId = await getOrCreateDmThread(user.id, toUserId);
+  } else if (!(await isThreadParticipant(threadId, user.id))) {
+    // Only people in a conversation can post to it.
+    return Response.json({ error: "Conversation not found." }, { status: 404 });
   }
 
   await addStewardMessage(threadId, user.id, text);
