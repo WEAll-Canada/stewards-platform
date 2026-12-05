@@ -40,6 +40,6 @@
     "fsevents": false
   },
   "config": {
-    "stagingUrl": "https://weall-staging.almithani.workers.dev"
+    "stagingUrl": "https://weall-staging.weallcanada.workers.dev"
   }
 }
