@@ -153,8 +153,9 @@ test("circles nav lists memberships and circle detail pages open", async ({ requ
   const html = await dash.text();
   expect(html).toContain('data-circles-nav');
   expect(html).toMatch(/\/stewards\/circles\/[a-z0-9-]+/);
-  expect(html).toContain("Events today");
-  expect(html).toContain("Upcoming");
+  expect(html).toContain("What’s new");
+  expect(html).toContain("Events");
+  expect(html).toContain("events-rail");
 
   const allCircles = await request.get("/stewards/circles", { headers: { cookie } });
   expect(allCircles.status()).toBe(200);
@@ -595,16 +596,53 @@ test("demo network seed includes stewards, partners, and connections", async ({ 
   expect(html).toContain("Green Futures Collective");
 });
 
-test("dashboard shows bento panels for messages, commons, and events", async ({ request }) => {
+test("dashboard shows What’s new feed and events rail", async ({ request }) => {
   const cookie = await login(request, "alex@weallcanada.local");
   const page = await request.get("/stewards/dashboard", { headers: { cookie } });
   expect(page.status()).toBe(200);
   const html = await page.text();
-  expect(html).toContain("dash-bento");
-  expect(html).toContain("From the Commons");
-  expect(html).toContain("Messages");
-  expect(html).toContain("Events today");
-  expect(html).toContain("Knowledge Commons");
+  expect(html).toContain("dash-layout");
+  expect(html).toContain("What’s new");
+  expect(html).toContain("feed-panel");
+  expect(html).toContain("events-rail");
+  expect(html).toContain("Events");
+  expect(html).toContain("Welcome to the Stewards dashboard feed");
+  expect(html).toContain("feed-card");
+});
+
+test("admin can publish a network update for the dashboard feed", async ({ request }) => {
+  const adminCookie = await login(request, "admin@weallcanada.local");
+  const blocked = await login(request, "alex@weallcanada.local").then(async (cookie) =>
+    request.post("/api/admin/network-updates", {
+      headers: { cookie, "Content-Type": "application/json", ...asVisitor() },
+      data: { action: "create", title: "Nope", body: "Stewards cannot post.", publish: true },
+    }),
+  );
+  expect(blocked.status()).toBe(403);
+
+  const create = await request.post("/api/admin/network-updates", {
+    headers: { cookie: adminCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      action: "create",
+      title: "Test Alliance update",
+      body: "Published from automated test.",
+      publish: true,
+    },
+  });
+  expect(create.status()).toBe(200);
+  const created = await create.json();
+  expect(created.ok).toBe(true);
+  expect(created.id).toBeTruthy();
+
+  const adminPage = await request.get("/stewards/admin/updates", { headers: { cookie: adminCookie } });
+  expect(adminPage.status()).toBe(200);
+  const adminHtml = await adminPage.text();
+  expect(adminHtml).toContain("Test Alliance update");
+  expect(adminHtml).toContain('id="tab-updates"');
+
+  const dash = await request.get("/stewards/dashboard", { headers: { cookie: adminCookie } });
+  expect(dash.status()).toBe(200);
+  expect(await dash.text()).toContain("Test Alliance update");
 });
 
 test("interest matching finds stewards by topic and network map renders", async ({ request }) => {
@@ -652,8 +690,9 @@ test("dashboard and connect first-pass feedback", async ({ request }) => {
   expect(dash.status()).toBe(200);
   const dashHtml = await dash.text();
   expect(dashHtml).not.toContain("Stewards home");
-  expect(dashHtml).toContain("events-upcoming");
-  expect(dashHtml).toMatch(/directory<\/a>,\s/);
+  expect(dashHtml).toContain("events-rail");
+  expect(dashHtml).toContain("What’s new");
+  expect(dashHtml).not.toContain("dash-bento");
 
   await request.post("/api/connections", {
     headers: { cookie, "Content-Type": "application/json", ...asVisitor() },

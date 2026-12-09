@@ -32,6 +32,12 @@
   --circle-liberating: var(--color-orange);
   --circle-grassroots: var(--color-green);
 
+  /* Dashboard “What’s new” feed accents */
+  --feed-message: var(--color-cyan);
+  --feed-commons: var(--color-green);
+  --feed-network: var(--color-blue);
+  --feed-alliance: var(--color-ink);
+
   --font-display: "Rubik Mono One", Calibri, "Lucida Grande", sans-serif;
   --font-sans: Lato, Calibri, "Lucida Grande", sans-serif;
   --font-ui: Nunito, Lato, sans-serif;

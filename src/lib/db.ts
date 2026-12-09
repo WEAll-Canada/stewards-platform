@@ -2066,6 +2066,7 @@ export type EventRow = {
   location: string;
   visibility: string;
   circle_name: string | null;
+  circle_color_token: string | null;
   rsvp: string | null;
   going_count: number;
   interested_count: number;
@@ -2076,7 +2077,7 @@ export type EventRow = {
 export async function listEventsForUser(userId: number): Promise<EventRow[]> {
   const { results } = await env.DB.prepare(
     `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
-            c.name AS circle_name, r.status AS rsvp,
+            c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
             (SELECT COUNT(*) FROM event_rsvps g WHERE g.event_id = e.id AND g.status = 'going') AS going_count,
             (SELECT COUNT(*) FROM event_rsvps i WHERE i.event_id = e.id AND i.status = 'interested') AS interested_count,
             (SELECT COUNT(*) FROM event_rsvps m WHERE m.event_id = e.id AND m.status = 'maybe') AS maybe_count
@@ -2676,35 +2677,345 @@ export async function setSiteSettings(
   });
 }
 
+export type NetworkUpdateRow = {
+  id: number;
+  title: string;
+  body: string;
+  created_by: number | null;
+  created_by_name: string;
+  created_at: string;
+  published_at: string | null;
+  expires_at: string | null;
+};
+
+export async function listPublishedNetworkUpdates(limit = 8): Promise<NetworkUpdateRow[]> {
+  const now = nowIso();
+  const { results } = await env.DB.prepare(
+    `SELECT n.id, n.title, n.body, n.created_by, n.created_at, n.published_at, n.expires_at,
+            COALESCE(NULLIF(p.display_name, ''), u.email, 'Admin') AS created_by_name
+     FROM network_updates n
+     LEFT JOIN users u ON u.id = n.created_by
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE n.published_at IS NOT NULL
+       AND n.published_at <= ?
+       AND (n.expires_at IS NULL OR n.expires_at > ?)
+     ORDER BY n.published_at DESC, n.id DESC
+     LIMIT ?`,
+  )
+    .bind(now, now, limit)
+    .all<NetworkUpdateRow>();
+  return results;
+}
+
+export async function listNetworkUpdatesAdmin(limit = 50): Promise<NetworkUpdateRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT n.id, n.title, n.body, n.created_by, n.created_at, n.published_at, n.expires_at,
+            COALESCE(NULLIF(p.display_name, ''), u.email, 'Admin') AS created_by_name
+     FROM network_updates n
+     LEFT JOIN users u ON u.id = n.created_by
+     LEFT JOIN profiles p ON p.user_id = u.id
+     ORDER BY COALESCE(n.published_at, n.created_at) DESC, n.id DESC
+     LIMIT ?`,
+  )
+    .bind(limit)
+    .all<NetworkUpdateRow>();
+  return results;
+}
+
+export async function createNetworkUpdate(input: {
+  title: string;
+  body: string;
+  createdBy: number;
+  publish: boolean;
+}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
+  const title = input.title.trim().slice(0, 160);
+  const body = input.body.trim().slice(0, 4000);
+  if (!title) return { ok: false, error: "Title is required." };
+  if (!body) return { ok: false, error: "Body is required." };
+  const stamp = nowIso();
+  const publishedAt = input.publish ? stamp : null;
+  const row = await env.DB.prepare(
+    `INSERT INTO network_updates (title, body, created_by, created_at, published_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, NULL)
+     RETURNING id`,
+  )
+    .bind(title, body, input.createdBy, stamp, publishedAt)
+    .first<{ id: number }>();
+  if (!row) return { ok: false, error: "Could not create update." };
+  await logActivity({
+    actorId: input.createdBy,
+    action: input.publish ? "network_update.published" : "network_update.drafted",
+    subjectType: "network_update",
+    subjectId: String(row.id),
+    detail: title,
+  });
+  return { ok: true, id: row.id };
+}
+
+export async function setNetworkUpdatePublished(
+  id: number,
+  publish: boolean,
+  actorId: number,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!Number.isFinite(id)) return { ok: false, error: "Missing update." };
+  const existing = await env.DB.prepare(`SELECT id, title FROM network_updates WHERE id = ?`)
+    .bind(id)
+    .first<{ id: number; title: string }>();
+  if (!existing) return { ok: false, error: "Update not found." };
+  const publishedAt = publish ? nowIso() : null;
+  await env.DB.prepare(`UPDATE network_updates SET published_at = ? WHERE id = ?`)
+    .bind(publishedAt, id)
+    .run();
+  await logActivity({
+    actorId,
+    action: publish ? "network_update.published" : "network_update.unpublished",
+    subjectType: "network_update",
+    subjectId: String(id),
+    detail: existing.title,
+  });
+  return { ok: true };
+}
+
+export type DashboardActivityKind = "message" | "commons" | "circle" | "network" | "alliance";
+
+export type DashboardActivityItem = {
+  kind: DashboardActivityKind;
+  at: string;
+  title: string;
+  body: string;
+  href: string;
+  accent: string;
+  meta: {
+    threadId?: number;
+    unread?: boolean;
+    circleSlug?: string;
+    circleName?: string;
+    members?: { name: string; avatar: string }[];
+    updateId?: number;
+  };
+};
+
 export type DashboardBundle = {
+  activity: DashboardActivityItem[];
   threads: { id: number; other_name: string; preview: string; last_message_at: string }[];
   commons: { id: number; title: string; summary: string }[];
+  unreadMessageCount: number;
   pendingApplications: number;
   pendingCircleJoins: number;
 };
 
+function circleAccent(token: string): string {
+  const map: Record<string, string> = {
+    central: "var(--circle-central)",
+    knowledge: "var(--circle-knowledge)",
+    policy: "var(--circle-policy)",
+    liberating: "var(--circle-liberating)",
+    grassroots: "var(--circle-grassroots)",
+  };
+  return map[token] ?? "var(--color-cyan)";
+}
+
+/** Pure helper: newest-first sort for dashboard activity (exported for tests). */
+export function sortDashboardActivity(
+  items: DashboardActivityItem[],
+): DashboardActivityItem[] {
+  return [...items].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}
+
 export async function getDashboardBundle(userId: number, isAdmin: boolean): Promise<DashboardBundle> {
-  const threads = (await listStewardThreads(userId)).slice(0, 4).map((t) => ({
+  const allThreads = await listStewardThreads(userId);
+  const threads = allThreads.slice(0, 8).map((t) => ({
     id: t.id,
     other_name: t.other_name,
     preview: t.preview,
     last_message_at: t.last_message_at,
   }));
+
+  const activity: DashboardActivityItem[] = [];
+  let unreadMessageCount = 0;
+
+  for (const t of allThreads.slice(0, 8)) {
+    const last = await env.DB.prepare(
+      `SELECT from_user_id FROM steward_messages
+       WHERE thread_id = ?
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+    )
+      .bind(t.id)
+      .first<{ from_user_id: number }>();
+    const unread = !!last && last.from_user_id !== userId;
+    if (unread) unreadMessageCount += 1;
+    activity.push({
+      kind: "message",
+      at: t.last_message_at,
+      title: t.other_name,
+      body: t.preview || "No messages yet",
+      href: `/stewards/messages?thread=${t.id}`,
+      accent: "var(--feed-message)",
+      meta: { threadId: t.id, unread },
+    });
+  }
+
   let commons: { id: number; title: string; summary: string }[] = [];
   try {
-    commons = (await listKnowledgeItems("")).slice(0, 3).map((k) => ({
+    const knowledge = await listKnowledgeItems("");
+    commons = knowledge.slice(0, 3).map((k) => ({
       id: k.id,
       title: k.title,
       summary: k.summary,
     }));
+    for (const k of knowledge.slice(0, 6)) {
+      activity.push({
+        kind: "commons",
+        at: k.created_at,
+        title: k.title,
+        body: k.summary || "New Commons resource",
+        href: "/stewards/commons",
+        accent: "var(--feed-commons)",
+        meta: {},
+      });
+    }
   } catch {
     commons = [];
   }
+
+  try {
+    const { results: decisions } = await env.DB.prepare(
+      `SELECT cd.id, cd.title, cd.detail, cd.decided_at,
+              c.slug AS circle_slug, c.name AS circle_name, c.color_token
+       FROM circle_decisions cd
+       JOIN circles c ON c.id = cd.circle_id
+       WHERE cd.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?)
+       ORDER BY cd.decided_at DESC, cd.id DESC
+       LIMIT 8`,
+    )
+      .bind(userId)
+      .all<{
+        id: number;
+        title: string;
+        detail: string;
+        decided_at: string;
+        circle_slug: string;
+        circle_name: string;
+        color_token: string;
+      }>();
+    for (const d of decisions) {
+      activity.push({
+        kind: "circle",
+        at: d.decided_at,
+        title: d.circle_name,
+        body: d.title + (d.detail ? ` — ${d.detail}` : ""),
+        href: `/stewards/circles/${d.circle_slug}`,
+        accent: circleAccent(d.color_token),
+        meta: { circleSlug: d.circle_slug, circleName: d.circle_name },
+      });
+    }
+  } catch {
+    /* decisions table may be empty */
+  }
+
+  try {
+    const { results: resources } = await env.DB.prepare(
+      `SELECT cr.id, cr.title, cr.note, cr.created_at,
+              c.slug AS circle_slug, c.name AS circle_name, c.color_token
+       FROM circle_resources cr
+       JOIN circles c ON c.id = cr.circle_id
+       WHERE cr.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?)
+       ORDER BY cr.created_at DESC, cr.id DESC
+       LIMIT 6`,
+    )
+      .bind(userId)
+      .all<{
+        id: number;
+        title: string;
+        note: string;
+        created_at: string;
+        circle_slug: string;
+        circle_name: string;
+        color_token: string;
+      }>();
+    for (const r of resources) {
+      activity.push({
+        kind: "circle",
+        at: r.created_at,
+        title: r.circle_name,
+        body: r.title + (r.note ? ` — ${r.note}` : ""),
+        href: `/stewards/circles/${r.circle_slug}`,
+        accent: circleAccent(r.color_token),
+        meta: { circleSlug: r.circle_slug, circleName: r.circle_name },
+      });
+    }
+  } catch {
+    /* resources may be empty */
+  }
+
+  try {
+    const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const { results: newcomers } = await env.DB.prepare(
+      `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS name,
+              COALESCE(p.avatar_url, '') AS avatar,
+              u.created_at
+       FROM users u
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.status = 'active' AND u.id != ? AND u.created_at >= ?
+       ORDER BY u.created_at DESC, u.id DESC
+       LIMIT 8`,
+    )
+      .bind(userId, since)
+      .all<{ name: string; avatar: string; created_at: string }>();
+    const n = newcomers.length;
+    if (n > 0) {
+      const names = newcomers.map((m) => m.name);
+      const sayHi =
+        names.length === 1
+          ? `Say hi to ${names[0]}.`
+          : `Say hi to ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}.`;
+      activity.push({
+        kind: "network",
+        at: newcomers[0]?.created_at ?? since,
+        title: n === 1 ? "1 new member joined" : `${n} new members joined`,
+        body: sayHi,
+        href: "/stewards/directory",
+        accent: "var(--feed-network)",
+        meta: {
+          members: newcomers.map((m) => ({ name: m.name, avatar: m.avatar })),
+        },
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    const updates = await listPublishedNetworkUpdates(8);
+    for (const u of updates) {
+      activity.push({
+        kind: "alliance",
+        at: u.published_at ?? u.created_at,
+        title: u.title,
+        body: u.body,
+        href: `/stewards/dashboard#update-${u.id}`,
+        accent: "var(--feed-alliance)",
+        meta: { updateId: u.id },
+      });
+    }
+  } catch {
+    /* network_updates may not exist yet */
+  }
+
+  const capped = sortDashboardActivity(activity).slice(0, 15);
+
   let pendingApplications = 0;
   let pendingCircleJoins = 0;
   if (isAdmin) {
     pendingApplications = (await listPendingApplications()).length;
     pendingCircleJoins = (await listPendingCircleJoins()).length;
   }
-  return { threads, commons, pendingApplications, pendingCircleJoins };
+  return {
+    activity: capped,
+    threads,
+    commons,
+    unreadMessageCount,
+    pendingApplications,
+    pendingCircleJoins,
+  };
 }

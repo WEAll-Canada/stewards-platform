@@ -1,6 +1,6 @@
 ---
 interface Props {
-  active: "approvals" | "people" | "questions" | "agreement" | "activity" | "analytics";
+  active: "approvals" | "people" | "questions" | "agreement" | "updates" | "activity" | "analytics";
 }
 const { active } = Astro.props;
 
@@ -9,6 +9,7 @@ const tabs = [
   { id: "people", href: "/stewards/admin/people", label: "People" },
   { id: "questions", href: "/stewards/admin/questions", label: "Questions" },
   { id: "agreement", href: "/stewards/admin/agreement", label: "Agreement" },
+  { id: "updates", href: "/stewards/admin/updates", label: "Updates" },
   { id: "activity", href: "/stewards/admin/activity", label: "Activity" },
   { id: "analytics", href: "/stewards/admin/analytics", label: "Analytics" },
 ] as const;

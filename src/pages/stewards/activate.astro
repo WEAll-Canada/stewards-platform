@@ -32,14 +32,14 @@ const prefillEmail = (Astro.url.searchParams.get("email") || "").trim().toLowerC
 <Base title="Activate your account" active="activate" user={user}>
   <h1>Activate your account</h1>
   <p class="lede">
-    Already part of WEAll Canada? Use the email we reach you at, agree to the Living Charter, and set a
-    password. If your profile was already brought over, you get access right away.
+    Already part of WEAll Canada? Submit an activation request below and an admin will confirm your
+    access.
   </p>
 
   <ul class="invite-list">
-    <li>Use the same email address we have on file for you</li>
-    <li>Imported members keep their existing profile and connections</li>
-    <li>If you are not in the directory yet, an admin confirms before full access</li>
+    <li>Use the email address we reach you at</li>
+    <li>Direct claiming of imported accounts is temporarily paused until email verification is enabled</li>
+    <li>An admin confirms activation requests before granting full access</li>
   </ul>
 
   <form id="activate-form" class="stack">

@@ -7,3 +7,7 @@ dist/
 test-results/
 playwright-report/
 .DS_Store
+private/
+*.csv
+*.xlsx
+import-*.sql

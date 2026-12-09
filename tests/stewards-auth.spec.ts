@@ -132,7 +132,9 @@ test("migrating steward can activate without the full survey", async ({ request 
   expect(review.status()).toBe(200);
 });
 
-test("imported steward can claim their account via activate", async ({ request }) => {
+test("imported steward cannot claim an account via activate without email verification", async ({
+  request,
+}) => {
   const claimed = await request.post("/api/activate", {
     headers: asVisitor(),
     data: {
@@ -144,14 +146,10 @@ test("imported steward can claim their account via activate", async ({ request }
       turnstileToken: TOKEN,
     },
   });
-  expect(claimed.status()).toBe(200);
+  expect(claimed.status()).toBe(403);
   const body = await claimed.json();
-  expect(body.redirect).toBe("/stewards/dashboard");
-  expect(body.claimed).toBe(true);
-
-  const cookie = claimed.headers()["set-cookie"]?.split(";")[0] ?? "";
-  const dash = await request.get("/stewards/dashboard", { headers: { cookie } });
-  expect(dash.status()).toBe(200);
+  expect(String(body.error)).toMatch(/temporarily disabled/i);
+  expect(claimed.headers()["set-cookie"] ?? "").not.toContain("steward_session=");
 
   const login = await request.post("/api/login", {
     headers: asVisitor(),
@@ -161,7 +159,7 @@ test("imported steward can claim their account via activate", async ({ request }
       turnstileToken: TOKEN,
     },
   });
-  expect(login.status()).toBe(200);
+  expect(login.status()).toBe(401);
 });
 
 test("apply with an existing email points to activate", async ({ request }) => {

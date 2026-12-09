@@ -1,6 +1,6 @@
 import type { APIRoute } from "astro";
 import { hashPassword, startSession } from "../../lib/auth";
-import { claimImportedSteward, createApplicant, findUserByEmail } from "../../lib/db";
+import { createApplicant, findUserByEmail } from "../../lib/db";
 import { checkSubmission } from "../../lib/protect";
 
 const MAX_NAME = 100;
@@ -48,37 +48,19 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return Response.json({ error: "Password must be at least 8 characters." }, { status: 400 });
   }
 
-  const passwordHash = await hashPassword(password);
   const existing = await findUserByEmail(email);
 
   if (existing) {
-    const claimed = await claimImportedSteward({
-      email,
-      passwordHash,
-      displayName: name,
-    });
-    if (!claimed.ok) {
-      if (claimed.reason === "already_set") {
-        return Response.json(
-          { error: "An account with that email already has a password. Try logging in." },
-          { status: 409 },
-        );
-      }
-      if (claimed.reason === "disabled") {
-        return Response.json({ error: "This account is disabled." }, { status: 403 });
-      }
-      return Response.json({ error: "Could not activate that account." }, { status: 400 });
-    }
-
-    const session = await startSession(claimed.userId, request);
-    return new Response(JSON.stringify({ ok: true, redirect: "/stewards/dashboard", claimed: true }), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "Set-Cookie": session.header,
+    return Response.json(
+      {
+        error:
+          "Account claiming is temporarily disabled until email verification is enabled. If you already have a password, try logging in; otherwise contact an admin.",
       },
-    });
+      { status: 403 },
+    );
   }
+
+  const passwordHash = await hashPassword(password);
 
   const about =
     note ||

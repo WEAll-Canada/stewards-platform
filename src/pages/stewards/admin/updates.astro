@@ -1,0 +1,220 @@
+---
+import AdminSubnav from "../../../components/AdminSubnav.astro";
+import Base from "../../../layouts/Base.astro";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { listNetworkUpdatesAdmin } from "../../../lib/db";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (!hasRole(user, "admin")) return Astro.redirect("/stewards/dashboard");
+
+const rows = await listNetworkUpdatesAdmin(50);
+---
+<Base title="Admin · Updates" active="admin" user={user}>
+  <h1>Admin</h1>
+  <p class="lede">Push short Alliance updates to every steward’s “What’s new” feed.</p>
+  <AdminSubnav active="updates" />
+
+  <section class="compose panel" aria-labelledby="compose-heading">
+    <h2 id="compose-heading">New update</h2>
+    <form id="update-form" class="compose-form">
+      <label>
+        Title
+        <input type="text" name="title" maxlength="160" required placeholder="Short headline" />
+      </label>
+      <label>
+        Body
+        <textarea name="body" rows="4" maxlength="4000" required placeholder="What should the network know?"></textarea>
+      </label>
+      <label class="check">
+        <input type="checkbox" name="publish" checked />
+        Publish now (show on dashboard)
+      </label>
+      <div class="compose-actions">
+        <p id="update-status" role="status"></p>
+        <button class="btn btn--primary" type="submit">Save update</button>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="list-heading">
+    <h2 id="list-heading">Recent updates</h2>
+    {rows.length === 0 ? (
+      <p class="note">No updates yet.</p>
+    ) : (
+      <ul class="update-list">
+        {rows.map((row) => (
+          <li>
+            <div>
+              <strong>{row.title}</strong>
+              <div class="meta">
+                {row.published_at ? (
+                  <>Published {row.published_at.slice(0, 16).replace("T", " ")} UTC</>
+                ) : (
+                  <>Draft · created {row.created_at.slice(0, 16).replace("T", " ")} UTC</>
+                )}
+                {" · "}
+                {row.created_by_name}
+              </div>
+              <p>{row.body}</p>
+            </div>
+            <button
+              type="button"
+              class="btn"
+              data-toggle-publish={row.id}
+              data-published={row.published_at ? "1" : "0"}
+            >
+              {row.published_at ? "Unpublish" : "Publish"}
+            </button>
+          </li>
+        ))}
+      </ul>
+    )}
+  </section>
+</Base>
+
+<script>
+  const form = document.getElementById("update-form") as HTMLFormElement | null;
+  const statusEl = document.getElementById("update-status");
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!statusEl) return;
+    statusEl.textContent = "Saving…";
+    const data = new FormData(form);
+    const res = await fetch("/api/admin/network-updates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        title: String(data.get("title") ?? ""),
+        body: String(data.get("body") ?? ""),
+        publish: data.get("publish") === "on",
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      statusEl.textContent = json.error || "Could not save.";
+      return;
+    }
+    statusEl.textContent = "Saved.";
+    window.location.reload();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-publish]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.togglePublish);
+      const currentlyPublished = btn.dataset.published === "1";
+      btn.disabled = true;
+      const res = await fetch("/api/admin/network-updates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_published",
+          id,
+          publish: !currentlyPublished,
+        }),
+      });
+      if (!res.ok) {
+        btn.disabled = false;
+        return;
+      }
+      window.location.reload();
+    });
+  });
+</script>
+
+<style>
+  .compose {
+    margin-bottom: var(--space-8);
+    padding: var(--space-6);
+    background: var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .compose h2,
+  section > h2 {
+    font-family: var(--font-sans);
+    font-size: var(--text-lg);
+    font-weight: 700;
+    margin: 0 0 var(--space-4);
+  }
+
+  .compose-form {
+    display: grid;
+    gap: var(--space-4);
+    max-width: 36rem;
+  }
+
+  .compose-form label {
+    display: grid;
+    gap: var(--space-2);
+    font-weight: 700;
+    font-size: var(--text-sm);
+  }
+
+  .compose-form input[type="text"],
+  .compose-form textarea {
+    font: inherit;
+    font-weight: 400;
+    padding: var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+  }
+
+  .compose-form .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: 400;
+  }
+
+  .compose-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .compose-actions p {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .update-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .update-list li {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--space-4);
+    align-items: start;
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+    margin: var(--space-1) 0 var(--space-2);
+  }
+
+  .update-list p {
+    margin: 0;
+    color: var(--color-ink-soft);
+    white-space: pre-wrap;
+  }
+
+  @media (max-width: 720px) {
+    .update-list li {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

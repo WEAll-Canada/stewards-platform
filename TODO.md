@@ -28,3 +28,5 @@ When an item is finished, check it off and add the date it was done:
 - [ ] `scripts/test.mjs`: after wiping `.wrangler/test-state`, create `.wrangler/test-state/v3/cache` before migrations — Wrangler 4.157 on Windows/OneDrive fails with CreateDirectory path-not-found mid-migration (Naryan, 2026-11-25)
 - [ ] Revisit official circle-link nomination UI under the Circles map (self-nominate + lead/admin review); map still draws solid lines for active links (Naryan, 2026-11-25)
 - [ ] Steward↔partner connections need a different question set than steward↔steward “how often / why” (not the same integrate cadence) — design TBD (Naryan, 2026-11-25)
+- [ ] Dashboard editable/rearrangeable bento panels and Assigned items slot from STEWARD_PRD (deferred; feed + events rail shipped first) (Naryan, 2026-11-27)
+- [ ] Optional in-feed RSVP modal on dashboard events rail (currently links to /stewards/events) (Naryan, 2026-11-27)
