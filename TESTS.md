@@ -52,3 +52,5 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Circles page has All circles tabs and embeds a circles map; official-link nominate UI is hidden for now but the API still works. (tests/stewards-platform.spec.ts)
 - [auto] Admin can publish a network update; non-admins are blocked; published update appears on the dashboard feed. (tests/stewards-platform.spec.ts)
 - [auto] Imported accounts cannot be claimed on Activate without email verification. (tests/stewards-auth.spec.ts)
+- [auto] A display name containing "</script>" can't inject a script into the network or circle map pages; the embedded data still loads. (tests/stewards-platform.spec.ts)
+- [auto] Only people in a private conversation can post to it; anyone else gets "not found". (tests/stewards-platform.spec.ts)

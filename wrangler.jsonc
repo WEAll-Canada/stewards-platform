@@ -29,7 +29,7 @@
       "workers_dev": true,
       "preview_urls": false,
       // Site key from Cloudflare dashboard → Turnstile (public; empty = form switched off).
-      "vars": { "TURNSTILE_SITE_KEY": "0x4AAAAAAFzkFo4Ibzi7DSeo" },
+      "vars": { "TURNSTILE_SITE_KEY": "0x4AAAAAAGhHDR9pSryspjWb" },
       "ratelimits": [
         { "name": "FORM_LIMITER", "namespace_id": "1002", "simple": { "limit": 5, "period": 60 } }
       ],
@@ -37,7 +37,7 @@
         {
           "binding": "DB",
           "database_name": "weall-staging",
-          "database_id": "5c09a70a-d68c-4daa-81b4-c283bf38e7e7",
+          "database_id": "82bed37e-a2c1-4796-a64f-748ecfdf786c",
           "migrations_dir": "migrations"
         }
       ]
@@ -46,7 +46,7 @@
       "name": "weall-prod",
       "workers_dev": true,
       "preview_urls": false,
-      "vars": { "TURNSTILE_SITE_KEY": "0x4AAAAAAFzkFo4Ibzi7DSeo" },
+      "vars": { "TURNSTILE_SITE_KEY": "0x4AAAAAAGhHJZqbFh1I3fMq" },
       "ratelimits": [
         { "name": "FORM_LIMITER", "namespace_id": "1003", "simple": { "limit": 5, "period": 60 } }
       ],
@@ -54,7 +54,7 @@
         {
           "binding": "DB",
           "database_name": "weall-prod",
-          "database_id": "ae4a7263-624f-447c-8c07-04f26d3e4023",
+          "database_id": "5eda9f51-1ca1-4fb4-b55e-15610a503ff5",
           "migrations_dir": "migrations"
         }
       ]
