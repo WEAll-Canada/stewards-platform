@@ -1,0 +1,88 @@
+---
+import Base from "../layouts/Base.astro";
+import { currentUser } from "../lib/auth";
+
+const user = await currentUser(Astro.request);
+---
+<Base title="Privacy Policy" user={user}>
+  <article class="policy">
+    <h1>Privacy Policy</h1>
+    <p class="meta">Last updated: December 2026 · WEAll Canada Stewards Platform</p>
+
+    <p>
+      WEAll Canada operates the Stewards Platform to support collaboration, shared learning, and
+      circle coordination among stewards and partners. This policy explains what information we
+      collect, how we use it, and the choices you have.
+    </p>
+
+    <h2>1. Information we collect</h2>
+    <ul>
+      <li>
+        <strong>Account and profile details:</strong> Your name, email address, region, sector,
+        areas of interest, bio, optional partner organization, and profile photo that you provide
+        when applying, activating, or updating your profile.
+      </li>
+      <li>
+        <strong>Google sign-in:</strong> If you use “Continue with Google,” we receive only your
+        verified email address, display name, and Google account identifier (`openid`, `email`,
+        `profile`) to authenticate you. We do not access your Gmail, Drive, or Contacts.
+      </li>
+      <li>
+        <strong>Platform activity:</strong> Circle memberships, steward connections, direct
+        messages, event RSVPs, and Knowledge Commons links or notes you choose to share.
+      </li>
+      <li>
+        <strong>Security and session data:</strong> Essential session cookies to keep you signed
+        in, Cloudflare Turnstile verification on public forms to prevent spam, and basic internal
+        page-view counts to understand which platform features are most useful.
+      </li>
+    </ul>
+
+    <h2>2. How we use your information</h2>
+    <ul>
+      <li>To operate the Stewards Platform, authenticate your account, and display your profile according to your visibility settings.</li>
+      <li>To help you connect with other stewards, join circles, RSVP to events, and collaborate.</li>
+      <li>To send one-time sign-in links and, if enabled in your preferences, alliance email updates.</li>
+    </ul>
+
+    <h2>3. Sharing and third-party services</h2>
+    <p>
+      We never sell your personal information or share it with advertisers. We use trusted
+      infrastructure providers strictly to run the service—Cloudflare (hosting and database) and
+      Resend (transactional and alliance email delivery).
+    </p>
+
+    <h2>4. Your controls and contact</h2>
+    <p>
+      You can update your profile, directory visibility (`public`, `stewards`, or `private`),
+      messaging preferences, and email preferences at any time from your Profile &amp; Settings
+      page. To request account deactivation or data deletion, contact{" "}
+      <a href="mailto:contact@weallcanada.org">contact@weallcanada.org</a>.
+    </p>
+  </article>
+</Base>
+
+<style>
+  .policy {
+    max-width: 44rem;
+  }
+
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-6);
+  }
+
+  .policy h2 {
+    margin-top: var(--space-6);
+    font-size: var(--text-lg);
+  }
+
+  .policy ul {
+    padding-left: 1.25rem;
+  }
+
+  .policy li {
+    margin-bottom: var(--space-2);
+  }
+</style>

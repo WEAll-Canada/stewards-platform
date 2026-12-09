@@ -1,0 +1,76 @@
+---
+import Base from "../layouts/Base.astro";
+import { currentUser } from "../lib/auth";
+
+const user = await currentUser(Astro.request);
+---
+<Base title="Terms of Service" user={user}>
+  <article class="policy">
+    <h1>Terms of Service</h1>
+    <p class="meta">Last updated: December 2026 · WEAll Canada Stewards Platform</p>
+
+    <p>
+      Welcome to the WEAll Canada Stewards Platform. By creating an account, claiming an existing
+      account, or using this site, you agree to these terms.
+    </p>
+
+    <h2>1. Accounts and access</h2>
+    <ul>
+      <li>Steward access is intended for approved WEAll Canada stewards, circle members, and partners.</li>
+      <li>You are responsible for keeping your password and sign-in links confidential.</li>
+      <li>Admins may suspend or disable accounts that violate community agreements or compromise platform security.</li>
+    </ul>
+
+    <h2>2. Community conduct</h2>
+    <p>
+      All participation is guided by the WEAll Canada Living Charter and Terms of Reference. You
+      agree to engage respectfully, avoid spam or unauthorized scraping, and respect the
+      confidentiality of private circle discussions and member contact details.
+    </p>
+
+    <h2>3. Content you share</h2>
+    <p>
+      You retain ownership of the resources, notes, events, and messages you post on the platform.
+      By posting content, you grant WEAll Canada permission to host and display it to other
+      authorized members (or publicly, if you choose public visibility) in order to operate the
+      platform.
+    </p>
+
+    <h2>4. Service availability</h2>
+    <p>
+      We aim to keep the platform reliable and secure, and we may update features or these terms as
+      the network evolves. The platform is provided on an “as-is” basis.
+    </p>
+
+    <h2>5. Contact</h2>
+    <p>
+      Questions about these terms can be sent to{" "}
+      <a href="mailto:contact@weallcanada.org">contact@weallcanada.org</a>.
+    </p>
+  </article>
+</Base>
+
+<style>
+  .policy {
+    max-width: 44rem;
+  }
+
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-6);
+  }
+
+  .policy h2 {
+    margin-top: var(--space-6);
+    font-size: var(--text-lg);
+  }
+
+  .policy ul {
+    padding-left: 1.25rem;
+  }
+
+  .policy li {
+    margin-bottom: var(--space-2);
+  }
+</style>

@@ -133,6 +133,33 @@ export async function getUserById(id: number): Promise<StewardUser | null> {
   return hydrateUser(row);
 }
 
+export async function findUserByGoogleSub(googleSub: string): Promise<StewardUser | null> {
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email, u.password_hash, u.google_sub, u.status, u.created_at, p.display_name
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.google_sub = ?`,
+  )
+    .bind(googleSub)
+    .first<{
+      id: number;
+      email: string;
+      password_hash: string | null;
+      google_sub: string | null;
+      status: StewardUser["status"];
+      created_at: string;
+      display_name: string | null;
+    }>();
+  if (!row) return null;
+  return hydrateUser(row);
+}
+
+export async function linkGoogleSub(userId: number, googleSub: string): Promise<void> {
+  await env.DB.prepare(`UPDATE users SET google_sub = ? WHERE id = ? AND google_sub IS NULL`)
+    .bind(googleSub, userId)
+    .run();
+}
+
 export async function createApplicant(input: {
   email: string;
   passwordHash: string;
@@ -249,6 +276,55 @@ export async function claimImportedSteward(input: {
   }
 
   return { ok: true, userId: existing.id };
+}
+
+export async function createActivationToken(userId: number, expiresAt: string): Promise<string> {
+  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+  await env.DB.prepare(
+    `INSERT INTO activation_tokens (token, user_id, expires_at) VALUES (?, ?, ?)`,
+  )
+    .bind(token, userId, expiresAt)
+    .run();
+  return token;
+}
+
+export async function getValidActivationToken(token: string): Promise<{
+  token: string;
+  userId: number;
+  email: string;
+  displayName: string;
+} | null> {
+  const clean = token.trim();
+  if (!clean) return null;
+  const row = await env.DB.prepare(
+    `SELECT t.token, t.user_id, u.email, COALESCE(p.display_name, '') AS display_name
+     FROM activation_tokens t
+     JOIN users u ON u.id = t.user_id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE t.token = ?
+       AND t.used_at IS NULL
+       AND u.status != 'disabled'
+       AND t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
+  )
+    .bind(clean)
+    .first<{ token: string; user_id: number; email: string; display_name: string }>();
+  if (!row) return null;
+  return {
+    token: row.token,
+    userId: row.user_id,
+    email: row.email,
+    displayName: row.display_name,
+  };
+}
+
+export async function consumeActivationToken(token: string): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE activation_tokens
+     SET used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+     WHERE token = ? AND used_at IS NULL`,
+  )
+    .bind(token)
+    .run();
 }
 
 export async function listPendingApplications(): Promise<ApplicationRow[]> {

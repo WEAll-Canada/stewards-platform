@@ -1,7 +1,8 @@
 ---
 import Base from "../../layouts/Base.astro";
 import { currentUser } from "../../lib/auth";
-import { getSiteSettings } from "../../lib/db";
+import { getSiteSettings, getValidActivationToken } from "../../lib/db";
+import { googleOAuthConfigured } from "../../lib/google";
 import { turnstileSiteKey } from "../../lib/protect";
 import { DEFAULT_CHARTER } from "../../lib/survey";
 
@@ -13,7 +14,12 @@ if (user?.status === "applicant") {
   return Astro.redirect("/stewards/pending");
 }
 
+const tokenParam = (Astro.url.searchParams.get("token") || "").trim();
+const tokenRecord = tokenParam ? await getValidActivationToken(tokenParam) : null;
+const invalidToken = Boolean(tokenParam && !tokenRecord);
+
 const siteKey = turnstileSiteKey();
+const hasGoogle = googleOAuthConfigured();
 const settings = await getSiteSettings([
   "charter_title",
   "charter_body",
@@ -31,57 +37,112 @@ const prefillEmail = (Astro.url.searchParams.get("email") || "").trim().toLowerC
 ---
 <Base title="Activate your account" active="activate" user={user}>
   <h1>Activate your account</h1>
-  <p class="lede">
-    Already part of WEAll Canada? Submit an activation request below and an admin will confirm your
-    access.
-  </p>
 
-  <ul class="invite-list">
-    <li>Use the email address we reach you at</li>
-    <li>Direct claiming of imported accounts is temporarily paused until email verification is enabled</li>
-    <li>An admin confirms activation requests before granting full access</li>
-  </ul>
+  {tokenRecord ? (
+    <>
+      <p class="lede">
+        Welcome back{tokenRecord.displayName ? `, ${tokenRecord.displayName}` : ""}! Set a password
+        for <strong>{tokenRecord.email}</strong> to finish claiming your account.
+      </p>
+      <form id="complete-form" class="stack">
+        <input type="hidden" name="token" value={tokenRecord.token} />
+        <label>
+          Create a password
+          <input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters" />
+        </label>
+        <label>
+          Confirm password
+          <input type="password" name="password_confirm" autocomplete="new-password" required minlength="8" placeholder="Re-enter your password" />
+        </label>
+        <button class="btn btn--accent" type="submit">Set password &amp; sign in</button>
+        <p id="complete-status" role="status"></p>
+      </form>
+    </>
+  ) : (
+    <>
+      <p class="lede">
+        Already part of WEAll Canada? Claim your account with Google or request a one-time sign-in link
+        by email.
+      </p>
 
-  <form id="activate-form" class="stack">
-    <label>
-      Full name
-      <input type="text" name="name" autocomplete="name" required maxlength="100" />
-    </label>
-    <label>
-      Email
-      <input type="email" name="email" autocomplete="email" required maxlength="200" placeholder="you@example.com" value={prefillEmail} />
-    </label>
-    <label>
-      Create a password
-      <input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters" />
-    </label>
-    <label>
-      Anything we should know? <span class="optional">(optional)</span>
-      <span class="hint">Eg: previous circle roles, old login email, or how you’ve been involved.</span>
-      <textarea name="note" rows="3" maxlength="2000"></textarea>
-    </label>
-    <label class="check">
-      <input type="checkbox" name="confirm_existing" required />
-      I already participated in WEAll Canada and want to activate on this new platform
-    </label>
-    <section class="agreement-box">
-      <h2>{charterTitle}</h2>
-      <p class="meta">Version {charterVersion}</p>
-      <p class="agreement-body">{charterBody}</p>
-      {torFields.length > 0 && (
-        <ul class="tor-list">
-          {torFields.map((item) => <li>{item}</li>)}
-        </ul>
+      {invalidToken && (
+        <p class="notice--error" role="alert">
+          That activation link is invalid or has expired. Enter your email below to request a new one.
+        </p>
       )}
-      <label class="check">
-        <input type="checkbox" name="charter_agreed" required />
-        I agree to the {charterTitle}
-      </label>
-    </section>
-    {siteKey && <div class="cf-turnstile" data-sitekey={siteKey}></div>}
-    <button class="btn btn--accent" type="submit">Activate account</button>
-    <p id="form-status" role="status"></p>
-  </form>
+
+      <div class="stack" style="margin-bottom: var(--space-6);">
+        {hasGoogle && (
+          <>
+            <a class="btn btn--primary" href="/api/auth/google">Continue with Google</a>
+            <p class="hint" style="margin: 0;">
+              If your WEAll Canada email is a Google account, signing in with Google claims your account right away.
+            </p>
+            <p style="margin: 0; color: var(--color-muted); font-size: var(--text-sm); text-align: center;">or</p>
+          </>
+        )}
+
+        <form id="claim-form" class="stack">
+          <label>
+            Email
+            <input type="email" name="email" autocomplete="email" required maxlength="200" placeholder="you@example.com" value={prefillEmail} />
+          </label>
+          {siteKey && <div class="cf-turnstile" data-sitekey={siteKey}></div>}
+          <button class="btn btn--accent" type="submit">Send sign-in link</button>
+          <p id="claim-status" role="status"></p>
+        </form>
+      </div>
+
+      <p class="note">
+        Not on the pre-imported list?{" "}
+        <button type="button" id="show-manual-btn" class="link-btn">Request manual activation</button>
+      </p>
+
+      <form id="activate-form" class="stack" hidden>
+        <p class="hint" id="manual-intro" style="margin: 0;">
+          Submit a short activation request below and an admin will confirm your access.
+        </p>
+        <label>
+          Full name
+          <input type="text" name="name" autocomplete="name" required maxlength="100" />
+        </label>
+        <label>
+          Email
+          <input type="email" name="email" autocomplete="email" required maxlength="200" placeholder="you@example.com" value={prefillEmail} />
+        </label>
+        <label>
+          Create a password
+          <input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters" />
+        </label>
+        <label>
+          Anything we should know? <span class="optional">(optional)</span>
+          <span class="hint">Eg: previous circle roles, old login email, or how you’ve been involved.</span>
+          <textarea name="note" rows="3" maxlength="2000"></textarea>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="confirm_existing" required />
+          I already participated in WEAll Canada and want to activate on this new platform
+        </label>
+        <section class="agreement-box">
+          <h2>{charterTitle}</h2>
+          <p class="meta">Version {charterVersion}</p>
+          <p class="agreement-body">{charterBody}</p>
+          {torFields.length > 0 && (
+            <ul class="tor-list">
+              {torFields.map((item) => <li>{item}</li>)}
+            </ul>
+          )}
+          <label class="check">
+            <input type="checkbox" name="charter_agreed" required />
+            I agree to the {charterTitle}
+          </label>
+        </section>
+        {siteKey && <div class="cf-turnstile" data-sitekey={siteKey}></div>}
+        <button class="btn btn--accent" type="submit">Activate account</button>
+        <p id="form-status" role="status"></p>
+      </form>
+    </>
+  )}
 
   <p class="note" style="margin-top: 1.5rem;">
     New to WEAll Canada? <a href="/stewards/apply">Apply to join</a> instead.
@@ -89,18 +150,25 @@ const prefillEmail = (Astro.url.searchParams.get("email") || "").trim().toLowerC
   </p>
 </Base>
 
-{siteKey && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>}
+{!tokenRecord && siteKey && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>}
 
 <style>
-  .invite-list {
-    margin: 0 0 var(--space-6);
-    padding-left: 1.25rem;
-    max-width: 40rem;
-    color: var(--color-ink-soft);
+  .notice--error {
+    max-width: 28rem;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+    border-left: 3px solid var(--color-accent);
   }
 
-  .invite-list li {
-    margin-bottom: var(--space-2);
+  .link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--color-accent);
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
   }
 
   .agreement-box {
@@ -163,11 +231,94 @@ const prefillEmail = (Astro.url.searchParams.get("email") || "").trim().toLowerC
 </style>
 
 <script>
-  const form = document.querySelector<HTMLFormElement>("#activate-form")!;
-  const status = document.querySelector<HTMLParagraphElement>("#form-status")!;
+  const completeForm = document.querySelector<HTMLFormElement>("#complete-form");
+  if (completeForm) {
+    const completeStatus = document.querySelector<HTMLParagraphElement>("#complete-status")!;
+    completeForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const fields = new FormData(completeForm);
+      const password = String(fields.get("password") ?? "");
+      const confirm = String(fields.get("password_confirm") ?? "");
+      if (password !== confirm) {
+        completeStatus.textContent = "Passwords do not match.";
+        return;
+      }
+      completeStatus.textContent = "Setting password…";
+      const res = await fetch("/api/activate/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: fields.get("token"),
+          password,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        location.href = data.redirect ?? "/stewards/dashboard";
+        return;
+      }
+      completeStatus.textContent = data.error ?? "Something went wrong.";
+    });
+  }
 
-  form.addEventListener("submit", async (event) => {
+  const claimForm = document.querySelector<HTMLFormElement>("#claim-form");
+  const claimStatus = document.querySelector<HTMLParagraphElement>("#claim-status");
+  const manualForm = document.querySelector<HTMLFormElement>("#activate-form");
+  const showManualBtn = document.querySelector<HTMLButtonElement>("#show-manual-btn");
+  const manualIntro = document.querySelector<HTMLParagraphElement>("#manual-intro");
+
+  function openManualForm(emailValue?: string) {
+    if (!manualForm) return;
+    manualForm.hidden = false;
+    if (emailValue) {
+      const emailInput = manualForm.querySelector<HTMLInputElement>('input[name="email"]');
+      if (emailInput && !emailInput.value) emailInput.value = emailValue;
+    }
+  }
+
+  showManualBtn?.addEventListener("click", () => {
+    const claimEmail = claimForm?.querySelector<HTMLInputElement>('input[name="email"]')?.value ?? "";
+    openManualForm(claimEmail);
+  });
+
+  claimForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!claimStatus) return;
+    claimStatus.textContent = "Checking your email…";
+    const fields = new FormData(claimForm);
+    const email = String(fields.get("email") ?? "").trim();
+    const res = await fetch("/api/activate/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        turnstileToken: fields.get("cf-turnstile-response"),
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.mode === "magic_link") {
+      claimStatus.textContent = data.message ?? "Check your email for a sign-in link.";
+      return;
+    }
+    if (res.ok && data.mode === "not_found") {
+      claimStatus.textContent = "";
+      if (manualIntro) {
+        manualIntro.textContent =
+          "We didn't find that email in our pre-imported list. Fill out the short form below to request activation from an admin.";
+      }
+      openManualForm(email);
+      return;
+    }
+    claimStatus.textContent = data.error ?? "Something went wrong.";
+    (window as unknown as { turnstile?: { reset: () => void } }).turnstile?.reset();
+  });
+
+  const form = document.querySelector<HTMLFormElement>("#activate-form");
+  const status = document.querySelector<HTMLParagraphElement>("#form-status");
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!status) return;
     status.textContent = "Activating…";
     const fields = new FormData(form);
     const res = await fetch("/api/activate", {

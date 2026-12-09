@@ -54,3 +54,4 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Imported accounts cannot be claimed on Activate without email verification. (tests/stewards-auth.spec.ts)
 - [auto] A display name containing "</script>" can't inject a script into the network or circle map pages; the embedded data still loads. (tests/stewards-platform.spec.ts)
 - [auto] Only people in a private conversation can post to it; anyone else gets "not found". (tests/stewards-platform.spec.ts)
+- [auto] Pre-imported steward can request a magic link on Activate; invalid tokens and unconfigured Google OAuth fail safely. (tests/stewards-auth.spec.ts)

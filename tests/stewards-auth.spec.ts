@@ -188,3 +188,37 @@ test("apply with an existing email points to activate", async ({ request }) => {
   expect(body.redirect).toContain("alex%40weallcanada.local");
   expect(String(body.error)).toMatch(/activate/i);
 });
+
+test("pre-imported steward can request a magic link; invalid tokens and unconfigured google oauth fail safely", async ({
+  request,
+}) => {
+  const reqImported = await request.post("/api/activate/request", {
+    headers: asVisitor(),
+    data: { email: "imported@weallcanada.local", turnstileToken: TOKEN },
+  });
+  expect(reqImported.status()).toBe(200);
+  expect((await reqImported.json()).mode).toBe("magic_link");
+
+  const reqUnknown = await request.post("/api/activate/request", {
+    headers: asVisitor(),
+    data: { email: `unknown-${Date.now()}@example.com`, turnstileToken: TOKEN },
+  });
+  expect(reqUnknown.status()).toBe(200);
+  expect((await reqUnknown.json()).mode).toBe("not_found");
+
+  const reqExisting = await request.post("/api/activate/request", {
+    headers: asVisitor(),
+    data: { email: "alex@weallcanada.local", turnstileToken: TOKEN },
+  });
+  expect(reqExisting.status()).toBe(409);
+
+  const badComplete = await request.post("/api/activate/complete", {
+    headers: asVisitor(),
+    data: { token: "nonexistent-token", password: "password123" },
+  });
+  expect(badComplete.status()).toBe(400);
+
+  const googleStart = await request.get("/api/auth/google", { maxRedirects: 0 });
+  expect(googleStart.status()).toBe(302);
+  expect(googleStart.headers()["location"]).toContain("/stewards/login");
+});

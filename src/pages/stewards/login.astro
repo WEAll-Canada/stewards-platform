@@ -1,6 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import { currentUser } from "../../lib/auth";
+import { googleOAuthConfigured } from "../../lib/google";
 import { turnstileSiteKey } from "../../lib/protect";
 
 const user = await currentUser(Astro.request);
@@ -12,15 +13,34 @@ if (user?.status === "applicant") {
 }
 
 const siteKey = turnstileSiteKey();
+const hasGoogle = googleOAuthConfigured();
+const errorCode = Astro.url.searchParams.get("error") ?? "";
+const errorMessages: Record<string, string> = {
+  disabled: "This account is disabled. Please contact an admin.",
+  google_unconfigured: "Google sign-in is not configured yet.",
+  google_cancelled: "Google sign-in was cancelled. Please try again.",
+  google_state: "Sign-in session expired. Please try again.",
+  google_token: "Could not complete Google sign-in. Please try again.",
+  google_unverified: "Your Google account email must be verified to sign in.",
+};
+const errorBanner = errorMessages[errorCode] ?? "";
 ---
 <Base title="Login" active="login" user={user}>
   <h1>Login</h1>
   <p class="lede">
-    Sign in with email and password. Google sign-in will land once a tech steward adds OAuth keys.
+    {hasGoogle
+      ? "Sign in with Google or your email and password."
+      : "Sign in with email and password. Google sign-in will land once a tech steward adds OAuth keys."}
   </p>
 
+  {errorBanner && <p class="notice notice--error" role="alert">{errorBanner}</p>}
+
   <div class="stack">
-    <button class="btn btn--primary" type="button" disabled title="Coming soon">Continue with Google</button>
+    {hasGoogle ? (
+      <a class="btn btn--primary" href="/api/auth/google">Continue with Google</a>
+    ) : (
+      <button class="btn btn--primary" type="button" disabled title="Coming soon">Continue with Google</button>
+    )}
     <p style="margin: 0; color: var(--color-muted); font-size: var(--text-sm); text-align: center;">or</p>
     <form id="login-form" class="stack">
       <label>
@@ -44,6 +64,16 @@ const siteKey = turnstileSiteKey();
 </Base>
 
 {siteKey && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>}
+
+<style>
+  .notice--error {
+    max-width: 28rem;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+    border-left: 3px solid var(--color-accent);
+  }
+</style>
 
 <script>
   const form = document.querySelector<HTMLFormElement>("#login-form")!;
