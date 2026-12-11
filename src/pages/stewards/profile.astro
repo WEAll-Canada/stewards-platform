@@ -1,6 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import OrgAffiliationsField from "../../components/OrgAffiliationsField.astro";
+import OrgCreateDialog from "../../components/OrgCreateDialog.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser } from "../../lib/auth";
 import {
@@ -88,20 +89,11 @@ const initialAffiliations = await listOrgAffiliations(user.id);
           <input name="display_name" required maxlength="100" value={profile.display_name} />
         </label>
 
-        <fieldset>
-          <legend>Type of profile</legend>
-          {PROFILE_TYPES.map((t) => (
-            <label class="check">
-              <input type="radio" name="profile_type" value={t.value} checked={profile.profile_type === t.value} />
-              {t.label}
-            </label>
-          ))}
-        </fieldset>
+        <input type="hidden" name="profile_type" value={profile.profile_type || "steward"} />
 
         <OrgAffiliationsField
           organizations={organizations}
           initial={initialAffiliations}
-          showExcludeCheckbox={true}
         />
 
         <label>
@@ -174,6 +166,7 @@ const initialAffiliations = await listOrgAffiliations(user.id);
         <button class="btn btn--primary" type="submit">Save profile</button>
         <p id="form-status" role="status"></p>
       </form>
+      <OrgCreateDialog showExcludeCheckbox={true} />
     </section>
   ) : (
     <section class="tab-panel" role="tabpanel" aria-labelledby="tab-settings">

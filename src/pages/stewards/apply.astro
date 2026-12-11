@@ -1,6 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import OrgAffiliationsField from "../../components/OrgAffiliationsField.astro";
+import OrgCreateDialog from "../../components/OrgCreateDialog.astro";
 import { currentUser } from "../../lib/auth";
 import { getSiteSettings, getSurveyLabels, listNetworkOrganizations } from "../../lib/db";
 import { turnstileSiteKey } from "../../lib/protect";
@@ -57,25 +58,10 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
     <li>You agree to our {charterTitle}</li>
   </ul>
 
-  <div class="role-cards">
-    <p><strong>Stewards</strong> are individuals who participate in our learning journey and collaborate towards well-being economies.</p>
-    <p><strong>Partners</strong> are organizations who see well-being economies as part of the future they are working to create.</p>
-    <p class="meta">You can set up both, but they require different email addresses — you’ll do this survey for each.</p>
-  </div>
-
   <form id="apply-form" class="stack survey">
-    <fieldset>
-      <legend>Type of profile</legend>
-      <p class="hint">Which kind of profile are you setting this up as?</p>
-      {PROFILE_TYPES.map((t) => (
-        <label class="check">
-          <input type="radio" name="profile_type" value={t.value} required />
-          {t.label}
-        </label>
-      ))}
-    </fieldset>
+    <input type="hidden" name="profile_type" value="steward" />
 
-    <OrgAffiliationsField organizations={organizations} showExcludeCheckbox={true} />
+    <OrgAffiliationsField organizations={organizations} />
 
     <label>
       Full name
@@ -163,6 +149,8 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
     <button class="btn btn--primary" type="submit">Join the alliance</button>
     <p id="form-status" role="status"></p>
   </form>
+
+  <OrgCreateDialog showExcludeCheckbox={true} />
 
   <p class="note" style="margin-top: 1.5rem;">
     Already applied? <a href="/stewards/login">Log in</a> to check your status.

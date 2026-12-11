@@ -1,0 +1,43 @@
+---
+interface Props {
+  showExcludeCheckbox?: boolean;
+}
+
+const { showExcludeCheckbox = false } = Astro.props;
+---
+<dialog data-org-dialog class="org-dialog">
+  <form data-org-form class="stack">
+    <h2>Add a new organization</h2>
+    <label>
+      Organization name
+      <input type="text" name="org_name" required maxlength="200" />
+    </label>
+    <label>
+      Website or contact link <span class="optional">(optional)</span>
+      <input type="text" name="org_website" maxlength="500" placeholder="https://…" />
+    </label>
+    <label>
+      Short description <span class="optional">(optional)</span>
+      <textarea name="org_description" rows="3" maxlength="2000"></textarea>
+    </label>
+    <div class="org-logo-row">
+      <img id="org-avatar-preview" alt="" width="48" height="48" hidden />
+      <label class="btn btn--quiet" style="cursor: pointer;">
+        Upload logo <span class="optional">(optional)</span>
+        <input id="org-avatar-file" type="file" accept="image/*" hidden />
+      </label>
+      <input type="hidden" id="org_avatar_url" name="org_avatar_url" value="" />
+    </div>
+    {showExcludeCheckbox && (
+      <label class="check">
+        <input type="checkbox" name="org_exclude_directory" />
+        Keep off the public directory (affiliation only)
+      </label>
+    )}
+    <p data-org-status role="status" style="margin: 0;"></p>
+    <div class="org-dialog__actions">
+      <button type="button" class="btn btn--ghost" data-org-cancel>Cancel</button>
+      <button type="submit" class="btn btn--primary">Save organization</button>
+    </div>
+  </form>
+</dialog>

@@ -6,6 +6,7 @@ import { currentUser } from "../../lib/auth";
 import { CONNECTION_REASONS, CONNECTION_STRENGTHS, formatConnectionReasons } from "../../lib/connections";
 import {
   listConnectionsFor,
+  listDirectoryAffiliations,
   listDirectoryFilterOptions,
   listDirectoryStewards,
 } from "../../lib/db";
@@ -27,6 +28,7 @@ const stewards = await listDirectoryStewards(filters);
 const options = await listDirectoryFilterOptions();
 const connections = await listConnectionsFor(user.id);
 const connectedIds = new Set(connections.map((c) => c.other_id));
+const { byUser: affsByUser, byOrg: membersByOrg } = await listDirectoryAffiliations();
 
 function interestList(raw: string) {
   return (raw || "").split("|").filter(Boolean);
@@ -98,6 +100,14 @@ function interestList(raw: string) {
       {stewards.map((s) => {
         const interests = interestList(s.interests);
         const isConnected = connectedIds.has(s.id);
+        const userAffs = affsByUser[s.id] ?? [];
+        const orgMembers = membersByOrg[s.id] ?? [];
+        const affLabel = userAffs.length
+          ? userAffs.map((a) => (a.relationship ? `${a.name} (${a.relationship})` : a.name)).join(", ")
+          : s.partner_org;
+        const orgMemberLabel = orgMembers.length
+          ? `Affiliated: ${orgMembers.map((m) => m.name).join(", ")}`
+          : "";
         return (
           <li class="dir-card" data-id={s.id} data-name={s.display_name || "Steward"}>
             <div class="dir-card__top">
@@ -107,10 +117,15 @@ function interestList(raw: string) {
                 {s.bio ? (
                   <p class="dir-card__bio">{s.bio}</p>
                 ) : (
-                  s.partner_org && <div class="org">{s.partner_org}</div>
+                  affLabel && <div class="org">{affLabel}</div>
                 )}
                 <div class="meta">
-                  {[s.partner_org && s.bio ? s.partner_org : null, s.regions || s.location, s.sector]
+                  {[
+                    s.bio && affLabel ? affLabel : null,
+                    s.profile_type === "partner" && orgMemberLabel ? orgMemberLabel : null,
+                    s.regions || s.location,
+                    s.sector,
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </div>

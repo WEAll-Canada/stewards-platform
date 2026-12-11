@@ -23,7 +23,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   const name = String(body.name ?? "").trim();
   const email = String(body.email ?? "").trim().toLowerCase();
   const password = String(body.password ?? "");
-  const profile_type = String(body.profile_type ?? "");
+  const profile_type = String(body.profile_type || "steward");
   const contact_links = String(body.contact_links ?? "").trim();
   const regions = String(body.regions ?? "").trim();
   const map_address = String(body.map_address ?? "").trim();

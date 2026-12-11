@@ -694,6 +694,25 @@ export async function getNetworkGraph(): Promise<{ nodes: NetworkNode[]; edges: 
     }
   }
 
+  const { results: rawAffs } = await env.DB.prepare(
+    `SELECT user_id, organization_id, relationship FROM org_affiliations`,
+  ).all<{ user_id: number; organization_id: number; relationship: string }>();
+
+  for (const aff of rawAffs) {
+    if (!idSet.has(aff.user_id) || !idSet.has(aff.organization_id)) continue;
+    const a = Math.min(aff.user_id, aff.organization_id);
+    const b = Math.max(aff.user_id, aff.organization_id);
+    const key = `${a}:${b}`;
+    if (!edgeMap.has(key)) {
+      edgeMap.set(key, {
+        source: a,
+        target: b,
+        strength: 2,
+        reason: aff.relationship || "Organization affiliation",
+      });
+    }
+  }
+
   return { nodes, edges: [...edgeMap.values()] };
 }
 
@@ -989,6 +1008,47 @@ export async function listOrgAffiliations(userId: number): Promise<OrgAffiliatio
     .bind(userId)
     .all<OrgAffiliation>();
   return results;
+}
+
+export async function listDirectoryAffiliations(): Promise<{
+  byUser: Record<number, OrgAffiliation[]>;
+  byOrg: Record<number, { user_id: number; name: string; relationship: string }[]>;
+}> {
+  const { results } = await env.DB.prepare(
+    `SELECT a.user_id, a.organization_id,
+            COALESCE(po.display_name, '') AS org_name,
+            COALESCE(pu.display_name, '') AS user_name,
+            a.relationship
+     FROM org_affiliations a
+     JOIN users u ON u.id = a.user_id
+     JOIN users o ON o.id = a.organization_id
+     JOIN profiles pu ON pu.user_id = a.user_id
+     JOIN profiles po ON po.user_id = a.organization_id
+     WHERE u.status = 'active' AND o.status = 'active'
+     ORDER BY po.display_name COLLATE NOCASE ASC, pu.display_name COLLATE NOCASE ASC`,
+  ).all<{
+    user_id: number;
+    organization_id: number;
+    org_name: string;
+    user_name: string;
+    relationship: string;
+  }>();
+
+  const byUser: Record<number, OrgAffiliation[]> = {};
+  const byOrg: Record<number, { user_id: number; name: string; relationship: string }[]> = {};
+  for (const row of results) {
+    (byUser[row.user_id] ??= []).push({
+      organization_id: row.organization_id,
+      name: row.org_name,
+      relationship: row.relationship,
+    });
+    (byOrg[row.organization_id] ??= []).push({
+      user_id: row.user_id,
+      name: row.user_name,
+      relationship: row.relationship,
+    });
+  }
+  return { byUser, byOrg };
 }
 
 /** Replace all org affiliations for a member and sync partner_org. */
