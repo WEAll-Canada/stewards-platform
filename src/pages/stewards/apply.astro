@@ -1,7 +1,8 @@
 ---
 import Base from "../../layouts/Base.astro";
+import OrgAffiliationsField from "../../components/OrgAffiliationsField.astro";
 import { currentUser } from "../../lib/auth";
-import { getSiteSettings, getSurveyLabels } from "../../lib/db";
+import { getSiteSettings, getSurveyLabels, listNetworkOrganizations } from "../../lib/db";
 import { turnstileSiteKey } from "../../lib/protect";
 import {
   DEFAULT_ABOUT,
@@ -23,6 +24,7 @@ if (user?.status === "applicant") {
 const siteKey = turnstileSiteKey();
 const sectors = withFallbackLabels(await getSurveyLabels("sector"), SECTORS);
 const interests = withFallbackLabels(await getSurveyLabels("interest"), INTERESTS);
+const organizations = await listNetworkOrganizations();
 const settings = await getSiteSettings([
   "charter_title",
   "charter_body",
@@ -72,6 +74,8 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
         </label>
       ))}
     </fieldset>
+
+    <OrgAffiliationsField organizations={organizations} showExcludeCheckbox={true} />
 
     <label>
       Full name
@@ -260,8 +264,34 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
 </style>
 
 <script>
+  import { mountOrgAffiliations, type OrgOption } from "../../lib/org-affiliations-ui";
+
   const form = document.querySelector<HTMLFormElement>("#apply-form")!;
   const status = document.querySelector<HTMLParagraphElement>("#form-status")!;
+
+  let orgController: ReturnType<typeof mountOrgAffiliations> | null = null;
+  const orgRoot = document.querySelector<HTMLElement>("[data-org-root]");
+  const orgDialog = document.querySelector<HTMLDialogElement>("[data-org-dialog]");
+  const orgForm = document.querySelector<HTMLFormElement>("[data-org-form]");
+  if (orgRoot && orgDialog && orgForm) {
+    const organizations = JSON.parse(
+      orgRoot.querySelector<HTMLScriptElement>("[data-org-catalog]")?.textContent || "[]",
+    ) as OrgOption[];
+    orgController = mountOrgAffiliations({
+      listEl: orgRoot.querySelector<HTMLElement>("[data-org-list]")!,
+      searchRoot: orgRoot.querySelector<HTMLElement>("[data-org-search-root]")!,
+      organizations,
+      initial: [],
+      dialog: orgDialog,
+      form: orgForm,
+      statusEl: orgDialog.querySelector<HTMLElement>("[data-org-status]"),
+      openBtn: orgRoot.querySelector<HTMLButtonElement>("[data-org-open-create]"),
+      cancelBtn: orgDialog.querySelector<HTMLButtonElement>("[data-org-cancel]"),
+      addAnotherBtn: orgRoot.querySelector<HTMLButtonElement>("[data-org-add-another]"),
+      getTurnstileToken: () => String(new FormData(form).get("cf-turnstile-response") ?? ""),
+      resetTurnstile: () => (window as unknown as { turnstile?: { reset: () => void } }).turnstile?.reset(),
+    });
+  }
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -295,6 +325,7 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
         about: fields.get("about"),
         charter_agreed: fields.get("charter_agreed") === "on",
         turnstileToken: fields.get("cf-turnstile-response"),
+        ...(orgController ? { org_affiliations: orgController.getAffiliations() } : {}),
       }),
     });
     const data = await res.json();

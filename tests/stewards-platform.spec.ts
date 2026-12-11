@@ -811,3 +811,50 @@ test("only people in a conversation can post to it", async ({ request }) => {
   });
   expect(reply.status()).toBe(200);
 });
+
+test("stewards can create organizations and save org affiliations; admins can switch profile type", async ({
+  request,
+}) => {
+  const cookie = await login(request, "alex@weallcanada.local");
+  const orgName = `Test Alliance Org ${Date.now()}`;
+  const created = await request.post("/api/organizations", {
+    headers: { cookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      name: orgName,
+      website: "https://example.org",
+      description: "Community org",
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { organization } = await created.json();
+  expect(organization.name).toBe(orgName);
+
+  const list = await request.get("/api/organizations");
+  expect(list.status()).toBe(200);
+  const { organizations } = await list.json();
+  expect(organizations.some((o: { id: number }) => o.id === organization.id)).toBe(true);
+
+  const saved = await request.post("/api/profile", {
+    headers: { cookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      display_name: "Alex Steward",
+      visibility: "stewards",
+      profile_type: "steward",
+      sector: "NGO",
+      interests: ["Climate"],
+      org_affiliations: [{ organization_id: organization.id, relationship: "Co-founder" }],
+    },
+  });
+  expect(saved.status()).toBe(200);
+
+  const profilePage = await request.get("/stewards/profile", { headers: { cookie } });
+  expect(profilePage.status()).toBe(200);
+  expect(await profilePage.text()).toContain(orgName);
+
+  const adminCookie = await login(request, "admin@weallcanada.local");
+  const switched = await request.post("/api/admin/people", {
+    headers: { cookie: adminCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: { userId: organization.id, profile_type: "steward" },
+  });
+  expect(switched.status()).toBe(200);
+});

@@ -1,7 +1,12 @@
 import type { APIRoute } from "astro";
 import { normalizeAvatarInput } from "../../lib/avatars";
 import { currentUser } from "../../lib/auth";
-import { getProfileBundle, getSurveyLabels, updateProfileBundle } from "../../lib/db";
+import {
+  getProfileBundle,
+  getSurveyLabels,
+  setOrgAffiliations,
+  updateProfileBundle,
+} from "../../lib/db";
 import { INTERESTS, SECTORS, withFallbackLabels } from "../../lib/survey";
 
 export const POST: APIRoute = async ({ request }) => {
@@ -77,6 +82,16 @@ export const POST: APIRoute = async ({ request }) => {
     about: about.slice(0, 4000),
     avatar_url,
   });
+
+  if (Array.isArray(body.org_affiliations)) {
+    const affs = body.org_affiliations
+      .filter((a): a is { organization_id?: unknown; relationship?: unknown } => Boolean(a && typeof a === "object"))
+      .map((a) => ({
+        organization_id: Number(a.organization_id),
+        relationship: String(a.relationship ?? ""),
+      }));
+    await setOrgAffiliations(user.id, affs);
+  }
 
   return Response.json({ ok: true });
 };

@@ -1,6 +1,6 @@
 import type { APIRoute } from "astro";
 import { hashPassword, startSession } from "../../lib/auth";
-import { createApplicant, findUserByEmail, getSurveyLabels } from "../../lib/db";
+import { createApplicant, findUserByEmail, getSurveyLabels, setOrgAffiliations } from "../../lib/db";
 import { checkSubmission } from "../../lib/protect";
 import { INTERESTS, SECTORS, withFallbackLabels } from "../../lib/survey";
 
@@ -98,6 +98,16 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     about: about.slice(0, MAX_TEXT),
     charter_agreed,
   });
+
+  if (Array.isArray(body.org_affiliations)) {
+    const affs = body.org_affiliations
+      .filter((a): a is { organization_id?: unknown; relationship?: unknown } => Boolean(a && typeof a === "object"))
+      .map((a) => ({
+        organization_id: Number(a.organization_id),
+        relationship: String(a.relationship ?? ""),
+      }));
+    await setOrgAffiliations(userId, affs);
+  }
 
   const session = await startSession(userId, request);
   return new Response(JSON.stringify({ ok: true, redirect: "/stewards/pending", applicationId }), {

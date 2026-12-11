@@ -73,14 +73,23 @@ const statusFilters = [
                 {" · joined "}
                 {person.created_at.slice(0, 10)}
               </div>
-              <label class="status-label">
-                Status
-                <select data-status disabled={isSelf && person.status === "active"}>
-                  <option value="active" selected={person.status === "active"}>Active</option>
-                  <option value="applicant" selected={person.status === "applicant"}>Applicant</option>
-                  <option value="disabled" selected={person.status === "disabled"}>Disabled</option>
-                </select>
-              </label>
+              <div class="person-controls">
+                <label class="status-label">
+                  Status
+                  <select data-status disabled={isSelf && person.status === "active"}>
+                    <option value="active" selected={person.status === "active"}>Active</option>
+                    <option value="applicant" selected={person.status === "applicant"}>Applicant</option>
+                    <option value="disabled" selected={person.status === "disabled"}>Disabled</option>
+                  </select>
+                </label>
+                <label class="status-label">
+                  Profile type
+                  <select data-profile-type>
+                    <option value="steward" selected={person.profile_type !== "partner"}>Steward (person)</option>
+                    <option value="partner" selected={person.profile_type === "partner"}>Partner (organization)</option>
+                  </select>
+                </label>
+              </div>
             </div>
             <fieldset class="roles">
               <legend>Roles</legend>
@@ -179,6 +188,12 @@ const statusFilters = [
     max-width: 12rem;
   }
 
+  .person-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
   .roles {
     border: 0;
     margin: 0;
@@ -217,6 +232,7 @@ const statusFilters = [
     const userId = Number(card.dataset.userId);
     const saveBtn = card.querySelector<HTMLButtonElement>("[data-save]")!;
     const statusSelect = card.querySelector<HTMLSelectElement>("[data-status]")!;
+    const profileTypeSelect = card.querySelector<HTMLSelectElement>("[data-profile-type]")!;
 
     async function save() {
       const roles = [...card.querySelectorAll<HTMLInputElement>("input[data-role]:checked")].map(
@@ -229,6 +245,7 @@ const statusFilters = [
         body: JSON.stringify({
           userId,
           status: statusSelect.value,
+          profile_type: profileTypeSelect.value,
           roles,
         }),
       });
@@ -238,5 +255,6 @@ const statusFilters = [
 
     saveBtn.addEventListener("click", () => void save());
     statusSelect.addEventListener("change", () => void save());
+    profileTypeSelect.addEventListener("change", () => void save());
   });
 </script>

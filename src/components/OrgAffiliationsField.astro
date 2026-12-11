@@ -1,0 +1,178 @@
+---
+import type { NetworkOrganization, OrgAffiliation } from "../lib/db";
+
+interface Props {
+  organizations: NetworkOrganization[];
+  initial?: OrgAffiliation[];
+  showExcludeCheckbox?: boolean;
+}
+
+const { organizations, initial = [], showExcludeCheckbox = false } = Astro.props;
+const orgPayload = JSON.stringify(organizations.map((o) => ({ id: o.id, name: o.name })));
+const initialPayload = JSON.stringify(initial);
+---
+<fieldset class="org-affiliations" data-org-root>
+  <legend>Organization affiliations</legend>
+  <p class="hint" style="margin-top: 0;">
+    Search for an organization you work with or belong to, or add a new one.
+  </p>
+
+  <div data-org-list class="org-affiliations__list"></div>
+
+  <div data-org-search-root class="org-search">
+    <div class="org-search__bar">
+      <input
+        type="search"
+        data-org-search
+        placeholder="Search organizations by name…"
+        autocomplete="off"
+      />
+      <button type="button" class="btn btn--quiet" data-org-open-create>+ New org</button>
+    </div>
+    <div data-org-results class="org-search__results" hidden></div>
+  </div>
+
+  <button type="button" class="btn btn--quiet" data-org-add-another hidden>
+    + Add another organization
+  </button>
+
+  <script type="application/json" data-org-catalog set:html={orgPayload}></script>
+  <script type="application/json" data-org-initial set:html={initialPayload}></script>
+</fieldset>
+
+<dialog data-org-dialog class="org-dialog">
+  <form data-org-form class="stack">
+    <h2>Add a new organization</h2>
+    <label>
+      Organization name
+      <input type="text" name="org_name" required maxlength="200" />
+    </label>
+    <label>
+      Website or contact link <span class="optional">(optional)</span>
+      <input type="text" name="org_website" maxlength="500" placeholder="https://…" />
+    </label>
+    <label>
+      Short description <span class="optional">(optional)</span>
+      <textarea name="org_description" rows="3" maxlength="2000"></textarea>
+    </label>
+    <div class="org-logo-row">
+      <img id="org-avatar-preview" alt="" width="48" height="48" hidden />
+      <label class="btn btn--quiet" style="cursor: pointer;">
+        Upload logo <span class="optional">(optional)</span>
+        <input id="org-avatar-file" type="file" accept="image/*" hidden />
+      </label>
+      <input type="hidden" id="org_avatar_url" name="org_avatar_url" value="" />
+    </div>
+    {showExcludeCheckbox && (
+      <label class="check">
+        <input type="checkbox" name="org_exclude_directory" />
+        Keep off the public directory (affiliation only)
+      </label>
+    )}
+    <p data-org-status role="status" style="margin: 0;"></p>
+    <div class="org-dialog__actions">
+      <button type="button" class="btn btn--ghost" data-org-cancel>Cancel</button>
+      <button type="submit" class="btn btn--primary">Save organization</button>
+    </div>
+  </form>
+</dialog>
+
+<style is:global>
+  .org-affiliations__list {
+    display: grid;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+
+  .affiliation-row {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .affiliation-row__top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .org-search {
+    position: relative;
+  }
+
+  .org-search__bar {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+  }
+
+  .org-search__bar input {
+    flex: 1;
+  }
+
+  .org-search__results {
+    margin-top: var(--space-1);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    display: grid;
+    overflow: hidden;
+  }
+
+  .org-search__hit {
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--color-surface-subtle);
+    padding: var(--space-2) var(--space-3);
+    font: inherit;
+    cursor: pointer;
+    color: var(--color-ink);
+  }
+
+  .org-search__hit:last-child {
+    border-bottom: 0;
+  }
+
+  .org-search__hit:hover {
+    background: var(--color-surface-subtle);
+  }
+
+  .org-search__hit--create {
+    font-weight: 700;
+    color: var(--color-accent);
+  }
+
+  .org-dialog {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-5);
+    max-width: 28rem;
+    width: calc(100% - 2rem);
+  }
+
+  .org-dialog h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .org-dialog__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+
+  .org-logo-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .org-logo-row img {
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+  }
+</style>

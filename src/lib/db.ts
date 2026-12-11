@@ -396,6 +396,7 @@ export interface AdminPersonRow {
   created_at: string;
   display_name: string;
   partner_org: string;
+  profile_type: string;
   sector: string;
   roles: string[];
 }
@@ -426,6 +427,7 @@ export async function listAdminPeople(filters: {
     `SELECT u.id, u.email, u.status, u.created_at,
             COALESCE(p.display_name, '') AS display_name,
             COALESCE(p.partner_org, '') AS partner_org,
+            COALESCE(p.profile_type, 'steward') AS profile_type,
             COALESCE(p.sector, '') AS sector
      FROM users u
      LEFT JOIN profiles p ON p.user_id = u.id
@@ -440,6 +442,7 @@ export async function listAdminPeople(filters: {
       created_at: string;
       display_name: string;
       partner_org: string;
+      profile_type: string;
       sector: string;
     }>();
 
@@ -458,6 +461,7 @@ export async function updateAdminPerson(
   input: {
     status?: StewardUser["status"];
     roles?: string[];
+    profile_type?: "steward" | "partner";
   },
   actorId: number,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -472,6 +476,19 @@ export async function updateAdminPerson(
       return { ok: false, error: "You can’t disable your own account." };
     }
     await env.DB.prepare(`UPDATE users SET status = ? WHERE id = ?`).bind(input.status, userId).run();
+  }
+
+  if (input.profile_type) {
+    if (input.profile_type !== "steward" && input.profile_type !== "partner") {
+      return { ok: false, error: "Invalid profile type." };
+    }
+    await env.DB.prepare(
+      `UPDATE profiles
+       SET profile_type = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+       WHERE user_id = ?`,
+    )
+      .bind(input.profile_type, userId)
+      .run();
   }
 
   if (input.roles) {
@@ -858,6 +875,161 @@ export async function requestCircleJoin(
     .bind(circleId, userId)
     .run();
   return { ok: true };
+}
+
+export type NetworkOrganization = {
+  id: number;
+  name: string;
+  website: string;
+  description: string;
+};
+
+/** Organization profiles already on the network (profile_type = partner). */
+export async function listNetworkOrganizations(): Promise<NetworkOrganization[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id,
+            p.display_name AS name,
+            COALESCE(NULLIF(p.contact_links, ''), '') AS website,
+            COALESCE(NULLIF(p.about, ''), NULLIF(p.bio, ''), '') AS description
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND p.profile_type = 'partner'
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  ).all<NetworkOrganization>();
+  return results;
+}
+
+/** Add an organization as a partner-type profile (no login password). */
+export async function createNetworkOrganization(input: {
+  name: string;
+  website: string;
+  description: string;
+  avatar_url?: string;
+  exclude_from_directory?: boolean;
+}): Promise<NetworkOrganization> {
+  const name = input.name.trim().slice(0, 200);
+  const website = input.website.trim().slice(0, 500);
+  const description = input.description.trim().slice(0, 2000);
+  const avatar_url = (input.avatar_url ?? "").trim();
+  const excludeDir = input.exclude_from_directory ? 1 : 0;
+  const allowDirectory = input.exclude_from_directory ? 0 : 1;
+  if (!name) throw new Error("Organization name is required");
+
+  const existing = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name,
+            COALESCE(NULLIF(p.contact_links, ''), '') AS website,
+            COALESCE(NULLIF(p.about, ''), NULLIF(p.bio, ''), '') AS description
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND p.profile_type = 'partner'
+       AND lower(p.display_name) = lower(?)
+     LIMIT 1`,
+  )
+    .bind(name)
+    .first<NetworkOrganization>();
+  if (existing) return existing;
+
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 40) || "org";
+  const email = `org.${slug}.${Date.now()}@weall-org.local`;
+
+  const user = await env.DB.prepare(
+    `INSERT INTO users (email, password_hash, status)
+     VALUES (?, NULL, 'active')
+     RETURNING id`,
+  )
+    .bind(email)
+    .first<{ id: number }>();
+  if (!user) throw new Error("Could not create organization");
+
+  await env.DB.prepare(
+    `INSERT INTO profiles (
+       user_id, display_name, bio, about, contact_links, avatar_url,
+       partner_org, profile_type, visibility, exclude_from_directory
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'partner', 'stewards', ?)`,
+  )
+    .bind(user.id, name, description, description, website, avatar_url, name, excludeDir)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT INTO preferences (user_id, allow_directory, allow_messages, email_updates)
+     VALUES (?, ?, 0, 0)`,
+  )
+    .bind(user.id, allowDirectory)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+     SELECT ?, id FROM roles WHERE name = 'steward'`,
+  )
+    .bind(user.id)
+    .run();
+
+  return { id: user.id, name, website, description };
+}
+
+export type OrgAffiliation = {
+  organization_id: number;
+  name: string;
+  relationship: string;
+};
+
+export async function listOrgAffiliations(userId: number): Promise<OrgAffiliation[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT a.organization_id, p.display_name AS name, a.relationship
+     FROM org_affiliations a
+     JOIN profiles p ON p.user_id = a.organization_id
+     WHERE a.user_id = ?
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  )
+    .bind(userId)
+    .all<OrgAffiliation>();
+  return results;
+}
+
+/** Replace all org affiliations for a member and sync partner_org. */
+export async function setOrgAffiliations(
+  userId: number,
+  affiliations: { organization_id: number; relationship: string }[],
+): Promise<void> {
+  await env.DB.prepare(`DELETE FROM org_affiliations WHERE user_id = ?`).bind(userId).run();
+  const seen = new Set<number>();
+  for (const row of affiliations) {
+    const organization_id = Number(row.organization_id);
+    if (!Number.isFinite(organization_id) || organization_id <= 0 || seen.has(organization_id)) continue;
+    if (organization_id === userId) continue;
+    seen.add(organization_id);
+    const relationship = String(row.relationship ?? "").trim().slice(0, 200);
+    await env.DB.prepare(
+      `INSERT INTO org_affiliations (user_id, organization_id, relationship)
+       VALUES (?, ?, ?)`,
+    )
+      .bind(userId, organization_id, relationship)
+      .run();
+  }
+
+  const first = await env.DB.prepare(
+    `SELECT p.display_name AS name
+     FROM org_affiliations a
+     JOIN profiles p ON p.user_id = a.organization_id
+     WHERE a.user_id = ?
+     ORDER BY a.id ASC
+     LIMIT 1`,
+  )
+    .bind(userId)
+    .first<{ name: string }>();
+  const partner_org = first?.name?.slice(0, 200) ?? "";
+  await env.DB.prepare(
+    `UPDATE profiles
+     SET partner_org = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+     WHERE user_id = ?`,
+  )
+    .bind(partner_org, userId)
+    .run();
 }
 
 export async function listPendingCircleJoins(): Promise<
