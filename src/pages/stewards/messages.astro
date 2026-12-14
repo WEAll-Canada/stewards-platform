@@ -1,4 +1,5 @@
 ---
+import ConnectSubnav from "../../components/ConnectSubnav.astro";
 import StewardAvatar from "../../components/StewardAvatar.astro";
 import Base from "../../layouts/Base.astro";
 import { currentUser } from "../../lib/auth";
@@ -22,9 +23,10 @@ const selectedId = Number(Astro.url.searchParams.get("thread") || threads[0]?.id
 const selected = threads.find((t) => t.id === selectedId) ?? null;
 const messages = selectedId ? await listStewardMessages(selectedId, user.id) : [];
 ---
-<Base title="Messages" active="messages" user={user}>
-  <h1>Messages</h1>
+<Base title="Connect · Messages" active="connect" user={user}>
+  <h1>Connect</h1>
   <p class="lede">Direct messages with other stewards. Start one from the directory.</p>
+  <ConnectSubnav active="messages" />
 
   <div class="msg-layout">
     <aside class="thread-list">

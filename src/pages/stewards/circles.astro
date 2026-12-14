@@ -3,10 +3,14 @@ import Base from "../../layouts/Base.astro";
 import CirclesSubnav from "../../components/CirclesSubnav.astro";
 import WeAllCircle from "../../components/WeAllCircle.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
-import { currentUser } from "../../lib/auth";
+import { currentUser, hasRole } from "../../lib/auth";
 import {
+  CIRCLE_COLOR_TOKENS,
   getCircleMapGraph,
+  listActiveStewardsSimple,
   listCirclesForUser,
+  listPendingCircleInvitationsForUser,
+  listPendingCircleSetupsForUser,
   listUserCircles,
 } from "../../lib/db";
 
@@ -14,8 +18,12 @@ const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
 
+const isAdmin = hasRole(user, "admin");
 const circles = await listCirclesForUser(user.id);
 const myCircles = await listUserCircles(user.id);
+const pendingSetups = await listPendingCircleSetupsForUser(user.id);
+const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
+const allStewards = isAdmin ? await listActiveStewardsSimple() : [];
 const graph = await getCircleMapGraph();
 
 const variant = (token: string) =>
@@ -67,17 +75,57 @@ const payload = JSON.stringify({
 const safePayload = payload.replaceAll("<", "\\u003c");
 ---
 <Base title="Circles" active="circles" user={user}>
-  <h1>Circles</h1>
-  <p class="lede">
-    Working groups of the alliance. Browse the list, then scroll to the map to see who sits where —
-    and how people bridge circles.
-  </p>
+  <div class="circles-head">
+    <div>
+      <h1>Circles</h1>
+      <p class="lede">
+        Working groups of the alliance. Browse the list, then scroll to the map to see who sits where —
+        and how people bridge circles.{" "}
+        <a href="/stewards/circles/sociocracy">How sociocracy works at WEAll</a>
+      </p>
+    </div>
+    {isAdmin && (
+      <button class="btn btn--primary" type="button" id="open-add-circle">Add a circle</button>
+    )}
+  </div>
 
   <CirclesSubnav active="all" myCircles={myCircles} />
 
+  {pendingSetups.length > 0 && (
+    <section class="circle-notice" aria-label="Circles to set up">
+      <h2>Circle setup requested</h2>
+      {pendingSetups.map((c) => (
+        <p>
+          You’ve been assigned to set up <strong>{c.name}</strong>.{" "}
+          <a class="btn btn--accent" href={`/stewards/circles/${c.slug}/setup`}>Set up {c.name}</a>
+        </p>
+      ))}
+    </section>
+  )}
+
+  {pendingInvites.length > 0 && (
+    <section class="circle-notice" id="invitations" aria-label="Circle invitations">
+      <h2>Circle invitations</h2>
+      <ul class="invite-list">
+        {pendingInvites.map((inv) => (
+          <li data-invite-id={inv.id}>
+            <div>
+              <strong>{inv.circle_name}</strong> — invited by {inv.invited_by_name}
+              {inv.message && <div class="meta">“{inv.message}”</div>}
+            </div>
+            <div class="invite-actions">
+              <button class="btn btn--primary" type="button" data-invite-action="accept">Accept</button>
+              <button class="btn btn--quiet" type="button" data-invite-action="decline">Decline</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
   <ul class="circle-list">
     {circles.map((c) => (
-      <li class="circle-card" data-id={c.id}>
+      <li class="circle-card" data-id={c.id} data-name={c.name} data-how-to-join={c.how_to_join}>
         <div class="circle-card__top">
           <WeAllCircle variant={variant(c.color_token)} size={32} animate={false} />
           <div>
@@ -88,11 +136,23 @@ const safePayload = payload.replaceAll("<", "\\u003c");
         </div>
         <p>{c.description}</p>
         {c.membership ? (
-          <p class="note">You are a {c.membership} here.</p>
+          <p class="note">
+            You are a {c.membership} here.
+            {c.membership === "lead" && c.setup_completed === 0 && (
+              <>
+                {" "}
+                <a href={`/stewards/circles/${c.slug}/setup`}>Finish setup →</a>
+              </>
+            )}
+          </p>
         ) : c.pending_request ? (
           <p class="note">Join request pending.</p>
         ) : c.status === "active" ? (
+<<<<<<< HEAD
           <a class="btn btn--accent join-btn" href="/stewards/commons/how-to-join">How to join</a>
+=======
+          <button class="btn btn--accent how-to-join-btn" type="button">How to join</button>
+>>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
         ) : (
           <p class="note">Not open while dormant.</p>
         )}
@@ -100,6 +160,56 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     ))}
   </ul>
   <p id="circle-status" role="status"></p>
+
+  <dialog id="how-to-join-dialog" class="circle-dialog">
+    <h2 data-htj-title>How to join</h2>
+    <p class="htj-body" data-htj-body></p>
+    <div class="dialog-actions">
+      <button class="btn btn--primary" type="button" id="htj-request-btn">Send join request</button>
+      <button class="btn btn--quiet" type="button" id="htj-close-btn">Close</button>
+    </div>
+    <p id="htj-status" role="status"></p>
+  </dialog>
+
+  {isAdmin && (
+    <dialog id="add-circle-dialog" class="circle-dialog">
+      <h2>Add a circle</h2>
+      <form id="add-circle-form" class="dialog-form">
+        <label>
+          Circle name
+          <input name="name" required maxlength="120" placeholder="e.g. Youth &amp; Future Generations" />
+        </label>
+        <label>
+          Short description
+          <textarea name="description" rows="2" maxlength="1000" placeholder="What is this circle’s aim?"></textarea>
+        </label>
+        <label>
+          Colour mark
+          <select name="colorToken">
+            {CIRCLE_COLOR_TOKENS.map((t) => (
+              <option value={t}>{t}</option>
+            ))}
+          </select>
+        </label>
+        <fieldset class="lead-picker">
+          <legend>Assign steward(s) to set up &amp; lead this circle</legend>
+          <div class="lead-picker__list">
+            {allStewards.map((s) => (
+              <label class="lead-picker__item">
+                <input type="checkbox" name="leadUserIds" value={s.id} />
+                <span>{s.display_name}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <div class="dialog-actions">
+          <button class="btn btn--primary" type="submit">Create &amp; notify steward(s)</button>
+          <button class="btn btn--quiet" type="button" id="add-circle-cancel">Cancel</button>
+        </div>
+        <p id="add-circle-status" role="status"></p>
+      </form>
+    </dialog>
+  )}
 
   <section class="map-section" aria-labelledby="circle-map-heading">
     <h2 id="circle-map-heading">Circles map</h2>
@@ -143,6 +253,124 @@ const safePayload = payload.replaceAll("<", "\\u003c");
   .map-lede {
     color: var(--color-ink-soft);
     max-width: 44rem;
+  }
+
+  .circles-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+
+  .circle-notice {
+    margin-bottom: var(--space-6);
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+    border-left: 4px solid var(--color-cyan);
+  }
+
+  .circle-notice h2 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-md);
+  }
+
+  .circle-notice p {
+    margin: var(--space-2) 0 0;
+  }
+
+  .invite-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .invite-list li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .invite-actions,
+  .dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+  }
+
+  .circle-dialog {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-5);
+    max-width: 32rem;
+    width: min(92vw, 32rem);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .circle-dialog h2 {
+    margin: 0 0 var(--space-3);
+  }
+
+  .htj-body {
+    white-space: pre-wrap;
+    color: var(--color-ink-soft);
+    line-height: 1.5;
+    margin: 0 0 var(--space-4);
+  }
+
+  .dialog-form {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .dialog-form > label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .dialog-form input:not([type="checkbox"]),
+  .dialog-form textarea,
+  .dialog-form select {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .lead-picker {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
+    margin: 0;
+  }
+
+  .lead-picker legend {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    padding: 0 var(--space-1);
+  }
+
+  .lead-picker__list {
+    max-height: 10rem;
+    overflow-y: auto;
+    display: grid;
+    gap: 0.35rem;
+  }
+
+  .lead-picker__item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    cursor: pointer;
   }
 
   .circle-list {
@@ -290,6 +518,112 @@ const safePayload = payload.replaceAll("<", "\\u003c");
 </style>
 
 <script>
+<<<<<<< HEAD
+=======
+  const status = document.querySelector<HTMLParagraphElement>("#circle-status")!;
+  const htjDialog = document.querySelector<HTMLDialogElement>("#how-to-join-dialog");
+  const htjTitle = document.querySelector<HTMLElement>("[data-htj-title]");
+  const htjBody = document.querySelector<HTMLElement>("[data-htj-body]");
+  const htjRequestBtn = document.querySelector<HTMLButtonElement>("#htj-request-btn");
+  const htjCloseBtn = document.querySelector<HTMLButtonElement>("#htj-close-btn");
+  const htjStatus = document.querySelector<HTMLParagraphElement>("#htj-status");
+  let activeCard: HTMLElement | null = null;
+
+  document.querySelectorAll<HTMLElement>(".circle-card").forEach((card) => {
+    const button = card.querySelector<HTMLButtonElement>(".how-to-join-btn");
+    button?.addEventListener("click", () => {
+      if (!htjDialog || !htjTitle || !htjBody || !htjStatus) return;
+      activeCard = card;
+      htjTitle.textContent = `How to join ${card.dataset.name || "this circle"}`;
+      const text = (card.dataset.howToJoin || "").trim();
+      htjBody.textContent =
+        text || "Reach out to a circle lead to learn about joining, or send a join request below.";
+      htjStatus.textContent = "";
+      htjDialog.showModal();
+    });
+  });
+
+  htjCloseBtn?.addEventListener("click", () => htjDialog?.close());
+
+  htjRequestBtn?.addEventListener("click", async () => {
+    if (!activeCard || !htjStatus) return;
+    htjStatus.textContent = "Sending request…";
+    const res = await fetch("/api/circles/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ circleId: Number(activeCard.dataset.id) }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      const btn = activeCard.querySelector(".how-to-join-btn");
+      btn?.replaceWith(
+        Object.assign(document.createElement("p"), {
+          className: "note",
+          textContent: "Join request pending.",
+        }),
+      );
+      status.textContent = "Request sent.";
+      htjDialog?.close();
+      return;
+    }
+    htjStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-invite-id]").forEach((row) => {
+    row.querySelectorAll<HTMLButtonElement>("[data-invite-action]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        status.textContent = "Updating invitation…";
+        const res = await fetch("/api/circles/invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: btn.dataset.inviteAction,
+            invitationId: Number(row.dataset.inviteId),
+          }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          window.location.reload();
+          return;
+        }
+        status.textContent = data.error ?? "Could not update invitation.";
+      });
+    });
+  });
+
+  const addDialog = document.querySelector<HTMLDialogElement>("#add-circle-dialog");
+  const openAddBtn = document.querySelector<HTMLButtonElement>("#open-add-circle");
+  const cancelAddBtn = document.querySelector<HTMLButtonElement>("#add-circle-cancel");
+  const addForm = document.querySelector<HTMLFormElement>("#add-circle-form");
+  const addStatus = document.querySelector<HTMLParagraphElement>("#add-circle-status");
+
+  openAddBtn?.addEventListener("click", () => addDialog?.showModal());
+  cancelAddBtn?.addEventListener("click", () => addDialog?.close());
+  addForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!addStatus) return;
+    addStatus.textContent = "Creating circle…";
+    const fields = new FormData(addForm);
+    const leadUserIds = fields.getAll("leadUserIds").map((v) => Number(v));
+    const res = await fetch("/api/circles/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: fields.get("name"),
+        description: fields.get("description"),
+        colorToken: fields.get("colorToken"),
+        leadUserIds,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      window.location.reload();
+      return;
+    }
+    addStatus.textContent = data.error ?? "Could not create circle.";
+  });
+
+>>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
   type MapCircle = {
     id: string;
     slug: string;

@@ -5,6 +5,7 @@ import WeAllCircle from "../../../components/WeAllCircle.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import {
   getCircleBySlug,
+  listActiveStewardsSimple,
   listCircleDecisions,
   listCircleMembers,
   listCircleResources,
@@ -26,6 +27,13 @@ const resources = await listCircleResources(circle.id);
 const decisions = await listCircleDecisions(circle.id);
 const canContribute = !!circle.membership || hasRole(user, "admin");
 const canEdit = circle.membership === "lead" || hasRole(user, "admin");
+const memberIds = new Set(members.map((m) => m.user_id));
+const inviteCandidates = canContribute
+  ? (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id))
+  : [];
+const enabledModules = new Set(
+  (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
+);
 const relatedEvents = (await listEventsForUser(user.id))
   .filter((e) => e.circle_name === circle.name)
   .slice(0, 5);
@@ -56,117 +64,174 @@ const variant = (["central", "knowledge", "policy", "liberating", "grassroots"].
     </div>
   </header>
 
+  {canEdit && circle.setup_completed === 0 && (
+    <section class="circle-notice">
+      <p>
+        This circle hasn’t finished its initial setup yet.{" "}
+        <a class="btn btn--primary" href={`/stewards/circles/${circle.slug}/setup`}>Complete circle setup →</a>
+      </p>
+    </section>
+  )}
+
   {!circle.membership && (
     <section class="circle-section">
       {circle.pending_request ? (
         <p class="note">Your join request is pending approval.</p>
       ) : circle.status === "active" ? (
+<<<<<<< HEAD
         <a class="btn btn--accent" id="join-btn" href="/stewards/commons/how-to-join">How to join</a>
+=======
+        <button class="btn btn--accent" type="button" id="how-to-join-btn">
+          How to join
+        </button>
+>>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
       ) : (
         <p class="note">This circle is dormant and not open for joins.</p>
       )}
       <p id="join-status" role="status"></p>
+
+      <dialog id="how-to-join-dialog" class="circle-dialog">
+        <h2>How to join {circle.name}</h2>
+        <p class="htj-body">
+          {circle.how_to_join.trim() ||
+            "Reach out to a circle lead to learn about joining, or send a join request below."}
+        </p>
+        <div class="dialog-actions">
+          <button class="btn btn--primary" type="button" id="join-btn" data-id={circle.id}>
+            Send join request
+          </button>
+          <button class="btn btn--quiet" type="button" id="htj-close-btn">Close</button>
+        </div>
+      </dialog>
     </section>
   )}
 
-  <section class="circle-section">
-    <h2>Members</h2>
-    {members.length === 0 ? (
-      <p class="meta">No members yet.</p>
-    ) : (
-      <ul class="member-list">
-        {members.map((m) => (
-          <li>
-            <strong>{m.display_name}</strong>
-            <span class="meta">{m.role}</span>
-          </li>
-        ))}
-      </ul>
-    )}
-  </section>
+  {enabledModules.has("members") && (
+    <section class="circle-section">
+      <h2>Members</h2>
+      {members.length === 0 ? (
+        <p class="meta">No members yet.</p>
+      ) : (
+        <ul class="member-list">
+          {members.map((m) => (
+            <li>
+              <strong>{m.display_name}</strong>
+              <span class="meta">{m.role}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {canContribute && inviteCandidates.length > 0 && (
+        <form id="invite-form" class="inline-form" data-slug={circle.slug}>
+          <h3>Invite a steward to this circle</h3>
+          <label>
+            Steward
+            <select name="userId" required>
+              <option value="">Choose a steward…</option>
+              {inviteCandidates.map((s) => (
+                <option value={s.id}>{s.display_name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Note <span class="meta">(optional)</span>
+            <input name="message" maxlength="500" placeholder="Why you’d love to have them in this circle…" />
+          </label>
+          <button class="btn btn--quiet" type="submit">Send invitation</button>
+          <p class="form-status" data-invite-status role="status"></p>
+        </form>
+      )}
+    </section>
+  )}
 
-  <section class="circle-section">
-    <h2>Upcoming in this circle</h2>
-    {relatedEvents.length === 0 ? (
-      <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
-    ) : (
-      <ul class="event-list">
-        {relatedEvents.map((e) => (
-          <li>
-            <time datetime={e.starts_at}>{e.starts_at.slice(0, 10)}</time>
-            <div>
-              <a href="/stewards/events">{e.title}</a>
-              {e.location && <div class="meta">{e.location}</div>}
-            </div>
-          </li>
-        ))}
-      </ul>
-    )}
-  </section>
+  {enabledModules.has("events") && (
+    <section class="circle-section">
+      <h2>Upcoming in this circle</h2>
+      {relatedEvents.length === 0 ? (
+        <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
+      ) : (
+        <ul class="event-list">
+          {relatedEvents.map((e) => (
+            <li>
+              <time datetime={e.starts_at}>{e.starts_at.slice(0, 10)}</time>
+              <div>
+                <a href="/stewards/events">{e.title}</a>
+                {e.location && <div class="meta">{e.location}</div>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )}
 
-  <section class="circle-section">
-    <h2>Resources</h2>
-    {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
-    {resources.length === 0 ? (
-      <p class="meta">No shared resources yet.</p>
-    ) : (
-      <ul class="resource-list">
-        {resources.map((r) => (
-          <li>
-            <strong>{r.title}</strong>
-            <div class="meta">
-              {r.created_by_name} · {r.created_at.slice(0, 10)}
-            </div>
-            {r.url && (
-              <p>
-                <a href={r.url} target="_blank" rel="noopener noreferrer">{r.url}</a>
-              </p>
-            )}
-            {r.note && <p>{r.note}</p>}
-          </li>
-        ))}
-      </ul>
-    )}
-    {canContribute && (
-      <form id="resource-form" class="inline-form" data-circle-id={circle.id}>
-        <h3>Add a resource</h3>
-        <label>Title <input name="title" required maxlength="200" /></label>
-        <label>Link <input name="url" type="url" maxlength="500" placeholder="https://" /></label>
-        <label>Note <textarea name="note" rows="2" maxlength="2000"></textarea></label>
-        <button class="btn btn--quiet" type="submit">Save resource</button>
-        <p class="form-status" data-resource-status role="status"></p>
-      </form>
-    )}
-  </section>
+  {enabledModules.has("resources") && (
+    <section class="circle-section">
+      <h2>Resources</h2>
+      {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
+      {resources.length === 0 ? (
+        <p class="meta">No shared resources yet.</p>
+      ) : (
+        <ul class="resource-list">
+          {resources.map((r) => (
+            <li>
+              <strong>{r.title}</strong>
+              <div class="meta">
+                {r.created_by_name} · {r.created_at.slice(0, 10)}
+              </div>
+              {r.url && (
+                <p>
+                  <a href={r.url} target="_blank" rel="noopener noreferrer">{r.url}</a>
+                </p>
+              )}
+              {r.note && <p>{r.note}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canContribute && (
+        <form id="resource-form" class="inline-form" data-circle-id={circle.id}>
+          <h3>Add a resource</h3>
+          <label>Title <input name="title" required maxlength="200" /></label>
+          <label>Link <input name="url" type="url" maxlength="500" placeholder="https://" /></label>
+          <label>Note <textarea name="note" rows="2" maxlength="2000"></textarea></label>
+          <button class="btn btn--quiet" type="submit">Save resource</button>
+          <p class="form-status" data-resource-status role="status"></p>
+        </form>
+      )}
+    </section>
+  )}
 
-  <section class="circle-section">
-    <h2>Decision log</h2>
-    {decisions.length === 0 ? (
-      <p class="meta">No decisions recorded yet.</p>
-    ) : (
-      <ul class="resource-list">
-        {decisions.map((d) => (
-          <li>
-            <strong>{d.title}</strong>
-            <div class="meta">
-              Decided {d.decided_at.slice(0, 10)} · logged by {d.created_by_name}
-            </div>
-            {d.detail && <p>{d.detail}</p>}
-          </li>
-        ))}
-      </ul>
-    )}
-    {canContribute && (
-      <form id="decision-form" class="inline-form" data-circle-id={circle.id}>
-        <h3>Log a decision</h3>
-        <label>Title <input name="title" required maxlength="200" /></label>
-        <label>Detail <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
-        <label>Decided on <input name="decidedAt" type="date" /></label>
-        <button class="btn btn--quiet" type="submit">Save decision</button>
-        <p class="form-status" data-decision-status role="status"></p>
-      </form>
-    )}
-  </section>
+  {enabledModules.has("decisions") && (
+    <section class="circle-section">
+      <h2>Decision log</h2>
+      {decisions.length === 0 ? (
+        <p class="meta">No decisions recorded yet.</p>
+      ) : (
+        <ul class="resource-list">
+          {decisions.map((d) => (
+            <li>
+              <strong>{d.title}</strong>
+              <div class="meta">
+                Decided {d.decided_at.slice(0, 10)} · logged by {d.created_by_name}
+              </div>
+              {d.detail && <p>{d.detail}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canContribute && (
+        <form id="decision-form" class="inline-form" data-circle-id={circle.id}>
+          <h3>Log a decision</h3>
+          <label>Title <input name="title" required maxlength="200" /></label>
+          <label>Detail <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
+          <label>Decided on <input name="decidedAt" type="date" /></label>
+          <button class="btn btn--quiet" type="submit">Save decision</button>
+          <p class="form-status" data-decision-status role="status"></p>
+        </form>
+      )}
+    </section>
+  )}
 </Base>
 
 <style>
@@ -301,9 +366,108 @@ const variant = (["central", "knowledge", "policy", "liberating", "grassroots"].
       grid-template-columns: 1fr;
     }
   }
+
+  .circle-notice {
+    margin-bottom: var(--space-6);
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+    border-left: 4px solid var(--color-cyan);
+  }
+
+  .circle-notice p {
+    margin: 0;
+  }
+
+  .circle-dialog {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-5);
+    max-width: 32rem;
+    width: min(92vw, 32rem);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .circle-dialog h2 {
+    margin: 0 0 var(--space-3);
+  }
+
+  .htj-body {
+    white-space: pre-wrap;
+    color: var(--color-ink-soft);
+    line-height: 1.5;
+    margin: 0 0 var(--space-4);
+  }
+
+  .dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
 </style>
 
 <script>
+<<<<<<< HEAD
+=======
+  const howToJoinBtn = document.querySelector<HTMLButtonElement>("#how-to-join-btn");
+  const htjDialog = document.querySelector<HTMLDialogElement>("#how-to-join-dialog");
+  const htjCloseBtn = document.querySelector<HTMLButtonElement>("#htj-close-btn");
+  const button = document.querySelector<HTMLButtonElement>("#join-btn");
+  const status = document.querySelector<HTMLParagraphElement>("#join-status");
+
+  howToJoinBtn?.addEventListener("click", () => htjDialog?.showModal());
+  htjCloseBtn?.addEventListener("click", () => htjDialog?.close());
+
+  button?.addEventListener("click", async () => {
+    if (!status) return;
+    status.textContent = "Sending request…";
+    const res = await fetch("/api/circles/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ circleId: Number(button.dataset.id) }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      howToJoinBtn?.replaceWith(
+        Object.assign(document.createElement("p"), {
+          className: "note",
+          textContent: "Your join request is pending approval.",
+        }),
+      );
+      htjDialog?.close();
+      status.textContent = "Request sent.";
+      return;
+    }
+    status.textContent = data.error ?? "Something went wrong.";
+  });
+
+  const inviteForm = document.querySelector<HTMLFormElement>("#invite-form");
+  inviteForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const statusEl = document.querySelector<HTMLParagraphElement>("[data-invite-status]");
+    if (!statusEl) return;
+    const data = new FormData(inviteForm);
+    statusEl.textContent = "Sending invitation…";
+    const res = await fetch("/api/circles/invite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "send",
+        slug: inviteForm.dataset.slug,
+        userId: Number(data.get("userId")),
+        message: data.get("message"),
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      statusEl.textContent = json.error ?? "Could not send invitation.";
+      return;
+    }
+    inviteForm.reset();
+    statusEl.textContent = "Invitation sent.";
+  });
+
+>>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
   const resourceForm = document.querySelector<HTMLFormElement>("#resource-form");
   resourceForm?.addEventListener("submit", async (event) => {
     event.preventDefault();

@@ -1,4 +1,5 @@
 ---
+import AdminSubnav from "../../../components/AdminSubnav.astro";
 import Base from "../../../layouts/Base.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import {
@@ -43,12 +44,13 @@ function parseStats(raw: string) {
   }
 }
 ---
-<Base title="Email" active="email" user={user}>
+<Base title="Email" active={isAdmin ? "admin" : "email"} user={user}>
   <h1>Alliance email</h1>
   <p class="lede">
     Communications for contact@weallcanada.org — inbox replies and steward campaigns.
     {live ? "Live sending is on." : "Local simulate mode (no RESEND_API_KEY yet)."}
   </p>
+  {isAdmin && <AdminSubnav active="email" />}
 
   <div class="tabs" role="tablist" aria-label="Email sections">
     <a

@@ -118,3 +118,74 @@ export function rankInterestMatches(
   hits.sort((a, b) => b.score - a.score || a.display_name.localeCompare(b.display_name));
   return hits;
 }
+
+export function detectSampleSearchMode(query: string): "similar" | "different" | null {
+  const q = normalizeQuery(query).toLowerCase();
+  if (!q) return null;
+  if (q.includes("similar to me") || q === "most similar") return "similar";
+  if (q.includes("different from me") || q === "most different") return "different";
+  return null;
+}
+
+export function rankSimilarityMatches(
+  candidates: MatchCandidate[],
+  viewer: { id: number; interests: string[]; sector: string; regions: string },
+  mode: "similar" | "different",
+  limit = 12,
+): MatchHit[] {
+  const viewerSet = new Set(viewer.interests.map((i) => i.toLowerCase()));
+  const viewerSector = (viewer.sector || "").trim().toLowerCase();
+  const viewerRegion = (viewer.regions || "").trim().toLowerCase();
+  const hits: MatchHit[] = [];
+
+  for (const c of candidates) {
+    if (c.id === viewer.id) continue;
+    const tags = splitInterests(c.interests);
+    const shared = tags.filter((t) => viewerSet.has(t.toLowerCase()));
+    const sameSector = Boolean(viewerSector && c.sector && c.sector.trim().toLowerCase() === viewerSector);
+    const sameRegion = Boolean(viewerRegion && c.regions && c.regions.trim().toLowerCase() === viewerRegion);
+    const reasons: string[] = [];
+
+    if (mode === "similar") {
+      const score = shared.length * 30 + (sameSector ? 20 : 0) + (sameRegion ? 15 : 0);
+      if (shared.length > 0) {
+        reasons.push(`Shares ${shared.length} interest${shared.length === 1 ? "" : "s"} with you`);
+      }
+      if (sameSector) reasons.push(`Same sector: ${c.sector}`);
+      if (sameRegion) reasons.push(`Same region: ${c.regions}`);
+      if (score > 0) {
+        hits.push({
+          ...c,
+          score,
+          reasons,
+          shared_interests: shared,
+          matched_tags: shared,
+        });
+      }
+    } else {
+      const overlapPenalty = shared.length * 40 + (sameSector ? 25 : 0) + (sameRegion ? 20 : 0);
+      const diversityBonus =
+        Math.min(tags.length, 5) * 8 +
+        (c.sector && !sameSector ? 15 : 0) +
+        (c.regions && !sameRegion ? 15 : 0);
+      const score = 100 + diversityBonus - overlapPenalty;
+      reasons.push(
+        shared.length === 0
+          ? "No overlapping interests (fresh perspective)"
+          : `Only ${shared.length} shared interest${shared.length === 1 ? "" : "s"}`,
+      );
+      if (c.sector && !sameSector) reasons.push(`Different sector: ${c.sector}`);
+      if (c.regions && !sameRegion) reasons.push(`Different region: ${c.regions}`);
+      hits.push({
+        ...c,
+        score,
+        reasons,
+        shared_interests: shared,
+        matched_tags: [],
+      });
+    }
+  }
+
+  hits.sort((a, b) => b.score - a.score || a.display_name.localeCompare(b.display_name));
+  return hits.slice(0, limit);
+}

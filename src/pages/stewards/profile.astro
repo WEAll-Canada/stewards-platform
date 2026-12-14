@@ -14,7 +14,9 @@ import {
 import {
   DEFAULT_ABOUT,
   INTERESTS,
+  normalizeRegion,
   PROFILE_TYPES,
+  REGIONS,
   SECTORS,
   withFallbackLabels,
 } from "../../lib/survey";
@@ -103,9 +105,17 @@ const initialAffiliations = await listOrgAffiliations(user.id);
         </label>
 
         <label>
-          Location / regions
-          <span class="hint">Eg: Canada (national), Manitoba (provincial), or a neighbourhood (like Parkdale).</span>
-          <input name="regions" maxlength="500" value={profile.regions || profile.location} />
+          Region
+          <span class="hint">Which province, territory, or national scope does your work focus on?</span>
+          <select name="regions">
+            <option value="">Choose one…</option>
+            {REGIONS.map((r) => (
+              <option value={r} selected={normalizeRegion(profile.regions || profile.location) === r}>{r}</option>
+            ))}
+            {profile.regions && !REGIONS.includes(normalizeRegion(profile.regions) as (typeof REGIONS)[number]) && (
+              <option value={profile.regions} selected>{profile.regions}</option>
+            )}
+          </select>
         </label>
 
         <label>

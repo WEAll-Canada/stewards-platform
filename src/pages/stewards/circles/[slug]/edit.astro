@@ -4,7 +4,9 @@ import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
 import {
   CIRCLE_COLOR_TOKENS,
+  CIRCLE_MODULES,
   getCircleBySlug,
+  listActiveStewardsSimple,
   listCircleMembers,
 } from "../../../../lib/db";
 
@@ -20,6 +22,17 @@ const canEdit = circle.membership === "lead" || hasRole(user, "admin");
 if (!canEdit) return Astro.redirect(`/stewards/circles/${slug}`);
 
 const members = await listCircleMembers(circle.id);
+const memberIds = new Set(members.map((m) => m.user_id));
+const addCandidates = (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id));
+const activeModules = new Set(
+  (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
+);
+const moduleLabels: Record<(typeof CIRCLE_MODULES)[number], string> = {
+  members: "Members",
+  events: "Upcoming events",
+  resources: "Resources",
+  decisions: "Decision log",
+};
 const variant = (CIRCLE_COLOR_TOKENS.includes(circle.color_token as (typeof CIRCLE_COLOR_TOKENS)[number])
   ? circle.color_token
   : "master") as (typeof CIRCLE_COLOR_TOKENS)[number];
@@ -61,9 +74,24 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
         <textarea name="welcomeNote" rows="5" maxlength="4000">{circle.welcome_note}</textarea>
       </label>
       <label>
+        How to join (shown when stewards click “How to join”)
+        <textarea name="howToJoin" rows="4" maxlength="4000">{circle.how_to_join}</textarea>
+      </label>
+      <label>
         Resources intro
         <textarea name="resourcesBlurb" rows="2" maxlength="1000">{circle.resources_blurb}</textarea>
       </label>
+      <fieldset class="module-fieldset">
+        <legend>Modules on circle page</legend>
+        <div class="module-checks">
+          {CIRCLE_MODULES.map((mod) => (
+            <label class="module-check">
+              <input type="checkbox" name="modules" value={mod} checked={activeModules.has(mod)} />
+              <span>{moduleLabels[mod]}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
       <label>
         Colour mark
         <select name="colorToken">
@@ -110,6 +138,26 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
       ))}
     </ul>
     <p id="members-status" role="status"></p>
+
+    {addCandidates.length > 0 && (
+      <form id="add-member-form" class="add-member-form" data-slug={circle.slug}>
+        <h3>Add steward to circle</h3>
+        <div class="add-member-row">
+          <select name="userId" required>
+            <option value="">Choose a steward…</option>
+            {addCandidates.map((s) => (
+              <option value={s.id}>{s.display_name}</option>
+            ))}
+          </select>
+          <select name="role">
+            <option value="member">Member</option>
+            <option value="lead">Lead</option>
+          </select>
+          <button class="btn btn--primary" type="submit">Add to circle</button>
+        </div>
+        <p id="add-member-status" role="status"></p>
+      </form>
+    )}
   </section>
 
   <p><a class="btn btn--accent" href={`/stewards/circles/${circle.slug}`}>View circle page</a></p>
@@ -198,6 +246,57 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
     flex-wrap: wrap;
     gap: var(--space-2);
   }
+
+  .module-fieldset {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
+    margin: 0;
+  }
+
+  .module-fieldset legend {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    padding: 0 var(--space-1);
+  }
+
+  .module-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .module-check {
+    display: inline-flex !important;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: 600 !important;
+  }
+
+  .add-member-form {
+    margin-top: var(--space-6);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-surface-subtle);
+  }
+
+  .add-member-form h3 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-md);
+  }
+
+  .add-member-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+  }
+
+  .add-member-row select {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
 </style>
 
 <script>
@@ -218,7 +317,9 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
         name: data.get("name"),
         description: data.get("description"),
         welcomeNote: data.get("welcomeNote"),
+        howToJoin: data.get("howToJoin"),
         resourcesBlurb: data.get("resourcesBlurb"),
+        enabledModules: data.getAll("modules").map(String),
         colorToken: data.get("colorToken"),
         status: data.get("status"),
       }),
@@ -248,5 +349,30 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
         location.reload();
       });
     });
+  });
+
+  const addMemberForm = document.querySelector<HTMLFormElement>("#add-member-form");
+  const addMemberStatus = document.querySelector<HTMLParagraphElement>("#add-member-status");
+  addMemberForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!addMemberStatus) return;
+    const data = new FormData(addMemberForm);
+    addMemberStatus.textContent = "Adding…";
+    const res = await fetch("/api/circles/members", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slug,
+        action: "add",
+        userId: Number(data.get("userId")),
+        role: data.get("role"),
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      addMemberStatus.textContent = json.error ?? "Something went wrong.";
+      return;
+    }
+    location.reload();
   });
 </script>

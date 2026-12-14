@@ -38,7 +38,7 @@ WHERE user_id = 3;
 UPDATE profiles SET
   profile_type = 'steward',
   contact_links = 'imported@weallcanada.local',
-  regions = 'Atlantic',
+  regions = 'Nova Scotia',
   map_address = 'Halifax',
   sector = 'NGO',
   sector_other = '',

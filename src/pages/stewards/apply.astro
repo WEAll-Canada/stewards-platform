@@ -10,6 +10,7 @@ import {
   DEFAULT_CHARTER,
   INTERESTS,
   PROFILE_TYPES,
+  REGIONS,
   SECTORS,
   withFallbackLabels,
 } from "../../lib/survey";
@@ -83,9 +84,12 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
     </label>
 
     <label>
-      Location
-      <span class="hint">Eg: Canada (national), Manitoba (provincial), or a neighbourhood (like Parkdale). What regions does your work focus on?</span>
-      <input type="text" name="regions" required maxlength="500" />
+      Region
+      <span class="hint">Which province, territory, or national scope does your work focus on?</span>
+      <select name="regions" required>
+        <option value="">Choose one…</option>
+        {REGIONS.map((r) => <option value={r}>{r}</option>)}
+      </select>
     </label>
 
     <label>

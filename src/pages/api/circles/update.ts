@@ -27,11 +27,18 @@ export const POST: APIRoute = async ({ request }) => {
     return Response.json({ error: "Only circle leads or admins can edit this page." }, { status: 403 });
   }
 
+  const enabledModules = Array.isArray(body.enabledModules)
+    ? body.enabledModules.map((m) => String(m))
+    : undefined;
+
   const result = await updateCircleDetails(circle.id, {
     name: String(body.name ?? ""),
     description: String(body.description ?? ""),
     welcomeNote: String(body.welcomeNote ?? ""),
     resourcesBlurb: String(body.resourcesBlurb ?? ""),
+    howToJoin: body.howToJoin !== undefined ? String(body.howToJoin) : undefined,
+    enabledModules,
+    setupCompleted: body.setupCompleted !== undefined ? Boolean(body.setupCompleted) : undefined,
     status: String(body.status ?? circle.status) as "active" | "dormant",
     colorToken: String(body.colorToken ?? circle.color_token),
   });

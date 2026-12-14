@@ -40,6 +40,7 @@ const payload = JSON.stringify({
       sector: n.sector || "",
       profileType: n.profile_type === "partner" ? "partner" : "steward",
       isMe: n.id === user.id,
+      createdAt: (n.created_at || "").slice(0, 10),
     };
   }),
   edges: graph.edges.map((e) => ({
@@ -47,8 +48,23 @@ const payload = JSON.stringify({
     target: String(e.target),
     weight: e.strength,
     reason: e.reason || "",
+    updatedAt: (e.updated_at || "").slice(0, 10),
+  })),
+  history: graph.history.map((h) => ({
+    source: String(h.source),
+    target: String(h.target),
+    weight: h.strength,
+    reason: h.reason || "",
+    date: h.date,
   })),
 });
+const timelineDates = [
+  ...new Set([
+    ...graph.nodes.map((n) => (n.created_at || "").slice(0, 10)).filter(Boolean),
+    ...graph.edges.map((e) => (e.updated_at || "").slice(0, 10)).filter(Boolean),
+    ...graph.history.map((h) => h.date).filter(Boolean),
+  ]),
+].sort();
 // Escape "<" so text like a display name containing "</script>" can't break out of
 // the JSON <script> tag below (JSON.parse reads \u003c back as "<").
 const safePayload = payload.replaceAll("<", "\\u003c");
@@ -64,6 +80,22 @@ const safePayload = payload.replaceAll("<", "\\u003c");
   <p class="stats" aria-live="polite" data-map-stats>
     {graph.nodes.length} people · {graph.edges.length} connection{graph.edges.length === 1 ? "" : "s"}
   </p>
+
+  {timelineDates.length > 1 && (
+    <div class="timeline-bar" data-timeline-bar>
+      <label class="timeline-bar__label" for="network-timeline">View over time</label>
+      <input
+        id="network-timeline"
+        type="range"
+        min="0"
+        max={timelineDates.length - 1}
+        value={timelineDates.length - 1}
+        data-timeline-slider
+      />
+      <span class="timeline-bar__date" data-timeline-label>Latest ({timelineDates[timelineDates.length - 1]})</span>
+      <button type="button" class="btn btn--quiet timeline-bar__reset" data-timeline-reset hidden>Latest</button>
+    </div>
+  )}
 
   <div class="map-shell" data-map-root>
     <div class="map-controls">
@@ -174,6 +206,12 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     ))}
   </div>
 
+  <script
+    id="network-dates"
+    type="application/json"
+    is:inline
+    set:html={JSON.stringify(timelineDates)}
+  ></script>
   <script id="network-data" type="application/json" is:inline set:html={safePayload}></script>
 </Base>
 
@@ -187,6 +225,39 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     color: var(--color-muted);
     font-size: var(--text-sm);
     margin: 0 0 var(--space-3);
+  }
+
+  .timeline-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    background: var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+  }
+
+  .timeline-bar__label {
+    font-weight: 700;
+    color: var(--color-ink);
+  }
+
+  .timeline-bar input[type="range"] {
+    flex: 1 1 12rem;
+    accent-color: var(--color-cyan);
+  }
+
+  .timeline-bar__date {
+    font-weight: 700;
+    color: var(--color-blue);
+    min-width: 9rem;
+  }
+
+  .timeline-bar__reset {
+    padding: 0.25rem 0.65rem;
+    font-size: var(--text-xs);
   }
 
   .map-shell {
@@ -460,10 +531,14 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     type SimNode,
   } from "../../lib/network-map-layout";
 
+  type TimedNode = MapNode & { createdAt?: string };
+  type TimedEdge = MapEdge & { updatedAt?: string };
+  type HistoryEntry = { source: string; target: string; weight: number; reason: string; date: string };
   type GraphPayload = {
     viewerId: string;
-    nodes: MapNode[];
-    edges: MapEdge[];
+    nodes: TimedNode[];
+    edges: TimedEdge[];
+    history?: HistoryEntry[];
   };
 
   type EdgeEl = { source: string; target: string; el: SVGPathElement; weight: number; reason: string };
@@ -477,6 +552,11 @@ const safePayload = payload.replaceAll("<", "\\u003c");
 
   const raw = document.getElementById("network-data")?.textContent ?? "{}";
   const data = JSON.parse(raw) as GraphPayload;
+  const timelineDates = JSON.parse(document.getElementById("network-dates")?.textContent ?? "[]") as string[];
+  const timelineSlider = document.querySelector<HTMLInputElement>("[data-timeline-slider]");
+  const timelineLabel = document.querySelector<HTMLElement>("[data-timeline-label]");
+  const timelineReset = document.querySelector<HTMLButtonElement>("[data-timeline-reset]");
+  let activeDate: string | null = null;
   const root = document.querySelector<HTMLElement>("[data-map-root]");
   const svg = document.querySelector<SVGSVGElement>("[data-map-svg]");
   const panel = document.querySelector<HTMLElement>("[data-panel]");
@@ -556,7 +636,31 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     return { types, province, interest };
   }
 
-  function nodePassesFilters(node: MapNode, state: FilterState) {
+  function activeEdges(): MapEdge[] {
+    if (!activeDate) return data.edges;
+    const byPair = new Map<string, MapEdge>();
+    for (const h of data.history ?? []) {
+      if (h.date && h.date > activeDate) continue;
+      const key = `${h.source}:${h.target}`;
+      byPair.set(key, {
+        source: h.source,
+        target: h.target,
+        weight: h.weight,
+        reason: h.reason,
+        updatedAt: h.date,
+      });
+    }
+    for (const e of data.edges) {
+      const key = `${e.source}:${e.target}`;
+      if (!byPair.has(key) && (!e.updatedAt || e.updatedAt <= activeDate)) {
+        byPair.set(key, e);
+      }
+    }
+    return [...byPair.values()];
+  }
+
+  function nodePassesFilters(node: TimedNode, state: FilterState) {
+    if (activeDate && node.createdAt && node.createdAt > activeDate) return false;
     if (!state.types.has(node.profileType || "steward")) return false;
     if (state.province && node.regions !== state.province) return false;
     return true;
@@ -571,7 +675,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     const focus = hoveredId ?? selectedId!;
     if (!visibleIds.has(focus)) return null;
     const neighbors = new Set<string>([focus]);
-    for (const edge of data.edges) {
+    for (const edge of activeEdges()) {
       if (!visibleIds.has(edge.source) || !visibleIds.has(edge.target)) continue;
       if (edge.source === focus) neighbors.add(edge.target);
       if (edge.target === focus) neighbors.add(edge.source);
@@ -627,8 +731,9 @@ const safePayload = payload.replaceAll("<", "\\u003c");
 
   function updateStats() {
     if (!statsEl) return;
-    const visibleEdges = data.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)).length;
-    statsEl.textContent = `${visibleIds.size} people · ${visibleEdges} connection${visibleEdges === 1 ? "" : "s"}`;
+    const visibleEdges = activeEdges().filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)).length;
+    const suffix = activeDate ? ` · as of ${activeDate}` : "";
+    statsEl.textContent = `${visibleIds.size} people · ${visibleEdges} connection${visibleEdges === 1 ? "" : "s"}${suffix}`;
   }
 
   function applyFilters(relayoutNeeded = false) {
@@ -952,7 +1057,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     panRect.setAttribute("width", String(width));
     panRect.setAttribute("height", String(height));
     const layoutNodes = data.nodes.filter((n) => visibleIds.has(n.id));
-    layoutEdges = data.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target));
+    layoutEdges = activeEdges().filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target));
     
     // Use computeLayout for d3-force backbone layout
     const result = computeLayout(layoutNodes, layoutEdges, width, height, config);
@@ -1100,5 +1205,28 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     const noInterest = document.querySelector<HTMLInputElement>('[data-filter-interest][value=""]');
     if (noInterest) noInterest.checked = true;
     applyFilters(true);
+  });
+
+  function syncTimeline(index: number) {
+    if (!timelineDates.length) return;
+    const clamped = Math.max(0, Math.min(timelineDates.length - 1, index));
+    const isLatest = clamped === timelineDates.length - 1;
+    activeDate = isLatest ? null : timelineDates[clamped];
+    if (timelineLabel) {
+      timelineLabel.textContent = isLatest
+        ? `Latest (${timelineDates[clamped]})`
+        : `As of ${timelineDates[clamped]}`;
+    }
+    if (timelineReset) timelineReset.hidden = isLatest;
+    applyFilters(true);
+  }
+
+  timelineSlider?.addEventListener("input", () => {
+    syncTimeline(Number(timelineSlider.value));
+  });
+
+  timelineReset?.addEventListener("click", () => {
+    if (timelineSlider) timelineSlider.value = String(timelineDates.length - 1);
+    syncTimeline(timelineDates.length - 1);
   });
 </script>

@@ -7,7 +7,7 @@ import {
   setOrgAffiliations,
   updateProfileBundle,
 } from "../../lib/db";
-import { INTERESTS, SECTORS, withFallbackLabels } from "../../lib/survey";
+import { INTERESTS, SECTORS, normalizeRegion, withFallbackLabels } from "../../lib/survey";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
@@ -30,7 +30,7 @@ export const POST: APIRoute = async ({ request }) => {
   const visibility = String(body.visibility ?? "stewards");
   const profile_type = String(body.profile_type ?? "steward");
   const contact_links = String(body.contact_links ?? "").trim();
-  const regions = String(body.regions ?? "").trim();
+  const regions = normalizeRegion(String(body.regions ?? ""));
   const map_address = String(body.map_address ?? "").trim();
   const sector = String(body.sector ?? "").trim();
   const sector_other = String(body.sector_other ?? "").trim();

@@ -654,6 +654,8 @@ export type NetworkNode = {
   regions: string;
   sector: string;
   profile_type: string;
+  created_at: string;
+  updated_at: string;
 };
 
 export type NetworkEdge = {
@@ -661,13 +663,27 @@ export type NetworkEdge = {
   target: number;
   strength: number;
   reason: string;
+  updated_at: string;
+};
+
+export type NetworkHistoryEntry = {
+  source: number;
+  target: number;
+  strength: number;
+  reason: string;
+  date: string;
 };
 
 /** Nodes = directory-visible stewards; edges = connections between those nodes. */
-export async function getNetworkGraph(): Promise<{ nodes: NetworkNode[]; edges: NetworkEdge[] }> {
+export async function getNetworkGraph(): Promise<{
+  nodes: NetworkNode[];
+  edges: NetworkEdge[];
+  history: NetworkHistoryEntry[];
+}> {
   const { results: nodes } = await env.DB.prepare(
     `SELECT u.id, p.display_name, p.interests, p.avatar_url, p.regions, p.sector,
-            COALESCE(NULLIF(p.profile_type, ''), 'steward') AS profile_type
+            COALESCE(NULLIF(p.profile_type, ''), 'steward') AS profile_type,
+            u.created_at, p.updated_at
      FROM users u
      JOIN profiles p ON p.user_id = u.id
      JOIN preferences pref ON pref.user_id = u.id
@@ -677,10 +693,10 @@ export async function getNetworkGraph(): Promise<{ nodes: NetworkNode[]; edges: 
 
   const idSet = new Set(nodes.map((n) => n.id));
   const { results: rawEdges } = await env.DB.prepare(
-    `SELECT from_user_id, to_user_id, strength, reason
+    `SELECT from_user_id, to_user_id, strength, reason, updated_at
      FROM connections
      ORDER BY strength DESC, updated_at DESC`,
-  ).all<{ from_user_id: number; to_user_id: number; strength: number; reason: string }>();
+  ).all<{ from_user_id: number; to_user_id: number; strength: number; reason: string; updated_at: string }>();
 
   const edgeMap = new Map<string, NetworkEdge>();
   for (const e of rawEdges) {
@@ -690,13 +706,19 @@ export async function getNetworkGraph(): Promise<{ nodes: NetworkNode[]; edges: 
     const key = `${a}:${b}`;
     const existing = edgeMap.get(key);
     if (!existing || e.strength > existing.strength) {
-      edgeMap.set(key, { source: a, target: b, strength: e.strength, reason: e.reason || "" });
+      edgeMap.set(key, {
+        source: a,
+        target: b,
+        strength: e.strength,
+        reason: e.reason || "",
+        updated_at: e.updated_at || "",
+      });
     }
   }
 
   const { results: rawAffs } = await env.DB.prepare(
-    `SELECT user_id, organization_id, relationship FROM org_affiliations`,
-  ).all<{ user_id: number; organization_id: number; relationship: string }>();
+    `SELECT user_id, organization_id, relationship, created_at FROM org_affiliations`,
+  ).all<{ user_id: number; organization_id: number; relationship: string; created_at: string }>();
 
   for (const aff of rawAffs) {
     if (!idSet.has(aff.user_id) || !idSet.has(aff.organization_id)) continue;
@@ -709,11 +731,35 @@ export async function getNetworkGraph(): Promise<{ nodes: NetworkNode[]; edges: 
         target: b,
         strength: 2,
         reason: aff.relationship || "Organization affiliation",
+        updated_at: aff.created_at || "",
       });
     }
   }
 
-  return { nodes, edges: [...edgeMap.values()] };
+  const history: NetworkHistoryEntry[] = [];
+  try {
+    const { results: rawHistory } = await env.DB.prepare(
+      `SELECT from_user_id, to_user_id, strength, reason, recorded_at
+       FROM connection_history
+       ORDER BY recorded_at ASC, id ASC`,
+    ).all<{ from_user_id: number; to_user_id: number; strength: number; reason: string; recorded_at: string }>();
+    for (const h of rawHistory) {
+      if (!idSet.has(h.from_user_id) || !idSet.has(h.to_user_id)) continue;
+      const a = Math.min(h.from_user_id, h.to_user_id);
+      const b = Math.max(h.from_user_id, h.to_user_id);
+      history.push({
+        source: a,
+        target: b,
+        strength: h.strength,
+        reason: h.reason || "",
+        date: (h.recorded_at || "").slice(0, 10),
+      });
+    }
+  } catch {
+    /* connection_history may not exist before migration */
+  }
+
+  return { nodes, edges: [...edgeMap.values()], history };
 }
 
 export async function listDirectoryFilterOptions(): Promise<{
@@ -829,10 +875,16 @@ export interface CircleRow {
   description: string;
   welcome_note: string;
   resources_blurb: string;
+  how_to_join: string;
+  setup_completed: number;
+  enabled_modules: string;
   member_count: number;
   membership: string | null;
   pending_request: number;
 }
+
+export const CIRCLE_MODULES = ["members", "events", "resources", "decisions"] as const;
+export type CircleModule = (typeof CIRCLE_MODULES)[number];
 
 export const CIRCLE_COLOR_TOKENS = [
   "central",
@@ -850,6 +902,9 @@ export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
     `SELECT c.id, c.slug, c.name, c.color_token, c.status, c.description,
             COALESCE(c.welcome_note, '') AS welcome_note,
             COALESCE(c.resources_blurb, '') AS resources_blurb,
+            COALESCE(c.how_to_join, '') AS how_to_join,
+            COALESCE(c.setup_completed, 1) AS setup_completed,
+            COALESCE(NULLIF(c.enabled_modules, ''), 'members|events|resources|decisions') AS enabled_modules,
             (SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) AS member_count,
             cm.role AS membership,
             CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
@@ -1163,6 +1218,12 @@ export async function upsertConnection(input: {
        strength = excluded.strength,
        reason = excluded.reason,
        updated_at = excluded.updated_at`,
+  )
+    .bind(input.fromUserId, input.toUserId, input.strength, input.reason.trim(), now)
+    .run();
+  await env.DB.prepare(
+    `INSERT INTO connection_history (from_user_id, to_user_id, strength, reason, recorded_at)
+     VALUES (?, ?, ?, ?, ?)`,
   )
     .bind(input.fromUserId, input.toUserId, input.strength, input.reason.trim(), now)
     .run();
@@ -2089,6 +2150,9 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
       `SELECT c.id, c.slug, c.name, c.color_token, c.status, c.description,
               COALESCE(c.welcome_note, '') AS welcome_note,
               COALESCE(c.resources_blurb, '') AS resources_blurb,
+              COALESCE(c.how_to_join, '') AS how_to_join,
+              COALESCE(c.setup_completed, 1) AS setup_completed,
+              COALESCE(NULLIF(c.enabled_modules, ''), 'members|events|resources|decisions') AS enabled_modules,
               (SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) AS member_count,
               cm.role AS membership,
               CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
@@ -2110,6 +2174,9 @@ export async function updateCircleDetails(
     description: string;
     welcomeNote: string;
     resourcesBlurb: string;
+    howToJoin?: string;
+    enabledModules?: string[];
+    setupCompleted?: boolean;
     status: "active" | "dormant";
     colorToken: string;
   },
@@ -2124,9 +2191,18 @@ export async function updateCircleDetails(
   }
 
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const modulesStr = input.enabledModules
+    ? input.enabledModules
+        .filter((m) => (CIRCLE_MODULES as readonly string[]).includes(m))
+        .join("|") || "members"
+    : null;
+
   const result = await env.DB.prepare(
     `UPDATE circles
      SET name = ?, description = ?, welcome_note = ?, resources_blurb = ?,
+         how_to_join = COALESCE(?, how_to_join),
+         enabled_modules = COALESCE(?, enabled_modules),
+         setup_completed = COALESCE(?, setup_completed),
          status = ?, color_token = ?, updated_at = ?
      WHERE id = ?`,
   )
@@ -2135,6 +2211,9 @@ export async function updateCircleDetails(
       input.description.trim().slice(0, 1000),
       input.welcomeNote.trim().slice(0, 4000),
       input.resourcesBlurb.trim().slice(0, 1000),
+      input.howToJoin !== undefined ? input.howToJoin.trim().slice(0, 4000) : null,
+      modulesStr,
+      input.setupCompleted !== undefined ? (input.setupCompleted ? 1 : 0) : null,
       input.status,
       input.colorToken,
       now,
@@ -2144,6 +2223,237 @@ export async function updateCircleDetails(
 
   if (!result.meta.changes) return { ok: false, error: "Circle not found." };
   return { ok: true, name };
+}
+
+export async function createCircleByAdmin(input: {
+  name: string;
+  description: string;
+  colorToken: string;
+  leadUserIds: number[];
+}): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
+  const name = input.name.trim();
+  if (!name) return { ok: false, error: "Circle name is required." };
+  if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
+    return { ok: false, error: "Invalid circle colour." };
+  }
+  const uniqueLeads = [...new Set(input.leadUserIds.filter((id) => Number.isFinite(id) && id > 0))];
+  if (uniqueLeads.length === 0) {
+    return { ok: false, error: "Assign at least one steward to set up and lead this circle." };
+  }
+
+  let baseSlug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  if (!baseSlug) baseSlug = "circle";
+  let slug = baseSlug;
+  let suffix = 2;
+  while (await env.DB.prepare(`SELECT 1 FROM circles WHERE slug = ?`).bind(slug).first()) {
+    slug = `${baseSlug}-${suffix++}`;
+  }
+
+  const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const res = await env.DB.prepare(
+    `INSERT INTO circles (slug, name, color_token, status, description, setup_completed, enabled_modules, updated_at)
+     VALUES (?, ?, ?, 'active', ?, 0, 'members|events|resources|decisions', ?)`,
+  )
+    .bind(slug, name.slice(0, 120), input.colorToken, input.description.trim().slice(0, 1000), now)
+    .run();
+  const circleId = Number(res.meta.last_row_id);
+
+  for (const uid of uniqueLeads) {
+    const user = await getUserById(uid);
+    if (!user || user.status !== "active") continue;
+    await env.DB.prepare(
+      `INSERT INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'lead')
+       ON CONFLICT(circle_id, user_id) DO UPDATE SET role = 'lead'`,
+    )
+      .bind(circleId, uid)
+      .run();
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
+    )
+      .bind(uid)
+      .run();
+  }
+
+  return { ok: true, id: circleId, slug, name };
+}
+
+export async function addCircleMemberDirect(
+  circleId: number,
+  targetUserId: number,
+  role: "member" | "lead" = "member",
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = await getUserById(targetUserId);
+  if (!user || user.status !== "active") {
+    return { ok: false, error: "Active steward not found." };
+  }
+  await env.DB.prepare(
+    `INSERT INTO circle_members (circle_id, user_id, role) VALUES (?, ?, ?)
+     ON CONFLICT(circle_id, user_id) DO UPDATE SET role = excluded.role`,
+  )
+    .bind(circleId, targetUserId, role)
+    .run();
+  if (role === "lead") {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
+    )
+      .bind(targetUserId)
+      .run();
+  }
+  return { ok: true };
+}
+
+export async function listActiveStewardsSimple(): Promise<
+  { id: number; display_name: string; email: string }[]
+> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name, u.email
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND COALESCE(p.exclude_from_directory, 0) = 0
+     ORDER BY display_name COLLATE NOCASE ASC`,
+  ).all<{ id: number; display_name: string; email: string }>();
+  return results;
+}
+
+export async function listPendingCircleSetupsForUser(userId: number): Promise<
+  { id: number; slug: string; name: string; color_token: string }[]
+> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT c.id, c.slug, c.name, c.color_token
+       FROM circles c
+       JOIN circle_members cm ON cm.circle_id = c.id
+       WHERE cm.user_id = ? AND cm.role = 'lead' AND COALESCE(c.setup_completed, 1) = 0
+       ORDER BY c.id DESC`,
+    )
+      .bind(userId)
+      .all<{ id: number; slug: string; name: string; color_token: string }>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function sendCircleInvitation(input: {
+  circleId: number;
+  invitedUserId: number;
+  invitedBy: number;
+  message: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const circle = await env.DB.prepare(`SELECT id, status FROM circles WHERE id = ?`)
+    .bind(input.circleId)
+    .first<{ id: number; status: string }>();
+  if (!circle) return { ok: false, error: "Circle not found." };
+  if (circle.status !== "active") return { ok: false, error: "That circle is dormant." };
+
+  const target = await getUserById(input.invitedUserId);
+  if (!target || target.status !== "active") {
+    return { ok: false, error: "Active steward not found." };
+  }
+
+  const alreadyMember = await env.DB.prepare(
+    `SELECT 1 FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+  )
+    .bind(input.circleId, input.invitedUserId)
+    .first();
+  if (alreadyMember) return { ok: false, error: "That steward is already in this circle." };
+
+  const existingInvite = await env.DB.prepare(
+    `SELECT id FROM circle_invitations WHERE circle_id = ? AND invited_user_id = ? AND status = 'pending'`,
+  )
+    .bind(input.circleId, input.invitedUserId)
+    .first();
+  if (existingInvite) return { ok: false, error: "An invitation is already pending for that steward." };
+
+  const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  await env.DB.prepare(
+    `INSERT INTO circle_invitations (circle_id, invited_user_id, invited_by, role, message, status, created_at)
+     VALUES (?, ?, ?, 'member', ?, 'pending', ?)`,
+  )
+    .bind(input.circleId, input.invitedUserId, input.invitedBy, input.message.trim().slice(0, 500), now)
+    .run();
+  return { ok: true };
+}
+
+export async function listPendingCircleInvitationsForUser(userId: number): Promise<
+  {
+    id: number;
+    circle_id: number;
+    circle_slug: string;
+    circle_name: string;
+    invited_by_name: string;
+    message: string;
+    created_at: string;
+  }[]
+> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT ci.id, ci.circle_id, c.slug AS circle_slug, c.name AS circle_name,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS invited_by_name,
+              ci.message, ci.created_at
+       FROM circle_invitations ci
+       JOIN circles c ON c.id = ci.circle_id
+       JOIN users u ON u.id = ci.invited_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE ci.invited_user_id = ? AND ci.status = 'pending'
+       ORDER BY ci.created_at DESC, ci.id DESC`,
+    )
+      .bind(userId)
+      .all<{
+        id: number;
+        circle_id: number;
+        circle_slug: string;
+        circle_name: string;
+        invited_by_name: string;
+        message: string;
+        created_at: string;
+      }>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function respondCircleInvitation(input: {
+  invitationId: number;
+  userId: number;
+  decision: "accepted" | "declined";
+}): Promise<{ ok: true; circleSlug: string } | { ok: false; error: string }> {
+  const invite = await env.DB.prepare(
+    `SELECT ci.id, ci.circle_id, ci.invited_user_id, ci.role, ci.status, c.slug AS circle_slug
+     FROM circle_invitations ci
+     JOIN circles c ON c.id = ci.circle_id
+     WHERE ci.id = ? AND ci.invited_user_id = ?`,
+  )
+    .bind(input.invitationId, input.userId)
+    .first<{
+      id: number;
+      circle_id: number;
+      invited_user_id: number;
+      role: "member" | "lead";
+      status: string;
+      circle_slug: string;
+    }>();
+  if (!invite) return { ok: false, error: "Invitation not found." };
+  if (invite.status !== "pending") return { ok: false, error: "Invitation already responded to." };
+
+  const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  await env.DB.prepare(
+    `UPDATE circle_invitations SET status = ?, responded_at = ? WHERE id = ?`,
+  )
+    .bind(input.decision, now, invite.id)
+    .run();
+
+  if (input.decision === "accepted") {
+    await addCircleMemberDirect(invite.circle_id, input.userId, invite.role);
+  }
+  return { ok: true, circleSlug: invite.circle_slug };
 }
 
 export async function setCircleMemberRole(

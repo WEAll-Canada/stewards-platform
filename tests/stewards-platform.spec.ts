@@ -859,6 +859,7 @@ test("stewards can create organizations and save org affiliations; admins can sw
   expect(switched.status()).toBe(200);
 });
 
+<<<<<<< HEAD
 test("circles show a How to join link to the Commons guide instead of a join request button", async ({ request }) => {
   const cookie = await login(request, "alex@weallcanada.local");
   const list = await request.get("/stewards/circles", { headers: { cookie } });
@@ -869,4 +870,124 @@ test("circles show a How to join link to the Commons guide instead of a join req
   const guide = await request.get("/stewards/commons/how-to-join", { headers: { cookie } });
   expect(guide.status()).toBe(200);
   expect(await guide.text()).toContain("How to join a circle");
+=======
+test("navigation defaults Connect to Directory, puts Messages under Connect, and Email under Admin", async ({ request }) => {
+  const adminCookie = await login(request, "admin@weallcanada.local");
+  const dash = await request.get("/stewards/dashboard", { headers: { cookie: adminCookie } });
+  expect(dash.status()).toBe(200);
+  const html = await dash.text();
+  expect(html).toMatch(/href="\/stewards\/directory"[^>]*data-connect-trigger/);
+  expect(html).toMatch(/data-connect-panel[\s\S]*href="\/stewards\/messages"/);
+  expect(html).toMatch(/data-admin-panel[\s\S]*href="\/stewards\/email"/);
+
+  const msgPage = await request.get("/stewards/messages", { headers: { cookie: adminCookie } });
+  expect(msgPage.status()).toBe(200);
+  expect(await msgPage.text()).toContain('id="tab-messages"');
+});
+
+test("Network Search supports similarity/difference sample searches, Dashboard shows dates, Network map has timeline", async ({
+  request,
+}) => {
+  const cookie = await login(request, "alex@weallcanada.local");
+
+  const similar = await request.get("/stewards/connect?q=Who+are+most+similar+to+me%3F", {
+    headers: { cookie },
+  });
+  expect(similar.status()).toBe(200);
+  const similarHtml = await similar.text();
+  expect(similarHtml).toContain("Who are most similar to me?");
+  expect(similarHtml).toContain("Who is the most different from me?");
+  expect(similarHtml).toContain("match");
+
+  const different = await request.get("/stewards/connect?q=Who+is+the+most+different+from+me%3F", {
+    headers: { cookie },
+  });
+  expect(different.status()).toBe(200);
+  expect(await different.text()).toContain("match");
+
+  const dash = await request.get("/stewards/dashboard", { headers: { cookie } });
+  expect(dash.status()).toBe(200);
+  const dashHtml = await dash.text();
+  expect(dashHtml).toContain("feed-card__date");
+
+  const net = await request.get("/stewards/network", { headers: { cookie } });
+  expect(net.status()).toBe(200);
+  const netHtml = await net.text();
+  expect(netHtml).toContain("data-timeline-slider");
+  expect(netHtml).toContain("View over time");
+});
+
+test("admin can add a circle for a steward to set up, members can invite, and sociocracy + How to join work", async ({
+  request,
+}) => {
+  const adminCookie = await login(request, "admin@weallcanada.local");
+  const alexCookie = await login(request, "alex@weallcanada.local");
+  const mayaCookie = await login(request, "maya@demo.weall.local");
+
+  // Sociocracy explainer page
+  const soc = await request.get("/stewards/circles/sociocracy", { headers: { cookie: alexCookie } });
+  expect(soc.status()).toBe(200);
+  expect(await soc.text()).toContain("How sociocracy works at WEAll");
+
+  // Admin creates a circle assigned to Alex (id 3)
+  const circleName = `Test Circle ${Date.now()}`;
+  const created = await request.post("/api/circles/create", {
+    headers: { cookie: adminCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      name: circleName,
+      description: "Testing admin circle creation.",
+      colorToken: "knowledge",
+      leadUserIds: [3],
+    },
+  });
+  expect(created.status()).toBe(200);
+  const { slug } = await created.json();
+
+  // Alex sees the setup notification on dashboard and setup page
+  const alexDash = await request.get("/stewards/dashboard", { headers: { cookie: alexCookie } });
+  expect(alexDash.status()).toBe(200);
+  expect(await alexDash.text()).toContain(`/stewards/circles/${slug}/setup`);
+
+  const setupRes = await request.post("/api/circles/update", {
+    headers: { cookie: alexCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      slug,
+      name: circleName,
+      description: "Updated purpose",
+      welcomeNote: "Welcome to our new circle",
+      howToJoin: "Attend our Tuesday call or send a note.",
+      resourcesBlurb: "",
+      enabledModules: ["members", "resources"],
+      setupCompleted: true,
+      status: "active",
+      colorToken: "knowledge",
+    },
+  });
+  expect(setupRes.status()).toBe(200);
+
+  // Non-member Maya sees "How to join" with the drafted text
+  const mayaCircle = await request.get(`/stewards/circles/${slug}`, { headers: { cookie: mayaCookie } });
+  expect(mayaCircle.status()).toBe(200);
+  const mayaHtml = await mayaCircle.text();
+  expect(mayaHtml).toContain("How to join");
+  expect(mayaHtml).toContain("Attend our Tuesday call or send a note.");
+
+  // Alex invites Maya (userId 100) to the circle, and Maya accepts
+  const inviteRes = await request.post("/api/circles/invite", {
+    headers: { cookie: alexCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: { action: "send", slug, userId: 100, message: "Join us!" },
+  });
+  expect(inviteRes.status()).toBe(200);
+
+  const mayaCirclesPage = await request.get("/stewards/circles", { headers: { cookie: mayaCookie } });
+  const mayaCirclesHtml = await mayaCirclesPage.text();
+  const invMatch = mayaCirclesHtml.match(/data-invite-id="(\d+)"/);
+  expect(invMatch).toBeTruthy();
+
+  const acceptRes = await request.post("/api/circles/invite", {
+    headers: { cookie: mayaCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: { action: "accept", invitationId: Number(invMatch![1]) },
+  });
+  expect(acceptRes.status()).toBe(200);
+>>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
 });

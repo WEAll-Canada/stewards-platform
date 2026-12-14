@@ -2,7 +2,7 @@ import type { APIRoute } from "astro";
 import { hashPassword, startSession } from "../../lib/auth";
 import { createApplicant, findUserByEmail, getSurveyLabels, setOrgAffiliations } from "../../lib/db";
 import { checkSubmission } from "../../lib/protect";
-import { INTERESTS, SECTORS, withFallbackLabels } from "../../lib/survey";
+import { INTERESTS, SECTORS, normalizeRegion, withFallbackLabels } from "../../lib/survey";
 
 const MAX_NAME = 100;
 const MAX_EMAIL = 200;
@@ -25,7 +25,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   const password = String(body.password ?? "");
   const profile_type = String(body.profile_type || "steward");
   const contact_links = String(body.contact_links ?? "").trim();
-  const regions = String(body.regions ?? "").trim();
+  const regions = normalizeRegion(String(body.regions ?? ""));
   const map_address = String(body.map_address ?? "").trim();
   const sector = String(body.sector ?? "").trim();
   const sector_other = String(body.sector_other ?? "").trim();

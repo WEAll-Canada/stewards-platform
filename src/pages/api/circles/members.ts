@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import {
+  addCircleMemberDirect,
   getCircleBySlug,
   removeCircleMember,
   setCircleMemberRole,
@@ -35,6 +36,13 @@ export const POST: APIRoute = async ({ request }) => {
   const canManage = circle.membership === "lead" || hasRole(user, "admin");
   if (!canManage) {
     return Response.json({ error: "Only circle leads or admins can manage members." }, { status: 403 });
+  }
+
+  if (action === "add") {
+    const role = body.role === "lead" ? "lead" : "member";
+    const result = await addCircleMemberDirect(circle.id, targetUserId, role);
+    if (!result.ok) return Response.json({ error: result.error }, { status: 400 });
+    return Response.json({ ok: true });
   }
 
   if (action === "set_role") {

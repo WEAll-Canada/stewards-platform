@@ -1,6 +1,6 @@
 ---
 interface Props {
-  active: "approvals" | "people" | "questions" | "agreement" | "updates" | "activity" | "analytics";
+  active: "approvals" | "people" | "questions" | "agreement" | "updates" | "activity" | "analytics" | "email";
 }
 const { active } = Astro.props;
 
@@ -12,6 +12,7 @@ const tabs = [
   { id: "updates", href: "/stewards/admin/updates", label: "Updates" },
   { id: "activity", href: "/stewards/admin/activity", label: "Activity" },
   { id: "analytics", href: "/stewards/admin/analytics", label: "Analytics" },
+  { id: "email", href: "/stewards/email", label: "Email" },
 ] as const;
 ---
 <nav class="tabs" role="tablist" aria-label="Admin sections">

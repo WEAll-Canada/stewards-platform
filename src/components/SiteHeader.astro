@@ -25,7 +25,7 @@ const accountLabel = user?.display_name || user?.email || "Account";
         <a href="/stewards/dashboard" class:list={{ "is-active": active === "dashboard" }}>Dashboard</a>
         <div class="nav-flyout" data-connect-nav>
           <a
-            href="/stewards/connect"
+            href="/stewards/directory"
             class:list={{ "is-active": active === "connect" }}
             aria-haspopup="true"
             aria-expanded="false"
@@ -37,6 +37,7 @@ const accountLabel = user?.display_name || user?.email || "Account";
             <a role="menuitem" href="/stewards/directory">Directory</a>
             <a role="menuitem" href="/stewards/connect">Network search</a>
             <a role="menuitem" href="/stewards/network">Network map</a>
+            <a role="menuitem" href="/stewards/messages">Messages</a>
           </div>
         </div>
         <div class="nav-flyout" data-circles-nav>
@@ -60,13 +61,32 @@ const accountLabel = user?.display_name || user?.email || "Account";
         </div>
         <a href="/stewards/events" class:list={{ "is-active": active === "events" }}>Events</a>
         <a href="/stewards/commons" class:list={{ "is-active": active === "commons" }}>Commons</a>
-        <a href="/stewards/messages" class:list={{ "is-active": active === "messages" }}>Messages</a>
         <a href="/stewards/faq" class:list={{ "is-active": active === "faq" }}>FAQ</a>
-        {canEmail && (
+        {!isAdmin && canEmail && (
           <a href="/stewards/email" class:list={{ "is-active": active === "email" }}>Email</a>
         )}
         {isAdmin && (
-          <a href="/stewards/admin" class:list={{ "is-active": active === "admin" }}>Admin</a>
+          <div class="nav-flyout" data-admin-nav>
+            <a
+              href="/stewards/admin"
+              class:list={{ "is-active": active === "admin" || active === "email" }}
+              aria-haspopup="true"
+              aria-expanded="false"
+              data-admin-trigger
+            >
+              Admin
+            </a>
+            <div class="nav-flyout__panel" role="menu" data-admin-panel hidden>
+              <a role="menuitem" href="/stewards/admin">Approvals</a>
+              <a role="menuitem" href="/stewards/admin/people">People</a>
+              <a role="menuitem" href="/stewards/admin/questions">Questions</a>
+              <a role="menuitem" href="/stewards/admin/agreement">Agreement</a>
+              <a role="menuitem" href="/stewards/admin/updates">Updates</a>
+              <a role="menuitem" href="/stewards/admin/activity">Activity</a>
+              <a role="menuitem" href="/stewards/admin/analytics">Analytics</a>
+              <a role="menuitem" href="/stewards/email">Email</a>
+            </div>
+          </div>
         )}
       </nav>
     ) : (
@@ -385,4 +405,5 @@ const accountLabel = user?.display_name || user?.email || "Account";
 
   bindFlyout("[data-circles-nav]", "[data-circles-trigger]", "[data-circles-panel]");
   bindFlyout("[data-connect-nav]", "[data-connect-trigger]", "[data-connect-panel]");
+  bindFlyout("[data-admin-nav]", "[data-admin-trigger]", "[data-admin-panel]");
 </script>

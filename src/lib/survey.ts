@@ -6,6 +6,52 @@ export const PROFILE_TYPES = [
   { value: "partner", label: "Partner (organization)" },
 ] as const;
 
+export const REGIONS = [
+  "Canada (national)",
+  "Alberta",
+  "British Columbia",
+  "Manitoba",
+  "New Brunswick",
+  "Newfoundland and Labrador",
+  "Northwest Territories",
+  "Nova Scotia",
+  "Nunavut",
+  "Ontario",
+  "Prince Edward Island",
+  "Quebec",
+  "Saskatchewan",
+  "Yukon",
+  "International / Outside Canada",
+] as const;
+
+const REGION_ALIASES: Record<string, string> = {
+  atlantic: "Nova Scotia",
+  ns: "Nova Scotia",
+  bc: "British Columbia",
+  "b.c.": "British Columbia",
+  on: "Ontario",
+  "ont.": "Ontario",
+  qc: "Quebec",
+  "québec": "Quebec",
+  ab: "Alberta",
+  mb: "Manitoba",
+  sk: "Saskatchewan",
+  nb: "New Brunswick",
+  nl: "Newfoundland and Labrador",
+  pe: "Prince Edward Island",
+  pei: "Prince Edward Island",
+  yt: "Yukon",
+  nt: "Northwest Territories",
+  nwt: "Northwest Territories",
+  nu: "Nunavut",
+};
+
+export function normalizeRegion(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  return REGION_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+}
+
 export const SECTORS = [
   "Academic",
   "Business/Enterprise",

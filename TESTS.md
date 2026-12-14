@@ -56,4 +56,10 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Only people in a private conversation can post to it; anyone else gets "not found". (tests/stewards-platform.spec.ts)
 - [auto] Pre-imported steward can request a magic link on Activate; invalid tokens and unconfigured Google OAuth fail safely. (tests/stewards-auth.spec.ts)
 - [auto] Stewards can create organizations and save org affiliations; admins can switch profile types in People. (tests/stewards-platform.spec.ts)
+<<<<<<< HEAD
 - [auto] Circles show a "How to join" link to the Commons guide page instead of a join request button. (tests/stewards-platform.spec.ts)
+=======
+- [auto] Connect defaults to Directory, Messages lives under Connect, and Email lives under Admin. (tests/stewards-platform.spec.ts)
+- [auto] Network Search supports similarity/difference sample searches, Dashboard shows dates, and Network map has a timeline slider. (tests/stewards-platform.spec.ts)
+- [auto] Admins can add circles for stewards to set up, members can send circle invitations, and sociocracy + How to join pages work. (tests/stewards-platform.spec.ts)
+>>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
