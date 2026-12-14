@@ -1,0 +1,237 @@
+---
+import Base from "../../../../layouts/Base.astro";
+import WeAllCircle from "../../../../components/WeAllCircle.astro";
+import { currentUser, hasRole } from "../../../../lib/auth";
+import { CIRCLE_COLOR_TOKENS, CIRCLE_MODULES, getCircleBySlug } from "../../../../lib/db";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const slug = Astro.params.slug ?? "";
+const circle = await getCircleBySlug(slug, user.id);
+if (!circle) return Astro.redirect("/stewards/circles");
+
+const canEdit = circle.membership === "lead" || hasRole(user, "admin");
+if (!canEdit) return Astro.redirect(`/stewards/circles/${slug}`);
+
+const variant = (CIRCLE_COLOR_TOKENS.includes(circle.color_token as (typeof CIRCLE_COLOR_TOKENS)[number])
+  ? circle.color_token
+  : "master") as (typeof CIRCLE_COLOR_TOKENS)[number];
+
+const activeModules = new Set(
+  (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
+);
+
+const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint: string }> = {
+  members: { label: "Members list", hint: "Show circle leads and members on the circle page." },
+  events: { label: "Upcoming events", hint: "Display upcoming gatherings linked to this circle." },
+  resources: { label: "Resources", hint: "Let members share links, docs, and notes." },
+  decisions: { label: "Decision log", hint: "Record sociocratic consent decisions openly." },
+};
+---
+<Base title={`Set up ${circle.name}`} active="circles" user={user}>
+  <p class="crumb">
+    <a href="/stewards/circles">Circles</a> /
+    <a href={`/stewards/circles/${circle.slug}`}>{circle.name}</a> /
+    Setup
+  </p>
+
+  <header class="setup-hero">
+    <WeAllCircle variant={variant} size={56} animate={true} />
+    <div>
+      <h1>Set up {circle.name}</h1>
+      <p class="lede">
+        You’ve been assigned to lead this circle. Pick the modules you want on the circle page, fill in
+        your intro and “How to join” guide, and launch it for the alliance.
+      </p>
+    </div>
+  </header>
+
+  <form id="circle-setup-form" class="setup-form" data-slug={circle.slug}>
+    <fieldset class="setup-step">
+      <legend>Step 1 · Pick your circle modules</legend>
+      <p class="meta">Choose which sections appear on the circle’s page. You can change these anytime in Edit.</p>
+      <div class="module-grid">
+        {CIRCLE_MODULES.map((mod) => (
+          <label class="module-option">
+            <input type="checkbox" name="modules" value={mod} checked={activeModules.has(mod)} />
+            <span>
+              <strong>{moduleInfo[mod].label}</strong>
+              <span class="meta">{moduleInfo[mod].hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+
+    <fieldset class="setup-step">
+      <legend>Step 2 · Fill out your circle details</legend>
+      <label>
+        Circle name
+        <input name="name" required maxlength="120" value={circle.name} />
+      </label>
+      <label>
+        Short description
+        <textarea name="description" rows="3" maxlength="1000" placeholder="What is this circle’s purpose?">{circle.description}</textarea>
+      </label>
+      <label>
+        Welcome note
+        <textarea name="welcomeNote" rows="4" maxlength="4000" placeholder="A warm welcome or current priorities for visitors…">{circle.welcome_note}</textarea>
+      </label>
+      <label>
+        How to join (shown when stewards click “How to join”)
+        <textarea name="howToJoin" rows="4" maxlength="4000" placeholder="Explain how stewards can get involved, meeting times, or what skills help most…">{circle.how_to_join}</textarea>
+      </label>
+      <label data-resources-field>
+        Resources intro
+        <textarea name="resourcesBlurb" rows="2" maxlength="1000" placeholder="Optional intro above your shared resources…">{circle.resources_blurb}</textarea>
+      </label>
+      <input type="hidden" name="colorToken" value={circle.color_token} />
+      <input type="hidden" name="status" value={circle.status} />
+    </fieldset>
+
+    <div class="setup-actions">
+      <button class="btn btn--primary" type="submit">Complete setup &amp; open circle</button>
+      <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}`}>Skip for now</a>
+    </div>
+    <p id="setup-status" role="status"></p>
+  </form>
+</Base>
+
+<style>
+  .crumb {
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+    margin-bottom: var(--space-4);
+  }
+
+  .crumb a {
+    color: var(--color-ink-soft);
+  }
+
+  .setup-hero {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-4);
+    align-items: start;
+    margin-bottom: var(--space-8);
+  }
+
+  .setup-hero h1 {
+    margin: 0 0 var(--space-2);
+  }
+
+  .lede,
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .setup-form {
+    display: grid;
+    gap: var(--space-6);
+    max-width: 42rem;
+  }
+
+  .setup-step {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-5);
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .setup-step legend {
+    font-weight: 700;
+    font-size: var(--text-md);
+    padding: 0 var(--space-2);
+  }
+
+  .setup-step > label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .setup-step input:not([type="checkbox"]),
+  .setup-step textarea {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .module-grid {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  }
+
+  .module-option {
+    display: flex;
+    gap: var(--space-3);
+    align-items: flex-start;
+    padding: var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .module-option span {
+    display: grid;
+    gap: 0.15rem;
+  }
+
+  .setup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    align-items: center;
+  }
+</style>
+
+<script>
+  const form = document.querySelector<HTMLFormElement>("#circle-setup-form");
+  const statusEl = document.querySelector<HTMLParagraphElement>("#setup-status");
+  const resourcesField = document.querySelector<HTMLElement>("[data-resources-field]");
+  const resourcesCheckbox = form?.querySelector<HTMLInputElement>('input[name="modules"][value="resources"]');
+
+  function syncResourcesVisibility() {
+    if (!resourcesField || !resourcesCheckbox) return;
+    resourcesField.hidden = !resourcesCheckbox.checked;
+  }
+  syncResourcesVisibility();
+  resourcesCheckbox?.addEventListener("change", syncResourcesVisibility);
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!statusEl) return;
+    statusEl.textContent = "Saving circle setup…";
+    const fields = new FormData(form);
+    const enabledModules = fields.getAll("modules").map(String);
+    const res = await fetch("/api/circles/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slug: form.dataset.slug,
+        name: fields.get("name"),
+        description: fields.get("description"),
+        welcomeNote: fields.get("welcomeNote"),
+        howToJoin: fields.get("howToJoin"),
+        resourcesBlurb: fields.get("resourcesBlurb"),
+        colorToken: fields.get("colorToken"),
+        status: fields.get("status"),
+        enabledModules,
+        setupCompleted: true,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      window.location.href = `/stewards/circles/${form.dataset.slug}`;
+      return;
+    }
+    statusEl.textContent = data.error ?? "Couldn’t save circle setup.";
+  });
+</script>

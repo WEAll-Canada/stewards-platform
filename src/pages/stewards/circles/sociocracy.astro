@@ -1,0 +1,99 @@
+---
+import Base from "../../../layouts/Base.astro";
+import CirclesSubnav from "../../../components/CirclesSubnav.astro";
+import { currentUser } from "../../../lib/auth";
+import { listUserCircles } from "../../../lib/db";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const myCircles = await listUserCircles(user.id);
+---
+<Base title="How sociocracy works at WEAll" active="circles" user={user}>
+  <h1>How sociocracy works at WEAll</h1>
+  <p class="lede">
+    WEAll Canada uses sociocracy — a consent-based, circle-structured way of organizing — so power is shared
+    and every voice can shape the work.
+  </p>
+
+  <CirclesSubnav active="sociocracy" myCircles={myCircles} />
+
+  <div class="soc-grid">
+    <section class="soc-card">
+      <h2>1. Circles with clear purpose</h2>
+      <p>
+        Our work is organized into semi-autonomous <strong>circles</strong>, each with its own domain and aim.
+        Circles decide how to carry out their work, manage their own resources, and record their decisions openly
+        in their circle’s decision log.
+      </p>
+    </section>
+
+    <section class="soc-card">
+      <h2>2. Consent, not consensus</h2>
+      <p>
+        We don’t wait for everyone to have the exact same preference. Instead, we look for <strong>consent</strong>:
+        a proposal passes when no circle member has a reasoned, paramount objection that it would harm the circle’s
+        aim or values. Objections are treated as gifts that make proposals stronger.
+      </p>
+    </section>
+
+    <section class="soc-card">
+      <h2>3. Circle leads &amp; double-linking</h2>
+      <p>
+        Each circle has one or more <strong>circle leads</strong> (and may also elect delegates) who connect
+        their circle to the <strong>Central Circle</strong>. On the <a href="/stewards/circles">Circles map</a>,
+        solid lines show these official links so information flows both ways without a top-down hierarchy.
+      </p>
+    </section>
+
+    <section class="soc-card">
+      <h2>4. Joining &amp; inviting</h2>
+      <p>
+        Each circle’s lead drafts a <strong>How to join</strong> note explaining what the circle needs and how
+        new stewards get onboarded. Circle members and leads can also invite fellow stewards directly into a
+        circle when their skills or curiosity fit the work.
+      </p>
+    </section>
+  </div>
+
+  <p class="soc-back">
+    <a class="btn btn--primary" href="/stewards/circles">Back to all circles</a>
+  </p>
+</Base>
+
+<style>
+  .lede {
+    color: var(--color-ink-soft);
+    max-width: 44rem;
+  }
+
+  .soc-grid {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    margin-top: var(--space-4);
+  }
+
+  .soc-card {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-5);
+    background: var(--color-surface);
+  }
+
+  .soc-card h2 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-lg);
+  }
+
+  .soc-card p {
+    margin: 0;
+    color: var(--color-ink-soft);
+    line-height: 1.55;
+  }
+
+  .soc-back {
+    margin-top: var(--space-6);
+  }
+</style>
