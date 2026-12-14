@@ -858,3 +858,15 @@ test("stewards can create organizations and save org affiliations; admins can sw
   });
   expect(switched.status()).toBe(200);
 });
+
+test("circles show a How to join link to the Commons guide instead of a join request button", async ({ request }) => {
+  const cookie = await login(request, "alex@weallcanada.local");
+  const list = await request.get("/stewards/circles", { headers: { cookie } });
+  const listHtml = await list.text();
+  expect(listHtml).not.toContain("Request to join");
+  expect(listHtml).toContain('href="/stewards/commons/how-to-join"');
+
+  const guide = await request.get("/stewards/commons/how-to-join", { headers: { cookie } });
+  expect(guide.status()).toBe(200);
+  expect(await guide.text()).toContain("How to join a circle");
+});

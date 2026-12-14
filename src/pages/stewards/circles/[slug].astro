@@ -61,9 +61,7 @@ const variant = (["central", "knowledge", "policy", "liberating", "grassroots"].
       {circle.pending_request ? (
         <p class="note">Your join request is pending approval.</p>
       ) : circle.status === "active" ? (
-        <button class="btn btn--accent" type="button" id="join-btn" data-id={circle.id}>
-          Request to join
-        </button>
+        <a class="btn btn--accent" id="join-btn" href="/stewards/commons/how-to-join">How to join</a>
       ) : (
         <p class="note">This circle is dormant and not open for joins.</p>
       )}
@@ -306,30 +304,6 @@ const variant = (["central", "knowledge", "policy", "liberating", "grassroots"].
 </style>
 
 <script>
-  const button = document.querySelector<HTMLButtonElement>("#join-btn");
-  const status = document.querySelector<HTMLParagraphElement>("#join-status");
-  button?.addEventListener("click", async () => {
-    if (!status) return;
-    status.textContent = "Sending request…";
-    const res = await fetch("/api/circles/join", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ circleId: Number(button.dataset.id) }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      button.replaceWith(
-        Object.assign(document.createElement("p"), {
-          className: "note",
-          textContent: "Your join request is pending approval.",
-        }),
-      );
-      status.textContent = "Request sent.";
-      return;
-    }
-    status.textContent = data.error ?? "Something went wrong.";
-  });
-
   const resourceForm = document.querySelector<HTMLFormElement>("#resource-form");
   resourceForm?.addEventListener("submit", async (event) => {
     event.preventDefault();

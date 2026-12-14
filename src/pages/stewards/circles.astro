@@ -92,7 +92,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
         ) : c.pending_request ? (
           <p class="note">Join request pending.</p>
         ) : c.status === "active" ? (
-          <button class="btn btn--accent join-btn" type="button">Request to join</button>
+          <a class="btn btn--accent join-btn" href="/stewards/commons/how-to-join">How to join</a>
         ) : (
           <p class="note">Not open while dormant.</p>
         )}
@@ -290,31 +290,6 @@ const safePayload = payload.replaceAll("<", "\\u003c");
 </style>
 
 <script>
-  const status = document.querySelector<HTMLParagraphElement>("#circle-status")!;
-  document.querySelectorAll<HTMLElement>(".circle-card").forEach((card) => {
-    const button = card.querySelector<HTMLButtonElement>(".join-btn");
-    button?.addEventListener("click", async () => {
-      status.textContent = "Sending request…";
-      const res = await fetch("/api/circles/join", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ circleId: Number(card.dataset.id) }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        button.replaceWith(
-          Object.assign(document.createElement("p"), {
-            className: "note",
-            textContent: "Join request pending.",
-          }),
-        );
-        status.textContent = "Request sent.";
-        return;
-      }
-      status.textContent = data.error ?? "Something went wrong.";
-    });
-  });
-
   type MapCircle = {
     id: string;
     slug: string;

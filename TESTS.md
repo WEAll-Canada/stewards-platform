@@ -56,3 +56,4 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Only people in a private conversation can post to it; anyone else gets "not found". (tests/stewards-platform.spec.ts)
 - [auto] Pre-imported steward can request a magic link on Activate; invalid tokens and unconfigured Google OAuth fail safely. (tests/stewards-auth.spec.ts)
 - [auto] Stewards can create organizations and save org affiliations; admins can switch profile types in People. (tests/stewards-platform.spec.ts)
+- [auto] Circles show a "How to join" link to the Commons guide page instead of a join request button. (tests/stewards-platform.spec.ts)
