@@ -101,7 +101,7 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
         {sectors.map((s) => <option value={s}>{s}</option>)}
       </select>
     </label>
-    <label>
+    <label id="sector-other-field" hidden>
       Other sector
       <span class="hint">If you selected Other, please specify.</span>
       <input type="text" name="sector_other" maxlength="200" />
@@ -118,7 +118,7 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
         ))}
       </div>
     </fieldset>
-    <label>
+    <label id="interest-other-field" hidden>
       Other area of interest
       <span class="hint">If you selected Other, please specify.</span>
       <input type="text" name="interest_other" maxlength="200" />
@@ -249,6 +249,9 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-md);
   }
+  [hidden] {
+    display: none !important;
+  }
 </style>
 
 <script>
@@ -256,6 +259,19 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
 
   const form = document.querySelector<HTMLFormElement>("#apply-form")!;
   const status = document.querySelector<HTMLParagraphElement>("#form-status")!;
+  const sectorSelect = form.querySelector<HTMLSelectElement>('select[name="sector"]')!;
+  const sectorOtherField = document.querySelector<HTMLLabelElement>("#sector-other-field")!;
+  const interestOtherCheckbox = form.querySelector<HTMLInputElement>('input[name="interests"][value="Other"]');
+  const interestOtherField = document.querySelector<HTMLLabelElement>("#interest-other-field")!;
+
+  function syncOtherFields() {
+    sectorOtherField.hidden = sectorSelect.value !== "Other";
+    interestOtherField.hidden = !interestOtherCheckbox?.checked;
+  }
+
+  sectorSelect.addEventListener("change", syncOtherFields);
+  interestOtherCheckbox?.addEventListener("change", syncOtherFields);
+  syncOtherFields();
 
   let orgController: ReturnType<typeof mountOrgAffiliations> | null = null;
   const orgRoot = document.querySelector<HTMLElement>("[data-org-root]");
