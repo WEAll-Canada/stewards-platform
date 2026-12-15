@@ -32,6 +32,31 @@
   --circle-liberating: var(--color-orange);
   --circle-grassroots: var(--color-green);
 
+  /* Okabe-Ito palette — safe for the common kinds of colour blindness.
+     Always pair these with an icon, shape or label; never colour alone. */
+  --oi-orange: #e69f00;
+  --oi-sky: #56b4e9;
+  --oi-green: #009e73; /* bluish green */
+  --oi-yellow: #f0e442;
+  --oi-blue: #0072b2;
+  --oi-vermillion: #d55e00; /* red-orange */
+  --oi-purple: #cc79a7;
+  --oi-black: #000000;
+
+  /* Commons (resource repository) */
+  /* Deeper shades of Okabe-Ito green-blue / red-orange so white text and
+     icons on them pass contrast (5.3:1 and 5:1). */
+  --commons-approve: #007a5a;
+  --commons-decline: #b84f00;
+  --commons-pending-bg: #fdf3dc; /* light tint of --oi-orange */
+  --commons-pending-edge: #946500; /* deeper --oi-orange, 4.5:1 on the tint */
+  --commons-panel-bg: #f5f5f5;
+  --commons-card-edge: #8a8a8a; /* 3.4:1 on white, meets the 3:1 UI rule */
+  --commons-muted: #595959; /* 7:1 on white */
+  --commons-topic: var(--oi-blue);
+  --commons-match: #946500;
+  --focus-ring: var(--oi-blue);
+
   /* Dashboard “What’s new” feed accents */
   --feed-message: var(--color-cyan);
   --feed-commons: var(--color-green);

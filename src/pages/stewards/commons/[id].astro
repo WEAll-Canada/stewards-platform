@@ -1,0 +1,205 @@
+---
+import Base from "../../../layouts/Base.astro";
+import CommonsIcon from "../../../components/CommonsIcon.astro";
+import TagInput from "../../../components/TagInput.astro";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { formatBytes, parseTags, uploadTypeFor } from "../../../lib/commons";
+import { getCommonsResource, listCommonsCircles, listCommonsResources } from "../../../lib/db";
+import "../../../styles/commons.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const id = Number(Astro.params.id);
+const r = Number.isInteger(id) && id > 0 ? await getCommonsResource(id) : null;
+const isAdmin = hasRole(user, "admin");
+const circles = await listCommonsCircles(user.id, isAdmin);
+const circle = r ? circles.find((c) => c.id === r.circle_id) : undefined;
+const visible =
+  r && circle && (r.status === "approved" || r.status === "merged" || (r.status === "pending" && (circle.role === "lead" || isAdmin || r.created_by === user.id)));
+
+if (!r || !circle || !visible) {
+  return new Response("Not found", { status: 404 });
+}
+
+const canReview = circle.role === "lead" || isAdmin;
+const isCore = !!r.core_key;
+const isOwner = r.created_by === user.id;
+const canEdit = r.status !== "merged" && (isCore || isOwner || canReview);
+const canRename = !isCore || canReview;
+const canDelete = !isCore && (isOwner || canReview);
+const tags = parseTags(r.tags);
+const fmt = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
+const back = `/stewards/commons?circle=${circle.slug}`;
+const fileType = r.file_name ? uploadTypeFor(r.file_name) : null;
+const fileHref = `/api/commons/file/${r.id}`;
+// Tags already used in this circle, offered as suggestions when editing.
+const circleTags = canEdit
+  ? [...new Map(
+      (await listCommonsResources(circle.id, user.id, canReview))
+        .flatMap((x) => parseTags(x.tags))
+        .map((t) => [t.toLowerCase(), t] as [string, string]),
+    ).values()].sort((a, b) => a.localeCompare(b))
+  : [];
+---
+<Base title={r.title} active="commons" user={user}>
+  <article class="resource-page">
+    <a class="resource-page__back" href={back}>← {circle.name} Commons</a>
+    <h1>{r.title}</h1>
+    <div class="resource-page__meta">
+      {isCore && <span class="badge"><CommonsIcon name="lock" size={14} /> Built-in: can be renamed, not deleted</span>}
+      {r.kind === "link" && <span class="badge"><CommonsIcon name="external" size={14} /> Hosted elsewhere</span>}
+      {r.file_name && <span class="badge"><CommonsIcon name="file" size={14} /> Uploaded file</span>}
+      {r.status === "pending" && <span class="badge badge--pending"><CommonsIcon name="clock" size={14} /> Waiting for review</span>}
+      {r.status === "merged" && <span class="badge">Added to {r.update_of_title}</span>}
+      {!isCore && r.created_by_name && <span>{r.source === "meeting_notes" ? "Suggested from meeting notes by" : "Added by"} {r.created_by_name} · {fmt(r.created_at)}</span>}
+      {r.updated_at !== r.created_at && <span>Updated {fmt(r.updated_at)}</span>}
+    </div>
+
+    {r.update_of_title && r.status === "pending" && (
+      <p>This is a suggested addition to <strong>{r.update_of_title}</strong>. If it’s approved, the text below is added to the end of that resource.</p>
+    )}
+
+    {r.summary && <p class="lede">{r.summary}</p>}
+
+    {r.kind === "link" && (
+      <p class="resource-page__actions">
+        <a class="btn btn--primary" href={r.url} target="_blank" rel="noopener noreferrer">
+          Open document <CommonsIcon name="external" size={16} /><span class="sr-only"> (opens in a new tab)</span>
+        </a>
+      </p>
+    )}
+
+    {r.file_name && (
+      <div class="resource-page__file">
+        <p class="resource-page__filename"><CommonsIcon name="file" size={18} /> <strong>{r.file_name}</strong> <span>· {fileType?.label ?? "File"} · {formatBytes(r.file_size ?? 0)}</span></p>
+        <p class="resource-page__actions">
+          {fileType?.inline && (
+            <a class="btn btn--primary" href={fileHref} target="_blank" rel="noopener noreferrer">
+              Open file <CommonsIcon name="external" size={16} /><span class="sr-only"> (opens in a new tab)</span>
+            </a>
+          )}
+          <a class:list={["btn", fileType?.inline ? "btn--quiet" : "btn--primary"]} href={`${fileHref}?download=1`} download={r.file_name}>
+            <CommonsIcon name="download" size={16} /> Download
+          </a>
+        </p>
+      </div>
+    )}
+
+    {r.body && !r.file_name ? (
+      <div class="resource-page__body">{r.body}</div>
+    ) : (
+      r.kind === "document" && !r.file_name && <p class="note">Nothing written here yet.{canEdit && " Use “Edit” below to add the first notes."}</p>
+    )}
+
+    {tags.length > 0 && (
+      <>
+        <h2 class="sr-only">Tags</h2>
+        <ul class="resource-page__tags">
+          {tags.map((t) => (
+            <li><a href={`${back}&q=${encodeURIComponent(t.toLowerCase())}`}>◆ {t}</a></li>
+          ))}
+        </ul>
+      </>
+    )}
+
+    {r.status === "pending" && canReview && (
+      <p class="resource-page__actions">
+        <button type="button" class="btn btn-decision btn-decision--decline" data-review="declined">✕ Decline</button>
+        <button type="button" class="btn btn-decision btn-decision--approve" data-review="approved">✓ Approve</button>
+      </p>
+    )}
+
+    {canEdit && (
+      <details>
+        <summary>Edit{canRename ? "" : " text"}</summary>
+        <form data-edit-form>
+          {canRename ? (
+            <label>Title <input name="title" required maxlength="200" value={r.title} /></label>
+          ) : (
+            <p class="hint"><CommonsIcon name="lock" size={14} /> Only circle leads can rename built-in resources.</p>
+          )}
+          {r.kind === "link" && <label>Link <input name="url" type="url" required maxlength="500" value={r.url} /></label>}
+          <label>Short description <input name="summary" maxlength="500" value={r.summary} /></label>
+          {r.kind === "document" && !r.file_name && <label>Text <textarea name="body" rows="14" maxlength="20000">{r.body}</textarea></label>}
+          <TagInput id="edit-tags" value={tags} suggestions={circleTags} />
+          <p role="alert" class="form-error" data-edit-error></p>
+          <div class="modal__actions">
+            {canDelete && <button type="button" class="btn btn-outline-danger" data-delete>Delete…</button>}
+            <button type="submit" class="btn btn--primary">Save changes</button>
+          </div>
+        </form>
+      </details>
+    )}
+  </article>
+
+  <dialog class="modal modal--small" data-confirm-dialog aria-labelledby="confirm-title">
+    <h2 id="confirm-title" data-confirm-title></h2>
+    <p data-confirm-text></p>
+    <p role="alert" class="form-error" data-confirm-error></p>
+    <div class="modal__actions">
+      <button type="button" class="btn btn--quiet" data-confirm-cancel>Cancel</button>
+      <button type="button" class="btn btn-decision" data-confirm-go></button>
+    </div>
+  </dialog>
+
+  <script define:vars={{ resourceId: r.id, resourceTitle: r.title, back }}>
+    const dialog = document.querySelector("[data-confirm-dialog]");
+    const go = document.querySelector("[data-confirm-go]");
+    const err = document.querySelector("[data-confirm-error]");
+    let action = null;
+
+    function confirmAction(kind) {
+      action = kind;
+      const copy = {
+        approved: ["Approve this resource?", `“${resourceTitle}” will be added for everyone in the circle.`, "✓ Approve", "btn-decision--approve"],
+        declined: ["Decline this resource?", `“${resourceTitle}” won’t be added. The person who suggested it can submit it again later.`, "✕ Decline", "btn-decision--decline"],
+        delete: ["Delete this resource?", `“${resourceTitle}” will be removed for everyone in the circle. This can’t be undone.`, "Delete", "btn-decision--decline"],
+      }[kind];
+      document.querySelector("[data-confirm-title]").textContent = copy[0];
+      document.querySelector("[data-confirm-text]").textContent = copy[1];
+      go.textContent = copy[2];
+      go.className = `btn btn-decision ${copy[3]}`;
+      err.textContent = "";
+      dialog.showModal();
+      document.querySelector("[data-confirm-cancel]").focus();
+    }
+
+    document.querySelectorAll("[data-review]").forEach((b) => b.addEventListener("click", () => confirmAction(b.dataset.review)));
+    document.querySelector("[data-delete]")?.addEventListener("click", () => confirmAction("delete"));
+    document.querySelector("[data-confirm-cancel]").addEventListener("click", () => dialog.close());
+
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      const res =
+        action === "delete"
+          ? await fetch("/api/commons/resources", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: resourceId }) })
+          : await fetch("/api/commons/review", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: resourceId, decision: action }) });
+      if (res.ok) {
+        location.href = back;
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
+      err.textContent = json.error || "Something went wrong.";
+      go.disabled = false;
+    });
+
+    const form = document.querySelector("[data-edit-form]");
+    form?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(form));
+      const res = await fetch("/api/commons/resources", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: resourceId, ...body }),
+      });
+      if (res.ok) {
+        location.reload();
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
+      document.querySelector("[data-edit-error]").textContent = json.error || "Something went wrong.";
+    });
+  </script>
+</Base>

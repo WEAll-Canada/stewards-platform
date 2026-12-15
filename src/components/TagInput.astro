@@ -1,0 +1,133 @@
+---
+// Tag picker: type a tag and press Enter (or a comma) to add it as a chip.
+// Existing tags are offered as one-click suggestions. The chosen tags are sent
+// as a comma-separated hidden field (default name "tags").
+interface Props {
+  id: string;
+  name?: string;
+  value?: string[];
+  suggestions?: string[];
+}
+
+const { id, name = "tags", value = [], suggestions = [] } = Astro.props;
+const chosen = new Set(value.map((t) => t.toLowerCase()));
+const offered = suggestions.filter((t) => !chosen.has(t.toLowerCase())).slice(0, 12);
+---
+<div class="tag-input" data-tag-input>
+  <label class="tag-input__label" for={id}>Tags</label>
+  <div class="tag-input__box">
+    <ul class="tag-input__chips" aria-label="Tags added" data-tag-chips>
+      {value.map((t) => (
+        <li class="tag-chip" data-tag={t}>
+          <span aria-hidden="true">◆</span> {t}
+          <button type="button" class="tag-chip__remove" aria-label={`Remove tag ${t}`} data-tag-remove>×</button>
+        </li>
+      ))}
+    </ul>
+    <input
+      id={id}
+      type="text"
+      list={`${id}-list`}
+      maxlength="40"
+      autocomplete="off"
+      placeholder="Type a tag, then press Enter"
+      aria-describedby={`${id}-hint`}
+      data-tag-text
+    />
+  </div>
+  <datalist id={`${id}-list`}>
+    {suggestions.map((t) => <option value={t} />)}
+  </datalist>
+  <input type="hidden" name={name} value={value.join(", ")} data-tag-value />
+  <p class="hint" id={`${id}-hint`}>Press Enter or type a comma to add a tag. Resources with the same tag are connected in the knowledge graph.</p>
+  {offered.length > 0 && (
+    <div class="tag-input__suggest" data-tag-suggest>
+      <span class="tag-input__suggest-label">Tags already used:</span>
+      {offered.map((t) => (
+        <button type="button" class="tag-suggest" data-tag-add={t} aria-label={`Add tag ${t}`}>+ {t}</button>
+      ))}
+    </div>
+  )}
+</div>
+
+<script>
+  function setup(root: HTMLElement) {
+    if (root.dataset.ready) return;
+    root.dataset.ready = "1";
+    const chips = root.querySelector<HTMLUListElement>("[data-tag-chips]")!;
+    const text = root.querySelector<HTMLInputElement>("[data-tag-text]")!;
+    const hidden = root.querySelector<HTMLInputElement>("[data-tag-value]")!;
+
+    const current = () => Array.from(chips.querySelectorAll<HTMLElement>("[data-tag]")).map((li) => li.dataset.tag ?? "");
+    const sync = () => {
+      hidden.value = current().join(", ");
+      const have = new Set(current().map((t) => t.toLowerCase()));
+      root.querySelectorAll<HTMLButtonElement>("[data-tag-add]").forEach((b) => {
+        b.hidden = have.has((b.dataset.tagAdd ?? "").toLowerCase());
+      });
+    };
+
+    const add = (raw: string) => {
+      const tag = raw.trim().replace(/\s+/g, " ").slice(0, 40);
+      if (!tag) return;
+      if (current().some((t) => t.toLowerCase() === tag.toLowerCase())) return;
+      if (current().length >= 12) return;
+      const li = document.createElement("li");
+      li.className = "tag-chip";
+      li.dataset.tag = tag;
+      const glyph = document.createElement("span");
+      glyph.setAttribute("aria-hidden", "true");
+      glyph.textContent = "◆";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tag-chip__remove";
+      btn.setAttribute("aria-label", `Remove tag ${tag}`);
+      btn.dataset.tagRemove = "";
+      btn.textContent = "×";
+      li.append(glyph, ` ${tag} `, btn);
+      chips.append(li);
+      sync();
+    };
+
+    const commitTyped = () => {
+      text.value.split(",").forEach(add);
+      text.value = "";
+    };
+
+    text.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === ",") {
+        e.preventDefault();
+        commitTyped();
+      } else if (e.key === "Backspace" && !text.value) {
+        chips.lastElementChild?.remove();
+        sync();
+      }
+    });
+    text.addEventListener("input", () => {
+      if (text.value.includes(",")) commitTyped();
+    });
+    // Picking a suggestion from the browser's list adds it right away.
+    text.addEventListener("change", () => {
+      const options = Array.from(root.querySelectorAll("datalist option")).map((o) => (o as HTMLOptionElement).value.toLowerCase());
+      if (options.includes(text.value.trim().toLowerCase())) commitTyped();
+    });
+    chips.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest("[data-tag-remove]");
+      if (!btn) return;
+      btn.closest("li")?.remove();
+      sync();
+      text.focus();
+    });
+    root.querySelectorAll<HTMLButtonElement>("[data-tag-add]").forEach((b) =>
+      b.addEventListener("click", () => {
+        add(b.dataset.tagAdd ?? "");
+        text.focus();
+      }),
+    );
+    // Anything still typed in the box counts when the form is sent.
+    root.closest("form")?.addEventListener("submit", commitTyped, { capture: true });
+    sync();
+  }
+
+  document.querySelectorAll<HTMLElement>("[data-tag-input]").forEach(setup);
+</script>

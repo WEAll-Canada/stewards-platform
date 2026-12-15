@@ -1,5 +1,6 @@
 // The only place SQL queries live. Pages and API routes call these functions.
 import { env } from "cloudflare:workers";
+import { CORE_RESOURCES } from "./commons";
 
 export interface Message {
   id: number;
@@ -2535,15 +2536,6 @@ export async function listCircleMembers(
   return results;
 }
 
-export type CircleResourceRow = {
-  id: number;
-  title: string;
-  url: string;
-  note: string;
-  created_at: string;
-  created_by_name: string;
-};
-
 export type CircleDecisionRow = {
   id: number;
   title: string;
@@ -2551,39 +2543,6 @@ export type CircleDecisionRow = {
   decided_at: string;
   created_by_name: string;
 };
-
-export async function listCircleResources(circleId: number): Promise<CircleResourceRow[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT cr.id, cr.title, cr.url, cr.note, cr.created_at,
-            COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name
-     FROM circle_resources cr
-     JOIN users u ON u.id = cr.created_by
-     LEFT JOIN profiles p ON p.user_id = u.id
-     WHERE cr.circle_id = ?
-     ORDER BY cr.created_at DESC, cr.id DESC`,
-  )
-    .bind(circleId)
-    .all<CircleResourceRow>();
-  return results;
-}
-
-export async function addCircleResource(input: {
-  circleId: number;
-  title: string;
-  url: string;
-  note: string;
-  createdBy: number;
-}): Promise<number> {
-  const row = await env.DB.prepare(
-    `INSERT INTO circle_resources (circle_id, title, url, note, created_by)
-     VALUES (?, ?, ?, ?, ?)
-     RETURNING id`,
-  )
-    .bind(input.circleId, input.title, input.url, input.note, input.createdBy)
-    .first<{ id: number }>();
-  if (!row) throw new Error("Could not add resource");
-  return row.id;
-}
 
 export async function listCircleDecisions(circleId: number): Promise<CircleDecisionRow[]> {
   const { results } = await env.DB.prepare(
@@ -2625,63 +2584,6 @@ export async function userIsCircleMember(circleId: number, userId: number): Prom
     .bind(circleId, userId)
     .first<{ ok: number }>();
   return !!row;
-}
-
-export type KnowledgeItemRow = {
-  id: number;
-  title: string;
-  summary: string;
-  url: string;
-  body_text: string;
-  tags: string;
-  created_at: string;
-  created_by_name: string;
-};
-
-export async function listKnowledgeItems(q = ""): Promise<KnowledgeItemRow[]> {
-  const query = q.trim().toLowerCase();
-  const like = `%${query}%`;
-  const { results } = await env.DB.prepare(
-    query
-      ? `SELECT k.id, k.title, k.summary, k.url, k.body_text, k.tags, k.created_at,
-                COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name
-         FROM knowledge_items k
-         JOIN users u ON u.id = k.created_by
-         LEFT JOIN profiles p ON p.user_id = u.id
-         WHERE lower(k.title) LIKE ?
-            OR lower(k.summary) LIKE ?
-            OR lower(k.body_text) LIKE ?
-            OR lower(k.tags) LIKE ?
-         ORDER BY k.created_at DESC, k.id DESC`
-      : `SELECT k.id, k.title, k.summary, k.url, k.body_text, k.tags, k.created_at,
-                COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name
-         FROM knowledge_items k
-         JOIN users u ON u.id = k.created_by
-         LEFT JOIN profiles p ON p.user_id = u.id
-         ORDER BY k.created_at DESC, k.id DESC`,
-  )
-    .bind(...(query ? [like, like, like, like] : []))
-    .all<KnowledgeItemRow>();
-  return results;
-}
-
-export async function addKnowledgeItem(input: {
-  title: string;
-  summary: string;
-  url: string;
-  bodyText: string;
-  tags: string;
-  createdBy: number;
-}): Promise<number> {
-  const row = await env.DB.prepare(
-    `INSERT INTO knowledge_items (title, summary, url, body_text, tags, created_by)
-     VALUES (?, ?, ?, ?, ?, ?)
-     RETURNING id`,
-  )
-    .bind(input.title, input.summary, input.url, input.bodyText, input.tags, input.createdBy)
-    .first<{ id: number }>();
-  if (!row) throw new Error("Could not add knowledge item");
-  return row.id;
 }
 
 export type EventRow = {
@@ -3484,21 +3386,36 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
 
   let commons: { id: number; title: string; summary: string }[] = [];
   try {
-    const knowledge = await listKnowledgeItems("");
-    commons = knowledge.slice(0, 3).map((k) => ({
-      id: k.id,
-      title: k.title,
-      summary: k.summary,
-    }));
-    for (const k of knowledge.slice(0, 6)) {
+    const { results: recent } = await env.DB.prepare(
+      `SELECT r.id, r.title, r.summary, r.created_at,
+              c.slug AS circle_slug, c.name AS circle_name, c.color_token
+       FROM commons_resources r
+       JOIN circles c ON c.id = r.circle_id
+       WHERE r.status = 'approved' AND r.core_key IS NULL
+         AND r.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?)
+       ORDER BY r.created_at DESC, r.id DESC
+       LIMIT 8`,
+    )
+      .bind(userId)
+      .all<{
+        id: number;
+        title: string;
+        summary: string;
+        created_at: string;
+        circle_slug: string;
+        circle_name: string;
+        color_token: string;
+      }>();
+    commons = recent.slice(0, 3).map((r) => ({ id: r.id, title: r.title, summary: r.summary }));
+    for (const r of recent) {
       activity.push({
         kind: "commons",
-        at: k.created_at,
-        title: k.title,
-        body: k.summary || "New Commons resource",
-        href: "/stewards/commons",
+        at: r.created_at,
+        title: r.title,
+        body: r.summary || `New resource in ${r.circle_name}`,
+        href: `/stewards/commons?circle=${r.circle_slug}`,
         accent: "var(--feed-commons)",
-        meta: {},
+        meta: { circleSlug: r.circle_slug, circleName: r.circle_name },
       });
     }
   } catch {
@@ -3540,40 +3457,6 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
     /* decisions table may be empty */
   }
 
-  try {
-    const { results: resources } = await env.DB.prepare(
-      `SELECT cr.id, cr.title, cr.note, cr.created_at,
-              c.slug AS circle_slug, c.name AS circle_name, c.color_token
-       FROM circle_resources cr
-       JOIN circles c ON c.id = cr.circle_id
-       WHERE cr.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?)
-       ORDER BY cr.created_at DESC, cr.id DESC
-       LIMIT 6`,
-    )
-      .bind(userId)
-      .all<{
-        id: number;
-        title: string;
-        note: string;
-        created_at: string;
-        circle_slug: string;
-        circle_name: string;
-        color_token: string;
-      }>();
-    for (const r of resources) {
-      activity.push({
-        kind: "circle",
-        at: r.created_at,
-        title: r.circle_name,
-        body: r.title + (r.note ? ` — ${r.note}` : ""),
-        href: `/stewards/circles/${r.circle_slug}`,
-        accent: circleAccent(r.color_token),
-        meta: { circleSlug: r.circle_slug, circleName: r.circle_name },
-      });
-    }
-  } catch {
-    /* resources may be empty */
-  }
 
   try {
     const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -3645,4 +3528,308 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
     pendingApplications,
     pendingCircleJoins,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Commons: per-circle resource repository
+// ---------------------------------------------------------------------------
+
+export type CommonsCircle = {
+  id: number;
+  slug: string;
+  name: string;
+  color_token: string;
+  role: "member" | "lead" | null;
+};
+
+export type CommonsResourceRow = {
+  id: number;
+  circle_id: number;
+  title: string;
+  kind: "document" | "link";
+  url: string;
+  summary: string;
+  body: string;
+  tags: string;
+  core_key: string | null;
+  status: "pending" | "approved" | "declined" | "merged";
+  update_of_id: number | null;
+  update_of_title: string | null;
+  source: "member" | "meeting_notes" | "system";
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+  file_name: string | null;
+  file_type: string | null;
+  file_size: number | null;
+};
+
+const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summary, r.body, r.tags,
+         r.core_key, r.status, r.update_of_id, t.title AS update_of_title, r.source,
+         r.created_by, COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
+         r.created_at, r.updated_at,
+         f.file_name, f.content_type AS file_type, f.size_bytes AS file_size
+  FROM commons_resources r
+  LEFT JOIN commons_files f ON f.resource_id = r.id
+  LEFT JOIN commons_resources t ON t.id = r.update_of_id
+  LEFT JOIN users u ON u.id = r.created_by
+  LEFT JOIN profiles p ON p.user_id = u.id`;
+
+/** Circles whose Commons the user can open: their own circles; admins see every active circle. */
+export async function listCommonsCircles(userId: number, isAdmin: boolean): Promise<CommonsCircle[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.slug, c.name, c.color_token, cm.role AS role
+     FROM circles c
+     LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
+     WHERE cm.user_id IS NOT NULL OR (? = 1 AND c.status = 'active')
+     ORDER BY CASE c.slug WHEN 'central' THEN 0 ELSE 1 END, c.name COLLATE NOCASE`,
+  )
+    .bind(userId, isAdmin ? 1 : 0)
+    .all<CommonsCircle>();
+  return results;
+}
+
+export async function getCircleRole(circleId: number, userId: number): Promise<"member" | "lead" | null> {
+  const row = await env.DB.prepare(
+    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+  )
+    .bind(circleId, userId)
+    .first<{ role: "member" | "lead" }>();
+  return row?.role ?? null;
+}
+
+/** Create any missing built-in resources for a circle (safe to call on every visit). */
+export async function ensureCoreResources(circleId: number): Promise<void> {
+  await env.DB.batch(
+    CORE_RESOURCES.map((core) =>
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary)
+         VALUES (?, ?, 'document', ?, 'system', ?)`,
+      ).bind(circleId, core.title, core.key, core.summary),
+    ),
+  );
+}
+
+/**
+ * Resources for one circle: everything approved, plus pending items —
+ * all of them for reviewers, only the viewer's own for everyone else.
+ */
+export async function listCommonsResources(
+  circleId: number,
+  viewerId: number,
+  canReview: boolean,
+): Promise<CommonsResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT}
+     WHERE r.circle_id = ?
+       AND (r.status = 'approved' OR (r.status = 'pending' AND (? = 1 OR r.created_by = ?)))
+     ORDER BY CASE WHEN r.core_key IS NULL THEN 1 ELSE 0 END,
+              r.id ASC`,
+  )
+    .bind(circleId, canReview ? 1 : 0, viewerId)
+    .all<CommonsResourceRow>();
+  return results;
+}
+
+export async function getCommonsResource(id: number): Promise<CommonsResourceRow | null> {
+  return env.DB.prepare(`${COMMONS_SELECT} WHERE r.id = ?`)
+    .bind(id)
+    .first<CommonsResourceRow>();
+}
+
+export async function getCoreResource(circleId: number, coreKey: string): Promise<CommonsResourceRow | null> {
+  return env.DB.prepare(`${COMMONS_SELECT} WHERE r.circle_id = ? AND r.core_key = ?`)
+    .bind(circleId, coreKey)
+    .first<CommonsResourceRow>();
+}
+
+export async function addCommonsResource(input: {
+  circleId: number;
+  title: string;
+  kind: "document" | "link";
+  url: string;
+  summary: string;
+  body: string;
+  tags: string;
+  status: "pending" | "approved";
+  updateOfId?: number | null;
+  source?: "member" | "meeting_notes";
+  createdBy: number;
+}): Promise<number> {
+  const row = await env.DB.prepare(
+    `INSERT INTO commons_resources
+       (circle_id, title, kind, url, summary, body, tags, status, update_of_id, source, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.title,
+      input.kind,
+      input.url,
+      input.summary,
+      input.body,
+      input.tags,
+      input.status,
+      input.updateOfId ?? null,
+      input.source ?? "member",
+      input.createdBy,
+    )
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not add resource");
+  return row.id;
+}
+
+export async function updateCommonsResource(
+  id: number,
+  input: { title: string; url: string; summary: string; body: string; tags: string },
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE commons_resources
+     SET title = ?, url = ?, summary = ?, body = ?, tags = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(input.title, input.url, input.summary, input.body, input.tags, nowIso(), id)
+    .run();
+}
+
+/** Delete a resource. Built-in resources can never be deleted. */
+export async function deleteCommonsResource(id: number): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT core_key FROM commons_resources WHERE id = ?`)
+    .bind(id)
+    .first<{ core_key: string | null }>();
+  if (!row || row.core_key) return false;
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM commons_file_chunks WHERE resource_id = ?`).bind(id),
+    env.DB.prepare(`DELETE FROM commons_files WHERE resource_id = ?`).bind(id),
+    env.DB.prepare(`DELETE FROM commons_resources WHERE id = ? AND core_key IS NULL`).bind(id),
+  ]);
+  return true;
+}
+
+/**
+ * Approve or decline a pending item. An approved suggested update is added to the
+ * end of the resource it updates, and the suggestion is marked "merged".
+ */
+export async function reviewCommonsResource(
+  id: number,
+  decision: "approved" | "declined",
+  reviewerId: number,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const row = await getCommonsResource(id);
+  if (!row) return { ok: false, error: "That item no longer exists." };
+  if (row.status !== "pending") return { ok: false, error: "That item was already reviewed." };
+  const now = nowIso();
+
+  if (decision === "approved" && row.update_of_id) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE commons_resources
+         SET body = CASE WHEN body = '' THEN ? ELSE body || char(10) || char(10) || ? END,
+             updated_at = ?
+         WHERE id = ?`,
+      ).bind(row.body, row.body, now, row.update_of_id),
+      env.DB.prepare(
+        `UPDATE commons_resources SET status = 'merged', reviewed_by = ?, reviewed_at = ? WHERE id = ?`,
+      ).bind(reviewerId, now, id),
+    ]);
+  } else {
+    await env.DB.prepare(
+      `UPDATE commons_resources SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`,
+    )
+      .bind(decision, reviewerId, now, id)
+      .run();
+  }
+
+  await logActivity({
+    actorId: reviewerId,
+    action: decision === "approved" ? "commons.approved" : "commons.declined",
+    subjectType: "commons_resource",
+    subjectId: String(id),
+    detail: `${row.title}`.slice(0, 200),
+  });
+  return { ok: true };
+}
+
+/** True when this suggestion is already pending, or its text is already in the target. */
+export async function commonsSuggestionExists(input: {
+  circleId: number;
+  updateOfId: number | null;
+  title: string;
+  body: string;
+}): Promise<boolean> {
+  if (input.updateOfId) {
+    const row = await env.DB.prepare(
+      `SELECT 1 AS ok FROM commons_resources
+       WHERE (id = ? AND instr(lower(body), lower(?)) > 0)
+          OR (update_of_id = ? AND status IN ('pending', 'merged', 'declined') AND lower(body) = lower(?))
+       LIMIT 1`,
+    )
+      .bind(input.updateOfId, input.body, input.updateOfId, input.body)
+      .first<{ ok: number }>();
+    return !!row;
+  }
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM commons_resources
+     WHERE circle_id = ? AND update_of_id IS NULL AND lower(title) = lower(?)
+     LIMIT 1`,
+  )
+    .bind(input.circleId, input.title)
+    .first<{ ok: number }>();
+  return !!row;
+}
+
+export const COMMONS_CHUNK_BYTES = 900_000;
+
+/** Store an uploaded file for a resource, split into chunks under the row size limit. */
+export async function addCommonsFile(input: {
+  resourceId: number;
+  fileName: string;
+  contentType: string;
+  bytes: Uint8Array;
+}): Promise<void> {
+  const chunks: Uint8Array[] = [];
+  for (let i = 0; i < input.bytes.length; i += COMMONS_CHUNK_BYTES) {
+    chunks.push(input.bytes.subarray(i, i + COMMONS_CHUNK_BYTES));
+  }
+  await env.DB.prepare(
+    `INSERT INTO commons_files (resource_id, file_name, content_type, size_bytes, chunk_count)
+     VALUES (?, ?, ?, ?, ?)`,
+  )
+    .bind(input.resourceId, input.fileName, input.contentType, input.bytes.length, chunks.length)
+    .run();
+  for (let seq = 0; seq < chunks.length; seq++) {
+    await env.DB.prepare(
+      `INSERT INTO commons_file_chunks (resource_id, seq, data) VALUES (?, ?, ?)`,
+    )
+      .bind(input.resourceId, seq, chunks[seq])
+      .run();
+  }
+}
+
+/** Read back a stored file (details + bytes), or null if there isn't one. */
+export async function getCommonsFile(resourceId: number): Promise<
+  { fileName: string; contentType: string; bytes: Uint8Array } | null
+> {
+  const meta = await env.DB.prepare(
+    `SELECT file_name, content_type, size_bytes, chunk_count FROM commons_files WHERE resource_id = ?`,
+  )
+    .bind(resourceId)
+    .first<{ file_name: string; content_type: string; size_bytes: number; chunk_count: number }>();
+  if (!meta) return null;
+  const out = new Uint8Array(meta.size_bytes);
+  let offset = 0;
+  for (let seq = 0; seq < meta.chunk_count; seq++) {
+    const row = await env.DB.prepare(
+      `SELECT data FROM commons_file_chunks WHERE resource_id = ? AND seq = ?`,
+    )
+      .bind(resourceId, seq)
+      .first<{ data: ArrayBuffer | number[] }>();
+    if (!row) return null;
+    const part = row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : Uint8Array.from(row.data);
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return { fileName: meta.file_name, contentType: meta.content_type, bytes: out };
 }

@@ -1,45 +1,47 @@
 import type { APIRoute } from "astro";
-import { currentUser } from "../../lib/auth";
-import { addKnowledgeItem } from "../../lib/db";
+import { isHttpUrl, parseTags } from "../../lib/commons";
+import { circleAccess, readJson, signedInUser } from "../../lib/commons-access";
+import { addCommonsResource, listCommonsCircles } from "../../lib/db";
 
+/**
+ * Older alliance-wide "Knowledge Commons" route. Those items now live in the
+ * Central Circle's Commons, so this adds a resource there.
+ */
 export const POST: APIRoute = async ({ request }) => {
-  const user = await currentUser(request);
-  if (!user || user.status !== "active") {
-    return Response.json({ error: "Sign in required." }, { status: 401 });
-  }
+  const user = await signedInUser(request);
+  if (user instanceof Response) return user;
+  const body = await readJson(request);
+  if (body instanceof Response) return body;
 
-  let input: unknown;
-  try {
-    input = await request.json();
-  } catch {
-    return Response.json({ error: "Request body must be JSON." }, { status: 400 });
-  }
-
-  const body = (input ?? {}) as Record<string, unknown>;
-  const title = String(body.title ?? "").trim();
-  const summary = String(body.summary ?? "").trim();
-  const url = String(body.url ?? "").trim();
-  const bodyText = String(body.bodyText ?? "").trim();
-  const tags = String(body.tags ?? "")
-    .split(/[,|]/)
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .join("|");
+  const title = String(body.title ?? "").trim().slice(0, 200);
+  const summary = String(body.summary ?? "").trim().slice(0, 500);
+  const url = String(body.url ?? "").trim().slice(0, 500);
+  const bodyText = String(body.bodyText ?? "").trim().slice(0, 20000);
 
   if (!title) return Response.json({ error: "Title is required." }, { status: 400 });
   if (!url && !bodyText && !summary) {
     return Response.json({ error: "Add a link, summary, or notes." }, { status: 400 });
   }
-  if (url && !/^https?:\/\//i.test(url)) {
+  if (url && !isHttpUrl(url)) {
     return Response.json({ error: "Link must start with http:// or https://." }, { status: 400 });
   }
 
-  const id = await addKnowledgeItem({
-    title: title.slice(0, 200),
-    summary: summary.slice(0, 500),
-    url: url.slice(0, 500),
-    bodyText: bodyText.slice(0, 8000),
-    tags: tags.slice(0, 200),
+  const central = (await listCommonsCircles(user.id, true)).find((c) => c.slug === "central");
+  if (!central) return Response.json({ error: "The Central Circle isn't set up yet." }, { status: 404 });
+  const access = await circleAccess(user, central.id);
+  if (!access.canView) {
+    return Response.json({ error: "Only Central Circle members can add to this list." }, { status: 403 });
+  }
+
+  const id = await addCommonsResource({
+    circleId: central.id,
+    title,
+    kind: url ? "link" : "document",
+    url,
+    summary,
+    body: bodyText,
+    tags: parseTags(String(body.tags ?? "")).join("|"),
+    status: access.canReview ? "approved" : "pending",
     createdBy: user.id,
   });
   return Response.json({ ok: true, id });

@@ -859,7 +859,6 @@ test("stewards can create organizations and save org affiliations; admins can sw
   expect(switched.status()).toBe(200);
 });
 
-<<<<<<< HEAD
 test("circles show a How to join link to the Commons guide instead of a join request button", async ({ request }) => {
   const cookie = await login(request, "alex@weallcanada.local");
   const list = await request.get("/stewards/circles", { headers: { cookie } });
@@ -870,7 +869,8 @@ test("circles show a How to join link to the Commons guide instead of a join req
   const guide = await request.get("/stewards/commons/how-to-join", { headers: { cookie } });
   expect(guide.status()).toBe(200);
   expect(await guide.text()).toContain("How to join a circle");
-=======
+});
+
 test("navigation defaults Connect to Directory, puts Messages under Connect, and Email under Admin", async ({ request }) => {
   const adminCookie = await login(request, "admin@weallcanada.local");
   const dash = await request.get("/stewards/dashboard", { headers: { cookie: adminCookie } });
@@ -989,5 +989,166 @@ test("admin can add a circle for a steward to set up, members can invite, and so
     data: { action: "accept", invitationId: Number(invMatch![1]) },
   });
   expect(acceptRes.status()).toBe(200);
->>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
+});
+
+test("commons shows circle tabs, built-in resources and the knowledge graph data", async ({ request }) => {
+  const cookie = await login(request, "alex@weallcanada.local");
+  const res = await request.get("/stewards/commons?circle=knowledge-building", { headers: { cookie } });
+  expect(res.status()).toBe(200);
+  const html = await res.text();
+  expect(html).toContain("Resource Repository");
+  expect(html).toContain("ToR &amp; Decision Log");
+  expect(html).toContain("Meeting Notes");
+  expect(html).toContain('href="https://weallcanada.org/resources"');
+  expect(html).toContain('id="commons-data"');
+  // Alex is a member of Knowledge Building, not a lead: no approve buttons, only their own pending items.
+  expect(html).not.toContain('data-review="approved"');
+});
+
+test("commons: member submissions wait for a lead, who can approve them", async ({ request }) => {
+  const member = await login(request, "alex@weallcanada.local");
+  const title = `Pending resource ${Date.now()}`;
+  const create = await request.post("/api/commons/resources", {
+    headers: { cookie: member, "Content-Type": "application/json" },
+    data: { circleId: 2, title, kind: "link", url: "https://example.com/doc", tags: "testing" },
+  });
+  expect(create.status()).toBe(200);
+  const { id, status } = await create.json();
+  expect(status).toBe("pending");
+
+  const memberReview = await request.post("/api/commons/review", {
+    headers: { cookie: member, "Content-Type": "application/json" },
+    data: { id, decision: "approved" },
+  });
+  expect(memberReview.status()).toBe(403);
+
+  const lead = await login(request, "admin@weallcanada.local");
+  const approve = await request.post("/api/commons/review", {
+    headers: { cookie: lead, "Content-Type": "application/json" },
+    data: { id, decision: "approved" },
+  });
+  expect(approve.status()).toBe(200);
+
+  const again = await request.post("/api/commons/review", {
+    headers: { cookie: lead, "Content-Type": "application/json" },
+    data: { id, decision: "declined" },
+  });
+  expect(again.status()).toBe(409);
+
+  const page = await request.get("/stewards/commons?circle=knowledge-building", { headers: { cookie: member } });
+  expect(await page.text()).toContain(title);
+});
+
+test("commons: link resources need a web address and non-members can't add to a circle", async ({ request }) => {
+  const member = await login(request, "alex@weallcanada.local");
+  const bad = await request.post("/api/commons/resources", {
+    headers: { cookie: member, "Content-Type": "application/json" },
+    data: { circleId: 1, title: "No link", kind: "link", url: "javascript:alert(1)" },
+  });
+  expect(bad.status()).toBe(400);
+
+  // Alex is not in the Policy circle (id 3).
+  const outsider = await request.post("/api/commons/resources", {
+    headers: { cookie: member, "Content-Type": "application/json" },
+    data: { circleId: 3, title: "Not my circle", kind: "document", body: "Hello" },
+  });
+  expect(outsider.status()).toBe(404);
+});
+
+test("commons: built-in resources can't be deleted", async ({ request }) => {
+  const lead = await login(request, "admin@weallcanada.local");
+  const page = await request.get("/stewards/commons?circle=central", { headers: { cookie: lead } });
+  const html = await page.text();
+  const data = JSON.parse(html.match(/<script type="application\/json" id="commons-data">([\s\S]*?)<\/script>/)![1]);
+  const core = data.resources.find((r: { core: boolean }) => r.core);
+  expect(core).toBeTruthy();
+  const del = await request.delete("/api/commons/resources", {
+    headers: { cookie: lead, "Content-Type": "application/json" },
+    data: { id: core.id },
+  });
+  expect(del.status()).toBe(403);
+});
+
+test("commons: scanning meeting notes adds suggestions once, not twice", async ({ request }) => {
+  const member = await login(request, "alex@weallcanada.local");
+  const first = await request.post("/api/commons/scan", {
+    headers: { cookie: member, "Content-Type": "application/json" },
+    data: { circleId: 1 },
+  });
+  expect(first.status()).toBe(200);
+  const second = await request.post("/api/commons/scan", {
+    headers: { cookie: member, "Content-Type": "application/json" },
+    data: { circleId: 1 },
+  });
+  expect(second.status()).toBe(200);
+  expect((await second.json()).added).toBe(0);
+});
+
+test("commons: older alliance items and circle-page resources appear in the Commons", async ({ request }) => {
+  const cookie = await login(request, "admin@weallcanada.local");
+  const html = await (await request.get("/stewards/commons?circle=central", { headers: { cookie } })).text();
+  expect(html).toContain("Festivals as learning labs");
+  expect(html).toContain("Circle meeting template");
+  expect(html).toContain("Central Circle charter draft");
+  expect(html).not.toContain("Alliance Knowledge Commons");
+});
+
+test("commons: a circle page shows the same resources as its Commons tab", async ({ request }) => {
+  const cookie = await login(request, "admin@weallcanada.local");
+  const title = `Shared view ${Date.now()}`;
+  const create = await request.post("/api/commons/resources", {
+    headers: { cookie, "Content-Type": "application/json" },
+    data: { circleId: 3, title, kind: "document", body: "Shown in both places", tags: "Linked, views" },
+  });
+  expect(create.status()).toBe(200);
+  const circlePage = await (await request.get("/stewards/circles/policy", { headers: { cookie } })).text();
+  const commonsTab = await (await request.get("/stewards/commons?circle=policy", { headers: { cookie } })).text();
+  for (const html of [circlePage, commonsTab]) {
+    expect(html).toContain(title);
+    expect(html).toContain("Linked");
+    expect(html).toContain("data-add-form");
+  }
+});
+
+test("commons: files can be uploaded, downloaded, and unsafe types are refused", async ({ request }) => {
+  const cookie = await login(request, "admin@weallcanada.local");
+  const text = "Facilitation tips\nRotate the facilitator.";
+  const upload = await request.post("/api/commons/resources", {
+    headers: { cookie },
+    multipart: {
+      circleId: "1",
+      kind: "file",
+      title: `Uploaded ${Date.now()}`,
+      tags: "Facilitation",
+      file: { name: "tips.txt", mimeType: "text/plain", buffer: Buffer.from(text) },
+    },
+  });
+  expect(upload.status()).toBe(200);
+  const { id } = await upload.json();
+
+  const file = await request.get(`/api/commons/file/${id}`, { headers: { cookie } });
+  expect(file.status()).toBe(200);
+  expect(await file.text()).toBe(text);
+  expect(file.headers()["x-content-type-options"]).toBe("nosniff");
+  expect(file.headers()["content-security-policy"]).toContain("sandbox");
+
+  const page = await (await request.get(`/stewards/commons/${id}`, { headers: { cookie } })).text();
+  expect(page).toContain("tips.txt");
+  expect(page).toContain("Download");
+
+  const unsafe = await request.post("/api/commons/resources", {
+    headers: { cookie },
+    multipart: {
+      circleId: "1",
+      kind: "file",
+      title: "Unsafe",
+      file: { name: "page.html", mimeType: "text/html", buffer: Buffer.from("<script>alert(1)</script>") },
+    },
+  });
+  expect(unsafe.status()).toBe(400);
+
+  // People outside the circle can't download it.
+  const outsider = await login(request, "pending@weallcanada.local");
+  const blocked = await request.get(`/api/commons/file/${id}`, { headers: { cookie: outsider } });
+  expect([401, 404]).toContain(blocked.status());
 });

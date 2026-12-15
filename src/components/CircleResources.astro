@@ -1,0 +1,655 @@
+---
+// One circle's resources: pending approval, resource cards, knowledge graph,
+// plus the search, add-resource and confirmation dialogs.
+// Used on the Commons page (one tab per circle) and on each circle's own page,
+// so both always show the same thing.
+import CommonsCard from "./CommonsCard.astro";
+import CommonsIcon from "./CommonsIcon.astro";
+import TagInput from "./TagInput.astro";
+import { MAX_UPLOAD_BYTES, UPLOAD_ACCEPT, circleAccentVar, formatBytes, parseTags } from "../lib/commons";
+import { ensureCoreResources, listCommonsResources } from "../lib/db";
+import "../styles/commons.css";
+
+interface Props {
+  circle: { id: number; slug: string; name: string; color_token: string };
+  userId: number;
+  canReview: boolean;
+  /** Show a "Resources" heading and Search button (for circle pages). */
+  toolbar?: boolean;
+}
+
+const { circle, userId, canReview, toolbar = false } = Astro.props;
+await ensureCoreResources(circle.id);
+const rows = await listCommonsResources(circle.id, userId, canReview);
+const pending = rows.filter((r) => r.status === "pending");
+const resources = rows.filter((r) => r.status === "approved");
+
+// Data for search + knowledge graph (approved resources only).
+const graphData = resources.map((r) => ({
+  id: r.id,
+  title: r.title,
+  kind: r.file_name ? "file" : r.kind,
+  core: !!r.core_key,
+  href: r.kind === "link" ? r.url : `/stewards/commons/${r.id}`,
+  tags: parseTags(r.tags),
+  text: `${r.title} ${r.summary} ${r.body.slice(0, 6000)} ${r.tags.replace(/\|/g, " ")} ${r.file_name ?? ""}`.toLowerCase(),
+}));
+const graphJson = JSON.stringify({ circleId: circle.id, resources: graphData }).replace(/</g, "\\u003c");
+
+const tagMap = new Map<string, string>();
+for (const r of resources) for (const t of parseTags(r.tags)) if (!tagMap.has(t.toLowerCase())) tagMap.set(t.toLowerCase(), t);
+const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
+---
+<div class:list={["commons-panel", { "commons-panel--standalone": toolbar }]} style={`--panel-accent: ${circleAccentVar(circle.color_token)}`}>
+  {toolbar && (
+    <div class="resources-toolbar">
+      <div>
+        <h2 class="resources-toolbar__title">Resources</h2>
+        <p class="resources-toolbar__hint">The same resources as this circle’s tab in the <a href={`/stewards/commons?circle=${circle.slug}`}>Commons</a>.</p>
+      </div>
+      <button type="button" class="tool-btn tip tip--end" data-open-search="page" data-tip="Search resources, or update from meeting notes">
+        <CommonsIcon name="search" size={18} />
+        <span>Search</span>
+      </button>
+    </div>
+  )}
+  <p class="filter-status" data-filter-status hidden>
+    <span data-filter-text></span>
+    <button type="button" class="link-btn" data-clear-filter>Clear search</button>
+  </p>
+
+  {pending.length > 0 && (
+    <section class="pending" aria-labelledby="pending-heading">
+      <h2 id="pending-heading" class="pending__heading">
+        <CommonsIcon name="clock" size={20} />
+        {canReview ? "Pending approval" : "Your submissions awaiting review"}
+        <span class="count" aria-label={`${pending.length} items`}>{pending.length}</span>
+      </h2>
+      <div class="card-grid">
+        {pending.map((r) => <CommonsCard resource={r} canReview={canReview} />)}
+      </div>
+    </section>
+  )}
+
+  <section aria-labelledby="resources-heading">
+    <h2 id="resources-heading" class="sr-only">{circle.name} resources</h2>
+    <div class="card-grid" data-resource-grid>
+      {resources.map((r) => <CommonsCard resource={r} />)}
+      <button type="button" class="card card--add" data-open-add>
+        <span class="card--add__icon"><CommonsIcon name="plus" size={28} /></span>
+        <span>Add resource</span>
+      </button>
+    </div>
+    <p class="no-results" data-no-results hidden>No resources match your search.</p>
+  </section>
+
+  <section class="graph" aria-labelledby="graph-heading">
+    <div class="graph__head">
+      <div>
+        <h2 id="graph-heading">Knowledge graph</h2>
+        <p class="graph__hint">How this circle’s resources connect through shared tags. Select a resource to open it, or a tag to filter.</p>
+      </div>
+      <div class="graph__tools">
+        <div class="view-switch" role="group" aria-label="Knowledge graph view">
+          <button type="button" class="view-switch__btn tip" data-graph-view="graph" aria-pressed="true" data-tip="Graph view">
+            <CommonsIcon name="graph" size={18} /><span class="sr-only">Graph view</span>
+          </button>
+          <button type="button" class="view-switch__btn tip" data-graph-view="list" aria-pressed="false" data-tip="List view">
+            <CommonsIcon name="list" size={18} /><span class="sr-only">List view</span>
+          </button>
+        </div>
+        <button type="button" class="tool-btn tool-btn--small tip tip--end" data-open-search="graph" data-tip="Search the knowledge graph only">
+          <CommonsIcon name="search" size={18} />
+          <span class="sr-only">Search the knowledge graph</span>
+        </button>
+      </div>
+    </div>
+    <p class="filter-status filter-status--graph" data-graph-status hidden>
+      <span data-graph-status-text></span>
+      <button type="button" class="link-btn" data-clear-graph>Clear</button>
+    </p>
+    <div class="graph__canvas" data-graph-canvas>
+      <svg data-graph-svg viewBox="0 0 960 460" role="group" aria-label="Knowledge graph"></svg>
+    </div>
+    <div class="graph__list" data-graph-list hidden></div>
+    <ul class="graph__legend" aria-label="Legend">
+      <li><svg width="18" height="18" aria-hidden="true"><circle cx="9" cy="9" r="7" class="legend-doc" /></svg> Document on this site</li>
+      <li><svg width="18" height="18" aria-hidden="true"><rect x="3" y="2" width="12" height="14" rx="2" class="legend-file" /></svg> Uploaded file</li>
+    <li><svg width="18" height="18" aria-hidden="true"><circle cx="9" cy="9" r="6" class="legend-link" /></svg> Link to a document elsewhere</li>
+      <li><svg width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="12" height="12" rx="2" transform="rotate(45 9 9)" class="legend-topic" /></svg> Tag</li>
+    </ul>
+  </section>
+</div>
+
+<script type="application/json" id="commons-data" set:html={graphJson} />
+
+<!-- Search: resources + meeting notes -->
+<dialog class="modal" data-search-dialog aria-labelledby="search-title">
+  <form method="dialog" class="modal__close-row">
+    <h2 id="search-title" data-search-title>Search</h2>
+    <button class="icon-btn" aria-label="Close"><CommonsIcon name="x" size={20} /></button>
+  </form>
+  <div class="modal-tabs" role="tablist" aria-label="Search options" data-search-tabs>
+    <button type="button" role="tab" id="tab-keywords" aria-controls="panel-keywords" aria-selected="true" class="modal-tab tip tip--start" data-tip="Find resources by keyword or topic">
+      <CommonsIcon name="search" size={16} /> Keywords
+    </button>
+    <button type="button" role="tab" id="tab-notes" aria-controls="panel-notes" aria-selected="false" tabindex="-1" class="modal-tab tip tip--start" data-tip="Suggest updates to resources from meeting notes">
+      <CommonsIcon name="sparkle" size={16} /> From meeting notes
+    </button>
+  </div>
+
+  <div role="tabpanel" id="panel-keywords" aria-labelledby="tab-keywords" class="modal__panel">
+    <form data-search-form>
+      <label>
+        <span data-search-label>Search {circle.name} resources</span>
+        <input type="search" name="q" autocomplete="off" placeholder="e.g. sociocracy, onboarding, budget" />
+      </label>
+      <p class="hint" data-search-hint>Filters the resource cards and the knowledge graph. Searches titles, descriptions, topics and the text of documents on this site.</p>
+      <div class="modal__actions">
+        <button type="button" class="btn btn--quiet" data-search-clear>Clear</button>
+        <button type="submit" class="btn btn--primary">Show results</button>
+      </div>
+    </form>
+  </div>
+
+  <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes" class="modal__panel" hidden>
+    <p>Reads this circle’s <strong>Meeting Notes</strong> and suggests updates for the other resources. Lines that start with these words are picked up:</p>
+    <ul class="notes-rules">
+      <li><strong>Decision:</strong> added to the ToR &amp; Decision Log</li>
+      <li><strong>Term:</strong> or <strong>Contact:</strong> added to Glossary &amp; Contacts</li>
+      <li><strong>Output:</strong> added to the Outputs Archive</li>
+      <li><strong>Resource:</strong> proposed as a new resource</li>
+    </ul>
+    <p class="hint">Nothing changes right away: each suggestion goes to Pending approval for a circle lead to accept or decline.</p>
+    <div class="modal__actions">
+      <button type="button" class="btn btn--primary" data-scan-notes>Scan meeting notes</button>
+    </div>
+    <p role="status" class="scan-status" data-scan-status></p>
+  </div>
+</dialog>
+
+<!-- Approve / decline confirmation -->
+<dialog class="modal modal--small" data-confirm-dialog aria-labelledby="confirm-title">
+  <h2 id="confirm-title" data-confirm-title>Approve?</h2>
+  <p data-confirm-text></p>
+  <p role="alert" class="form-error" data-confirm-error></p>
+  <div class="modal__actions">
+    <button type="button" class="btn btn--quiet" data-confirm-cancel>Cancel</button>
+    <button type="button" class="btn btn-decision" data-confirm-go></button>
+  </div>
+</dialog>
+
+<!-- Add a resource -->
+<dialog class="modal" data-add-dialog aria-labelledby="add-title">
+  <form method="dialog" class="modal__close-row">
+    <h2 id="add-title">Add a resource to {circle.name}</h2>
+    <button class="icon-btn" aria-label="Close"><CommonsIcon name="x" size={20} /></button>
+  </form>
+  <form class="add-form" data-add-form data-max-upload={MAX_UPLOAD_BYTES}>
+    <input type="hidden" name="circleId" value={circle.id} />
+    <label>Title <input name="title" required maxlength="200" /></label>
+    <fieldset class="kind-choice">
+      <legend>How are you adding it?</legend>
+      <label class="radio"><input type="radio" name="kind" value="document" checked /> <CommonsIcon name="doc" size={18} /> Create it here</label>
+      <label class="radio"><input type="radio" name="kind" value="file" /> <CommonsIcon name="upload" size={18} /> Upload a file from your computer</label>
+      <label class="radio"><input type="radio" name="kind" value="link" /> <CommonsIcon name="external" size={18} /> Link to a document elsewhere (for example Google Docs)</label>
+    </fieldset>
+    <label data-kind-field="link" hidden>Link <input name="url" type="url" maxlength="500" placeholder="https://" /></label>
+    <div data-kind-field="file" hidden class="file-field">
+      <label>File <input name="file" type="file" accept={UPLOAD_ACCEPT} data-file-input /></label>
+      <p class="hint">Up to {formatBytes(MAX_UPLOAD_BYTES)}. PDF, Word, Excel, PowerPoint, OpenDocument, text, CSV or images. For bigger files, link to a copy elsewhere.</p>
+    </div>
+    <label>Short description <input name="summary" maxlength="500" /></label>
+    <label data-kind-field="document">Document text <textarea name="body" rows="8" maxlength="20000"></textarea></label>
+    <TagInput id="add-tags" suggestions={allTags} />
+    {!canReview && <p class="hint"><CommonsIcon name="clock" size={14} /> A circle lead will review it before everyone in the circle can see it.</p>}
+    <p role="alert" class="form-error" data-add-error></p>
+    <div class="modal__actions">
+      <button type="button" class="btn btn--quiet" data-add-cancel>Cancel</button>
+      <button type="submit" class="btn btn--primary" data-add-submit>{canReview ? "Add resource" : "Submit for review"}</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+  import { forceSimulation, forceLink, forceManyBody, forceCenter, forceCollide, forceX, forceY } from "d3-force";
+
+  type Res = { id: number; title: string; kind: "document" | "link" | "file"; core: boolean; href: string; tags: string[]; text: string };
+  type GNode = { id: string; type: "resource" | "topic"; label: string; res?: Res; topicKey?: string; x?: number; y?: number };
+
+  const dataEl = document.getElementById("commons-data");
+  const data: { circleId: number | null; resources: Res[] } = dataEl ? JSON.parse(dataEl.textContent || "{}") : { circleId: null, resources: [] };
+  const params = new URLSearchParams(location.search);
+  let pageQuery = (params.get("q") ?? "").trim().toLowerCase();
+  let graphQuery = "";
+  const matches = (r: Res, q: string) => !q || q.split(/\s+/).every((word) => r.text.includes(word));
+
+  // ---------- Filtering ----------
+  const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-resource-grid] [data-resource-card]"));
+  const byId = new Map(data.resources.map((r) => [String(r.id), r]));
+
+  function applyPageFilter() {
+    let shown = 0;
+    for (const card of cards) {
+      const r = byId.get(card.dataset.resourceCard ?? "");
+      const ok = !r || matches(r, pageQuery);
+      card.hidden = !ok;
+      if (ok) shown += 1;
+    }
+    const status = document.querySelector<HTMLElement>("[data-filter-status]");
+    const text = document.querySelector<HTMLElement>("[data-filter-text]");
+    if (status && text) {
+      status.hidden = !pageQuery;
+      text.textContent = `Showing ${shown} of ${cards.length} resources for “${pageQuery}”.`;
+    }
+    const none = document.querySelector<HTMLElement>("[data-no-results]");
+    if (none) none.hidden = !pageQuery || shown > 0;
+    const url = new URL(location.href);
+    if (pageQuery) url.searchParams.set("q", pageQuery);
+    else url.searchParams.delete("q");
+    history.replaceState(null, "", url);
+    renderGraphVisibility();
+  }
+
+  document.querySelector("[data-clear-filter]")?.addEventListener("click", () => {
+    pageQuery = "";
+    applyPageFilter();
+  });
+  document.querySelector("[data-clear-graph]")?.addEventListener("click", () => {
+    graphQuery = "";
+    renderGraphVisibility();
+  });
+
+  // ---------- Knowledge graph ----------
+  const svg = document.querySelector<SVGSVGElement>("[data-graph-svg]");
+  const listEl = document.querySelector<HTMLElement>("[data-graph-list]");
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 960;
+  const H = 460;
+
+  const topics = new Map<string, string>(); // key -> display label
+  for (const r of data.resources) for (const t of r.tags) if (!topics.has(t.toLowerCase())) topics.set(t.toLowerCase(), t);
+
+  const nodes: GNode[] = [
+    ...data.resources.map((r) => ({ id: `r${r.id}`, type: "resource" as const, label: r.title, res: r })),
+    ...Array.from(topics, ([key, label]) => ({ id: `t:${key}`, type: "topic" as const, label, topicKey: key })),
+  ];
+  const links = data.resources.flatMap((r) => r.tags.map((t) => ({ source: `r${r.id}`, target: `t:${t.toLowerCase()}` })));
+  const nodeEls = new Map<string, SVGGElement>();
+  const linkEls: { el: SVGLineElement; s: string; t: string }[] = [];
+
+  function el<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string | number>) {
+    const e = document.createElementNS(NS, name);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+    return e;
+  }
+
+  function layoutAndDraw() {
+    if (!svg) return;
+    if (nodes.length === 0) {
+      const t = el("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "graph-empty" });
+      t.textContent = "Add tags to resources to see how they connect.";
+      svg.append(t);
+      return;
+    }
+    const sim = forceSimulation(nodes as any)
+      .force("link", forceLink(links as any).id((d: any) => d.id).distance(130).strength(0.5))
+      .force("charge", forceManyBody().strength(-800))
+      .force("center", forceCenter(W / 2, H / 2))
+      .force("x", forceX(W / 2).strength(0.025))
+      .force("y", forceY(H / 2).strength(0.12))
+      .force("collide", forceCollide(70))
+      .stop();
+    // Static layout (no animation). Keep nodes inside the frame on every step,
+    // so collisions are resolved against the edges too.
+    for (let i = 0; i < 400; i++) {
+      sim.tick();
+      for (const n of nodes as any[]) {
+        n.x = Math.max(90, Math.min(W - 90, n.x));
+        n.y = Math.max(30, Math.min(H - 40, n.y));
+      }
+    }
+    const pos = new Map(nodes.map((n) => [n.id, n]));
+
+    const linkLayer = el("g", { class: "graph-links" });
+    for (const l of links) {
+      const s = pos.get(l.source as unknown as string) ?? (l.source as any);
+      const t = pos.get(l.target as unknown as string) ?? (l.target as any);
+      const line = el("line", { x1: s.x, y1: s.y, x2: t.x, y2: t.y });
+      linkEls.push({ el: line, s: s.id, t: t.id });
+      linkLayer.append(line);
+    }
+    svg.append(linkLayer);
+
+    const nodeLayer = el("g", { class: "graph-nodes" });
+    for (const n of nodes) {
+      let wrap: SVGElement;
+      if (n.type === "resource" && n.res) {
+        const a = el("a", { href: n.res.href, class: `gnode gnode--${n.res.kind}` });
+        const external = n.res.kind === "link";
+        if (external) {
+          a.setAttribute("target", "_blank");
+          a.setAttribute("rel", "noopener noreferrer");
+        }
+        a.setAttribute("aria-label", `${n.label}${external ? " (opens in a new tab)" : ""}`);
+        if (n.res.kind === "file") a.append(el("rect", { x: n.x! - 8, y: n.y! - 10, width: 16, height: 20, rx: 2, class: "gnode__shape" }));
+        else a.append(el("circle", { cx: n.x!, cy: n.y!, r: external ? 9 : 10, class: "gnode__shape" }));
+        if (external) a.append(el("path", { d: `M${n.x! - 3} ${n.y! + 3} L${n.x! + 3.5} ${n.y! - 3.5} M${n.x! - 1} ${n.y! - 3.5} H${n.x! + 3.5} V${n.y! + 1}`, class: "gnode__glyph" }));
+        wrap = a;
+      } else {
+        const g = el("g", { class: "gnode gnode--topic", role: "button", tabindex: 0 });
+        g.setAttribute("aria-label", `Tag: ${n.label}. Show resources with this tag`);
+        g.append(el("rect", { x: n.x! - 9, y: n.y! - 9, width: 18, height: 18, rx: 3, transform: `rotate(45 ${n.x} ${n.y})`, class: "gnode__shape" }));
+        const pick = () => {
+          pageQuery = n.label.toLowerCase();
+          applyPageFilter();
+          document.getElementById("resources-heading")?.closest(".commons-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        };
+        g.addEventListener("click", pick);
+        g.addEventListener("keydown", (e) => {
+          if ((e as KeyboardEvent).key === "Enter" || (e as KeyboardEvent).key === " ") {
+            e.preventDefault();
+            pick();
+          }
+        });
+        wrap = g;
+      }
+      const label = el("text", { x: n.x!, y: n.y! + 28, "text-anchor": "middle", class: "gnode__label" });
+      label.textContent = n.label.length > 26 ? `${n.label.slice(0, 25)}…` : n.label;
+      const title = el("title", {});
+      title.textContent = n.type === "topic" ? `Tag: ${n.label}` : n.label;
+      wrap.append(label, title);
+      nodeEls.set(n.id, wrap as SVGGElement);
+      nodeLayer.append(wrap);
+    }
+    svg.append(nodeLayer);
+  }
+
+  function visibleResources() {
+    return data.resources.filter((r) => matches(r, pageQuery) && matches(r, graphQuery));
+  }
+
+  function renderGraphVisibility() {
+    const visible = visibleResources();
+    const visibleIds = new Set(visible.map((r) => `r${r.id}`));
+    const visibleTopics = new Set(visible.flatMap((r) => r.tags.map((t) => `t:${t.toLowerCase()}`)));
+    for (const [id, g] of nodeEls) {
+      const show = id.startsWith("r") ? visibleIds.has(id) : visibleTopics.has(id);
+      g.style.display = show ? "" : "none";
+    }
+    for (const l of linkEls) l.el.style.display = visibleIds.has(l.s) && visibleTopics.has(l.t) ? "" : "none";
+
+    const status = document.querySelector<HTMLElement>("[data-graph-status]");
+    const text = document.querySelector<HTMLElement>("[data-graph-status-text]");
+    if (status && text) {
+      status.hidden = !graphQuery;
+      text.textContent = `Graph shows ${visible.length} of ${data.resources.length} resources for “${graphQuery}”.`;
+    }
+    renderList(visible);
+  }
+
+  // Alternative list view: resources grouped by topic.
+  function renderList(visible: Res[]) {
+    if (!listEl) return;
+    listEl.replaceChildren();
+    const groups = new Map<string, Res[]>();
+    for (const r of visible) {
+      const keys = r.tags.length ? r.tags.map((t) => topics.get(t.toLowerCase()) ?? t) : ["No tags yet"];
+      for (const k of keys) groups.set(k, [...(groups.get(k) ?? []), r]);
+    }
+    if (groups.size === 0) {
+      const p = document.createElement("p");
+      p.className = "no-results";
+      p.textContent = "No resources match.";
+      listEl.append(p);
+      return;
+    }
+    for (const [topic, items] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const section = document.createElement("div");
+      section.className = "topic-group";
+      const h = document.createElement("h3");
+      h.textContent = topic;
+      const ul = document.createElement("ul");
+      for (const r of items) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = r.href;
+        a.textContent = r.title;
+        if (r.kind === "link") {
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          const sr = document.createElement("span");
+          sr.className = "sr-only";
+          sr.textContent = " (opens in a new tab)";
+          a.append(sr);
+        }
+        li.append(a);
+        if (r.kind === "file") {
+          const tag = document.createElement("span");
+          tag.className = "list-kind";
+          tag.textContent = "📎 file";
+          tag.setAttribute("aria-hidden", "true");
+          li.append(tag);
+        }
+        if (r.kind === "link") {
+          const tag = document.createElement("span");
+          tag.className = "list-kind";
+          tag.textContent = "↗ elsewhere";
+          tag.setAttribute("aria-hidden", "true");
+          li.append(tag);
+        }
+        ul.append(li);
+      }
+      section.append(h, ul);
+      listEl.append(section);
+    }
+  }
+
+  document.querySelectorAll<HTMLButtonElement>("[data-graph-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.dataset.graphView;
+      document.querySelectorAll<HTMLButtonElement>("[data-graph-view]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      const canvas = document.querySelector<HTMLElement>("[data-graph-canvas]");
+      if (canvas) canvas.hidden = view !== "graph";
+      if (listEl) listEl.hidden = view !== "list";
+    });
+  });
+
+  // ---------- Search dialog ----------
+  const searchDialog = document.querySelector<HTMLDialogElement>("[data-search-dialog]");
+  const searchForm = document.querySelector<HTMLFormElement>("[data-search-form]");
+  const searchInput = searchForm?.querySelector<HTMLInputElement>("input[name=q]");
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-search-tabs] [role=tab]"));
+  let searchScope: "page" | "graph" = "page";
+
+  function selectTab(tab: HTMLButtonElement) {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      const panel = document.getElementById(t.getAttribute("aria-controls") ?? "");
+      if (panel) panel.hidden = !on;
+    }
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      selectTab(next);
+      next.focus();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-open-search]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!searchDialog || !searchInput) return;
+      searchScope = btn.dataset.openSearch === "graph" ? "graph" : "page";
+      const graphOnly = searchScope === "graph";
+      const tabRow = document.querySelector<HTMLElement>("[data-search-tabs]");
+      if (tabRow) tabRow.hidden = graphOnly;
+      selectTab(tabs[0]);
+      const title = document.querySelector("[data-search-title]");
+      if (title) title.textContent = graphOnly ? "Search the knowledge graph" : "Search";
+      const hint = document.querySelector("[data-search-hint]");
+      if (hint)
+        hint.textContent = graphOnly
+          ? "Filters only the knowledge graph. Searches titles, descriptions, topics and the text of documents on this site."
+          : "Filters the resource cards and the knowledge graph. Searches titles, descriptions, topics and the text of documents on this site.";
+      searchInput.value = graphOnly ? graphQuery : pageQuery;
+      searchDialog.showModal();
+      searchInput.focus();
+    });
+  });
+
+  searchForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = (searchInput?.value ?? "").trim().toLowerCase().slice(0, 100);
+    if (searchScope === "graph") {
+      graphQuery = q;
+      renderGraphVisibility();
+    } else {
+      pageQuery = q;
+      applyPageFilter();
+    }
+    searchDialog?.close();
+  });
+  document.querySelector("[data-search-clear]")?.addEventListener("click", () => {
+    if (searchInput) searchInput.value = "";
+    searchForm?.requestSubmit();
+  });
+
+  document.querySelector("[data-scan-notes]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const status = document.querySelector<HTMLElement>("[data-scan-status]");
+    if (!status) return;
+    btn.disabled = true;
+    status.textContent = "Reading meeting notes…";
+    try {
+      const res = await fetch("/api/commons/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ circleId: data.circleId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Something went wrong.");
+      if (json.added > 0) {
+        status.textContent = `Added ${json.added} suggestion${json.added === 1 ? "" : "s"} to Pending approval. Reloading…`;
+        setTimeout(() => location.reload(), 900);
+        return;
+      }
+      status.textContent =
+        json.found === 0
+          ? "No tagged lines found. Start lines in the Meeting Notes with “Decision:”, “Term:”, “Contact:”, “Output:” or “Resource:”."
+          : "Everything in the meeting notes has already been suggested or added.";
+    } catch (err) {
+      status.textContent = (err as Error).message;
+    }
+    btn.disabled = false;
+  });
+
+  // ---------- Approve / decline ----------
+  const confirmDialog = document.querySelector<HTMLDialogElement>("[data-confirm-dialog]");
+  const confirmGo = document.querySelector<HTMLButtonElement>("[data-confirm-go]");
+  const confirmError = document.querySelector<HTMLElement>("[data-confirm-error]");
+  let pendingDecision: { id: string; decision: string } | null = null;
+
+  document.querySelectorAll<HTMLButtonElement>("[data-review]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!confirmDialog || !confirmGo) return;
+      const approve = btn.dataset.review === "approved";
+      const name = btn.dataset.reviewTitle ?? "this item";
+      pendingDecision = { id: btn.dataset.reviewId ?? "", decision: btn.dataset.review ?? "" };
+      document.querySelector("[data-confirm-title]")!.textContent = approve ? "Approve this resource?" : "Decline this resource?";
+      const target = btn.dataset.reviewTarget;
+      document.querySelector("[data-confirm-text]")!.textContent = approve
+        ? target
+          ? `This text will be added to the end of “${target}”.`
+          : `“${name}” will be added for everyone in the circle.`
+        : `“${name}” won’t be added. The person who suggested it can submit it again later.`;
+      confirmGo.className = `btn btn-decision ${approve ? "btn-decision--approve" : "btn-decision--decline"}`;
+      confirmGo.textContent = approve ? "✓ Approve" : "✕ Decline";
+      if (confirmError) confirmError.textContent = "";
+      confirmDialog.showModal();
+      document.querySelector<HTMLButtonElement>("[data-confirm-cancel]")?.focus();
+    });
+  });
+  document.querySelector("[data-confirm-cancel]")?.addEventListener("click", () => confirmDialog?.close());
+  confirmGo?.addEventListener("click", async () => {
+    if (!pendingDecision) return;
+    confirmGo.disabled = true;
+    const res = await fetch("/api/commons/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: Number(pendingDecision.id), decision: pendingDecision.decision }),
+    });
+    if (res.ok) {
+      location.reload();
+      return;
+    }
+    const json = await res.json().catch(() => ({}));
+    if (confirmError) confirmError.textContent = json.error ?? "Something went wrong.";
+    confirmGo.disabled = false;
+  });
+
+  // ---------- Add resource ----------
+  const addDialog = document.querySelector<HTMLDialogElement>("[data-add-dialog]");
+  const addForm = document.querySelector<HTMLFormElement>("[data-add-form]");
+  const addError = document.querySelector<HTMLElement>("[data-add-error]");
+  function syncKind() {
+    const kind = addForm?.querySelector<HTMLInputElement>("input[name=kind]:checked")?.value ?? "document";
+    addForm?.querySelectorAll<HTMLElement>("[data-kind-field]").forEach((f) => {
+      f.hidden = f.dataset.kindField !== kind;
+      const input = f.querySelector<HTMLInputElement>("input[type=url]");
+      if (input) input.required = !f.hidden;
+    });
+  }
+  addForm?.querySelectorAll("input[name=kind]").forEach((r) => r.addEventListener("change", syncKind));
+  document.querySelector("[data-open-add]")?.addEventListener("click", () => {
+    syncKind();
+    addDialog?.showModal();
+    addForm?.querySelector<HTMLInputElement>("input[name=title]")?.focus();
+  });
+  document.querySelector("[data-add-cancel]")?.addEventListener("click", () => addDialog?.close());
+  const MAX_UPLOAD = Number(addForm?.dataset.maxUpload ?? 0);
+  addForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (addError) addError.textContent = "";
+    const form = new FormData(addForm);
+    const kind = form.get("kind");
+    const file = form.get("file");
+    if (kind === "file") {
+      if (!(file instanceof File) || file.size === 0) {
+        if (addError) addError.textContent = "Choose a file to upload.";
+        return;
+      }
+      if (MAX_UPLOAD && file.size > MAX_UPLOAD) {
+        if (addError) addError.textContent = `That file is ${(file.size / 1048576).toFixed(1)} MB. Files can be up to ${(MAX_UPLOAD / 1048576).toFixed(0)} MB — for bigger ones, link to a copy elsewhere.`;
+        return;
+      }
+    } else {
+      form.delete("file");
+    }
+    const submit = addForm.querySelector<HTMLButtonElement>("[data-add-submit]");
+    const label = submit?.textContent ?? "";
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = kind === "file" ? "Uploading…" : "Saving…";
+    }
+    const res = await fetch("/api/commons/resources", { method: "POST", body: form });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (addError) addError.textContent = json.error ?? "Something went wrong.";
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = label;
+      }
+      return;
+    }
+    location.reload();
+  });
+
+  // ---------- Start ----------
+  layoutAndDraw();
+  applyPageFilter();
+</script>

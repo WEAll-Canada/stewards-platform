@@ -1,42 +1,43 @@
 import type { APIRoute } from "astro";
-import { currentUser, hasRole } from "../../../lib/auth";
-import { addCircleResource, userIsCircleMember } from "../../../lib/db";
+import { isHttpUrl } from "../../../lib/commons";
+import { circleAccess, readJson, signedInUser } from "../../../lib/commons-access";
+import { addCommonsResource } from "../../../lib/db";
 
+/**
+ * Older "add a resource" route from circle pages. Circle pages now share the Commons,
+ * so this adds a Commons resource to that circle.
+ */
 export const POST: APIRoute = async ({ request }) => {
-  const user = await currentUser(request);
-  if (!user || user.status !== "active") {
-    return Response.json({ error: "Sign in required." }, { status: 401 });
-  }
+  const user = await signedInUser(request);
+  if (user instanceof Response) return user;
+  const body = await readJson(request);
+  if (body instanceof Response) return body;
 
-  let input: unknown;
-  try {
-    input = await request.json();
-  } catch {
-    return Response.json({ error: "Request body must be JSON." }, { status: 400 });
-  }
-
-  const body = (input ?? {}) as Record<string, unknown>;
   const circleId = Number(body.circleId);
-  const title = String(body.title ?? "").trim();
-  const url = String(body.url ?? "").trim();
+  const title = String(body.title ?? "").trim().slice(0, 200);
+  const url = String(body.url ?? "").trim().slice(0, 500);
   const note = String(body.note ?? "").trim();
 
-  if (!Number.isFinite(circleId)) return Response.json({ error: "Missing circle." }, { status: 400 });
+  if (!Number.isInteger(circleId) || circleId <= 0) return Response.json({ error: "Missing circle." }, { status: 400 });
   if (!title) return Response.json({ error: "Title is required." }, { status: 400 });
-  if (url && !/^https?:\/\//i.test(url)) {
+  if (url && !isHttpUrl(url)) {
     return Response.json({ error: "Link must start with http:// or https://." }, { status: 400 });
   }
 
-  const member = await userIsCircleMember(circleId, user.id);
-  if (!member && !hasRole(user, "admin")) {
+  const access = await circleAccess(user, circleId);
+  if (!access.canView) {
     return Response.json({ error: "Join this circle before adding resources." }, { status: 403 });
   }
 
-  const id = await addCircleResource({
+  const id = await addCommonsResource({
     circleId,
-    title: title.slice(0, 200),
-    url: url.slice(0, 500),
-    note: note.slice(0, 2000),
+    title,
+    kind: url ? "link" : "document",
+    url,
+    summary: url ? note.slice(0, 500) : "",
+    body: url ? "" : note.slice(0, 20000),
+    tags: "",
+    status: access.canReview ? "approved" : "pending",
     createdBy: user.id,
   });
   return Response.json({ ok: true, id });

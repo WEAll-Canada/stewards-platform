@@ -1,0 +1,110 @@
+---
+import type { CommonsResourceRow } from "../lib/db";
+import { formatBytes, parseTags, previewText, uploadTypeFor } from "../lib/commons";
+import CommonsIcon from "./CommonsIcon.astro";
+
+interface Props {
+  resource: CommonsResourceRow;
+  /** Show approve/decline buttons (circle leads and admins, pending items only). */
+  canReview?: boolean;
+}
+
+const { resource: r, canReview = false } = Astro.props;
+const pending = r.status === "pending";
+const isCore = !!r.core_key;
+const external = r.kind === "link" && !pending;
+const isFile = !!r.file_name;
+const fileInfo = isFile ? `${uploadTypeFor(r.file_name!)?.label ?? "File"} · ${formatBytes(r.file_size ?? 0)}` : "";
+const href = external ? r.url : `/stewards/commons/${r.id}`;
+const preview =
+  previewText(r.summary, r.body) ||
+  (isCore ? "Nothing here yet — open it to start writing." : isFile ? r.file_name! : "");
+const date = new Date(r.created_at).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
+const tags = parseTags(r.tags);
+const byline =
+  r.source === "meeting_notes"
+    ? `From meeting notes · ${date}`
+    : r.created_by_name
+      ? `${r.created_by_name} · ${date}`
+      : "";
+---
+<article
+  class:list={["card", { "card--pending": pending, "card--core": isCore }]}
+  data-resource-card={r.id}
+>
+  <div class="card__preview" aria-hidden="true">
+    <p>{preview}</p>
+  </div>
+  <div class="card__foot">
+    <h3 class="card__title">
+      {isCore && (
+        <span class="tip tip--start card__badge" data-tip="Built-in: every circle has this. It can be renamed, not deleted.">
+          <CommonsIcon name="lock" size={16} />
+        </span>
+      )}
+      <a
+        class="card__link"
+        href={href}
+        target={external ? "_blank" : undefined}
+        rel={external ? "noopener noreferrer" : undefined}
+      >
+        {r.title}
+        {isCore && <span class="sr-only"> (built-in resource)</span>}
+        {external && <span class="sr-only"> (hosted elsewhere, opens in a new tab)</span>}
+        {isFile && <span class="sr-only"> (uploaded file: {fileInfo})</span>}
+        {pending && r.update_of_title && <span class="sr-only"> (suggested addition)</span>}
+      </a>
+    </h3>
+    {!isCore && byline && <p class="card__meta">{byline}</p>}
+    {tags.length > 0 && (
+      <ul class="card__tags" aria-label="Tags">
+        {tags.slice(0, 3).map((t) => <li><span aria-hidden="true">◆</span> {t}</li>)}
+        {tags.length > 3 && <li class="card__tags-more">+{tags.length - 3}<span class="sr-only"> more: {tags.slice(3).join(", ")}</span></li>}
+      </ul>
+    )}
+  </div>
+
+  {external && (
+    <span class="card__corner tip tip--end" data-tip="Hosted elsewhere — opens in a new tab">
+      <CommonsIcon name="external" size={18} />
+    </span>
+  )}
+
+  {isFile && (
+    <span class="card__corner tip tip--end" data-tip={`Uploaded file — ${fileInfo}`}>
+      <CommonsIcon name="file" size={18} />
+    </span>
+  )}
+
+  {pending && canReview && (
+    <div class="card__actions">
+      <button
+        type="button"
+        class="decide decide--decline tip tip--start"
+        data-tip="Decline"
+        aria-label={`Decline “${r.title}”`}
+        data-review="declined"
+        data-review-id={r.id}
+        data-review-title={r.title}
+        data-review-target={r.update_of_title ?? ""}
+      >
+        <CommonsIcon name="x" size={18} />
+      </button>
+      <button
+        type="button"
+        class="decide decide--approve tip tip--end"
+        data-tip="Approve"
+        aria-label={`Approve “${r.title}”`}
+        data-review="approved"
+        data-review-id={r.id}
+        data-review-title={r.title}
+        data-review-target={r.update_of_title ?? ""}
+      >
+        <CommonsIcon name="check" size={18} />
+      </button>
+    </div>
+  )}
+  {pending && !canReview && (
+    <p class="card__waiting"><CommonsIcon name="clock" size={14} /> Waiting for review</p>
+  )}
+</article>

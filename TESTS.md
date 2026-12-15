@@ -56,10 +56,17 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Only people in a private conversation can post to it; anyone else gets "not found". (tests/stewards-platform.spec.ts)
 - [auto] Pre-imported steward can request a magic link on Activate; invalid tokens and unconfigured Google OAuth fail safely. (tests/stewards-auth.spec.ts)
 - [auto] Stewards can create organizations and save org affiliations; admins can switch profile types in People. (tests/stewards-platform.spec.ts)
-<<<<<<< HEAD
 - [auto] Circles show a "How to join" link to the Commons guide page instead of a join request button. (tests/stewards-platform.spec.ts)
-=======
 - [auto] Connect defaults to Directory, Messages lives under Connect, and Email lives under Admin. (tests/stewards-platform.spec.ts)
 - [auto] Network Search supports similarity/difference sample searches, Dashboard shows dates, and Network map has a timeline slider. (tests/stewards-platform.spec.ts)
 - [auto] Admins can add circles for stewards to set up, members can send circle invitations, and sociocracy + How to join pages work. (tests/stewards-platform.spec.ts)
->>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
+- [auto] Commons shows circle tabs, the four built-in resources, the public-site link and knowledge-graph data; plain members see no approve buttons. (tests/stewards-platform.spec.ts)
+- [auto] Commons: a member's new resource waits for review; only a lead/admin can approve, and an item can't be reviewed twice. (tests/stewards-platform.spec.ts)
+- [auto] Commons: link resources must be real web addresses, and people can't add resources to circles they're not in. (tests/stewards-platform.spec.ts)
+- [auto] Commons: built-in resources (ToR & Decision Log, Glossary & Contacts, Meeting Notes, Outputs Archive) can't be deleted. (tests/stewards-platform.spec.ts)
+- [auto] Commons: scanning meeting notes twice doesn't add the same suggestions again; the scanner picks up Decision/Term/Contact/Output/Resource lines. (tests/stewards-platform.spec.ts, tests/commons-notes.spec.ts)
+- [manual] Commons on staging: approve/decline show a hover label and a confirmation; search filters cards and graph; graph search filters only the graph; graph and list views open resources; check with a colour-blindness simulator.
+- [auto] Commons: older alliance items and circle-page resources show up as Central Circle / circle resources. (tests/stewards-platform.spec.ts)
+- [auto] Commons: a circle's page and its Commons tab show the same resources, tags and add-resource form. (tests/stewards-platform.spec.ts)
+- [auto] Commons: files can be uploaded and downloaded intact (served sandboxed), unsafe file types are refused, and people outside the circle can't download them. (tests/stewards-platform.spec.ts)
+- [manual] Commons on staging: upload a real PDF and Word file, open and download them; add tags with Enter, comma and the "Tags already used" buttons.

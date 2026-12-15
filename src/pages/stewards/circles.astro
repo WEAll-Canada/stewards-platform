@@ -148,11 +148,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
         ) : c.pending_request ? (
           <p class="note">Join request pending.</p>
         ) : c.status === "active" ? (
-<<<<<<< HEAD
-          <a class="btn btn--accent join-btn" href="/stewards/commons/how-to-join">How to join</a>
-=======
           <button class="btn btn--accent how-to-join-btn" type="button">How to join</button>
->>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
         ) : (
           <p class="note">Not open while dormant.</p>
         )}
@@ -165,7 +161,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     <h2 data-htj-title>How to join</h2>
     <p class="htj-body" data-htj-body></p>
     <div class="dialog-actions">
-      <button class="btn btn--primary" type="button" id="htj-request-btn">Send join request</button>
+      <a class="btn btn--primary" href="/stewards/commons/how-to-join">Read the joining guide</a>
       <button class="btn btn--quiet" type="button" id="htj-close-btn">Close</button>
     </div>
     <p id="htj-status" role="status"></p>
@@ -518,13 +514,10 @@ const safePayload = payload.replaceAll("<", "\\u003c");
 </style>
 
 <script>
-<<<<<<< HEAD
-=======
   const status = document.querySelector<HTMLParagraphElement>("#circle-status")!;
   const htjDialog = document.querySelector<HTMLDialogElement>("#how-to-join-dialog");
   const htjTitle = document.querySelector<HTMLElement>("[data-htj-title]");
   const htjBody = document.querySelector<HTMLElement>("[data-htj-body]");
-  const htjRequestBtn = document.querySelector<HTMLButtonElement>("#htj-request-btn");
   const htjCloseBtn = document.querySelector<HTMLButtonElement>("#htj-close-btn");
   const htjStatus = document.querySelector<HTMLParagraphElement>("#htj-status");
   let activeCard: HTMLElement | null = null;
@@ -537,7 +530,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       htjTitle.textContent = `How to join ${card.dataset.name || "this circle"}`;
       const text = (card.dataset.howToJoin || "").trim();
       htjBody.textContent =
-        text || "Reach out to a circle lead to learn about joining, or send a join request below.";
+        text || "Circles grow by invitation. Reach out to a circle lead to learn about joining.";
       htjStatus.textContent = "";
       htjDialog.showModal();
     });
@@ -545,29 +538,6 @@ const safePayload = payload.replaceAll("<", "\\u003c");
 
   htjCloseBtn?.addEventListener("click", () => htjDialog?.close());
 
-  htjRequestBtn?.addEventListener("click", async () => {
-    if (!activeCard || !htjStatus) return;
-    htjStatus.textContent = "Sending request…";
-    const res = await fetch("/api/circles/join", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ circleId: Number(activeCard.dataset.id) }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      const btn = activeCard.querySelector(".how-to-join-btn");
-      btn?.replaceWith(
-        Object.assign(document.createElement("p"), {
-          className: "note",
-          textContent: "Join request pending.",
-        }),
-      );
-      status.textContent = "Request sent.";
-      htjDialog?.close();
-      return;
-    }
-    htjStatus.textContent = data.error ?? "Something went wrong.";
-  });
 
   document.querySelectorAll<HTMLElement>("[data-invite-id]").forEach((row) => {
     row.querySelectorAll<HTMLButtonElement>("[data-invite-action]").forEach((btn) => {
@@ -623,7 +593,6 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     addStatus.textContent = data.error ?? "Could not create circle.";
   });
 
->>>>>>> a4cbf98 (Update Connect/Admin nav, regions, Network Search/Map timeline, Dashboard dates, and Circles setup/invites/sociocracy)
   type MapCircle = {
     id: string;
     slug: string;
