@@ -2,10 +2,12 @@
 import Base from "../../layouts/Base.astro";
 import CirclesSubnav from "../../components/CirclesSubnav.astro";
 import WeAllCircle from "../../components/WeAllCircle.astro";
+import CircleColorSelect from "../../components/CircleColorSelect.astro";
+import StewardLeadPicker from "../../components/StewardLeadPicker.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser, hasRole } from "../../lib/auth";
+import { getAvailableCircleColors, getCircleColor } from "../../lib/circle-colors";
 import {
-  CIRCLE_COLOR_TOKENS,
   getCircleMapGraph,
   listActiveStewardsSimple,
   listCirclesForUser,
@@ -26,19 +28,7 @@ const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const allStewards = isAdmin ? await listActiveStewardsSimple() : [];
 const graph = await getCircleMapGraph();
 
-const variant = (token: string) =>
-  (["central", "knowledge", "policy", "liberating", "grassroots"].includes(token)
-    ? token
-    : "master") as "central" | "knowledge" | "policy" | "liberating" | "grassroots" | "master";
-
-const COLOR: Record<string, string> = {
-  central: "#050707",
-  knowledge: "#00a9e0",
-  policy: "#0c4da2",
-  liberating: "#ff8200",
-  grassroots: "#10b726",
-  master: "#00a9e0",
-};
+const availableColors = getAvailableCircleColors(circles.map((c) => c.color_token));
 
 const payload = JSON.stringify({
   viewerId: String(user.id),
@@ -46,7 +36,7 @@ const payload = JSON.stringify({
     id: String(c.id),
     slug: c.slug,
     name: c.name,
-    color: COLOR[c.color_token] ?? COLOR.master,
+    color: getCircleColor(c.color_token).hex,
     status: c.status,
     memberCount: c.member_count,
     isCentral: c.slug === "central",
@@ -127,7 +117,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     {circles.map((c) => (
       <li class="circle-card" data-id={c.id} data-name={c.name} data-how-to-join={c.how_to_join}>
         <div class="circle-card__top">
-          <WeAllCircle variant={variant(c.color_token)} size={32} animate={false} />
+          <WeAllCircle variant={c.color_token} size={32} animate={false} dormant={c.status === "dormant"} />
           <div>
             <strong><a href={`/stewards/circles/${c.slug}`}>{c.name}</a></strong>
             {c.status === "dormant" && <span class="meta"> · dormant</span>}
@@ -179,25 +169,8 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           Short description
           <textarea name="description" rows="2" maxlength="1000" placeholder="What is this circle’s aim?"></textarea>
         </label>
-        <label>
-          Colour mark
-          <select name="colorToken">
-            {CIRCLE_COLOR_TOKENS.map((t) => (
-              <option value={t}>{t}</option>
-            ))}
-          </select>
-        </label>
-        <fieldset class="lead-picker">
-          <legend>Assign steward(s) to set up &amp; lead this circle</legend>
-          <div class="lead-picker__list">
-            {allStewards.map((s) => (
-              <label class="lead-picker__item">
-                <input type="checkbox" name="leadUserIds" value={s.id} />
-                <span>{s.display_name}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <CircleColorSelect availableColors={availableColors} />
+        <StewardLeadPicker stewards={allStewards} />
         <div class="dialog-actions">
           <button class="btn btn--primary" type="submit">Create &amp; notify steward(s)</button>
           <button class="btn btn--quiet" type="button" id="add-circle-cancel">Cancel</button>
@@ -234,7 +207,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       <span><i class="line line--solid"></i> Official link</span>
       {graph.circles.map((c) => (
         <span>
-          <i class="swatch" style={`background:${COLOR[c.color_token] ?? COLOR.master}`}></i>
+          <i class="swatch" style={`background:${getCircleColor(c.color_token).hex}`}></i>
           {c.name}
         </span>
       ))}
@@ -346,27 +319,6 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     border-radius: var(--radius-sm);
     padding: var(--space-3);
     margin: 0;
-  }
-
-  .lead-picker legend {
-    font-size: var(--text-sm);
-    font-weight: 700;
-    padding: 0 var(--space-1);
-  }
-
-  .lead-picker__list {
-    max-height: 10rem;
-    overflow-y: auto;
-    display: grid;
-    gap: 0.35rem;
-  }
-
-  .lead-picker__item {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-    cursor: pointer;
   }
 
   .circle-list {

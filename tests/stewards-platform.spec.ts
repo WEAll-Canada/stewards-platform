@@ -217,7 +217,7 @@ test("circle leads can edit the circle page and manage members", async ({ reques
       description: "Coordination hub for WeAll Canada.",
       welcomeNote: "Edited welcome note from tests.",
       resourcesBlurb: "Test resources intro.",
-      colorToken: "central",
+      colorToken: "charcoal",
       status: "active",
     },
   });
@@ -929,6 +929,27 @@ test("admin can add a circle for a steward to set up, members can invite, and so
   expect(soc.status()).toBe(200);
   expect(await soc.text()).toContain("How sociocracy works at WEAll");
 
+  // Admin cannot create a circle using a colour already taken by another circle
+  const dupColor = await request.post("/api/circles/create", {
+    headers: { cookie: adminCookie, "Content-Type": "application/json", ...asVisitor() },
+    data: {
+      name: "Duplicate Colour Circle",
+      description: "Should fail because charcoal is already used.",
+      colorToken: "charcoal",
+      leadUserIds: [3],
+    },
+  });
+  expect(dupColor.status()).toBe(400);
+
+  // Circles page uses autocomplete search for leads (not checkboxes) and hides used colours
+  const circlesRes = await request.get("/stewards/circles", { headers: { cookie: adminCookie } });
+  expect(circlesRes.status()).toBe(200);
+  const circlesHtml = await circlesRes.text();
+  expect(circlesHtml).toContain("data-lead-search");
+  expect(circlesHtml).not.toContain('type="checkbox" name="leadUserIds"');
+  expect(circlesHtml).toContain('<option value="coral"');
+  expect(circlesHtml).not.toContain('<option value="charcoal"');
+
   // Admin creates a circle assigned to Alex (id 3)
   const circleName = `Test Circle ${Date.now()}`;
   const created = await request.post("/api/circles/create", {
@@ -936,17 +957,30 @@ test("admin can add a circle for a steward to set up, members can invite, and so
     data: {
       name: circleName,
       description: "Testing admin circle creation.",
-      colorToken: "knowledge",
+      colorToken: "coral",
       leadUserIds: [3],
     },
   });
   expect(created.status()).toBe(200);
   const { slug } = await created.json();
 
-  // Alex sees the setup notification on dashboard and setup page
+  // Used colour (coral) disappears from Add Circle options
+  const circlesAfter = await request.get("/stewards/circles", { headers: { cookie: adminCookie } });
+  const circlesAfterHtml = await circlesAfter.text();
+  expect(circlesAfterHtml).not.toContain('<option value="coral"');
+
+  // Alex sees the setup notification on dashboard and setup page, and can pick a colour during setup
   const alexDash = await request.get("/stewards/dashboard", { headers: { cookie: alexCookie } });
   expect(alexDash.status()).toBe(200);
   expect(await alexDash.text()).toContain(`/stewards/circles/${slug}/setup`);
+
+  const setupPage = await request.get(`/stewards/circles/${slug}/setup`, { headers: { cookie: alexCookie } });
+  expect(setupPage.status()).toBe(200);
+  const setupHtml = await setupPage.text();
+  expect(setupHtml).toContain('name="colorToken"');
+  expect(setupHtml).toContain('<option value="coral"');
+  expect(setupHtml).toContain('<option value="plum"');
+  expect(setupHtml).not.toContain('<option value="charcoal"');
 
   const setupRes = await request.post("/api/circles/update", {
     headers: { cookie: alexCookie, "Content-Type": "application/json", ...asVisitor() },
@@ -960,10 +994,16 @@ test("admin can add a circle for a steward to set up, members can invite, and so
       enabledModules: ["members", "resources"],
       setupCompleted: true,
       status: "active",
-      colorToken: "knowledge",
+      colorToken: "plum",
     },
   });
   expect(setupRes.status()).toBe(200);
+
+  // Switching to plum in setup frees coral for new circles
+  const circlesFreed = await request.get("/stewards/circles", { headers: { cookie: adminCookie } });
+  const circlesFreedHtml = await circlesFreed.text();
+  expect(circlesFreedHtml).toContain('<option value="coral"');
+  expect(circlesFreedHtml).not.toContain('<option value="plum"');
 
   // Non-member Maya sees "How to join" with the drafted text
   const mayaCircle = await request.get(`/stewards/circles/${slug}`, { headers: { cookie: mayaCookie } });

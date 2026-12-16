@@ -1,0 +1,96 @@
+---
+import type { CircleColorDef } from "../lib/circle-colors";
+
+interface Props {
+  availableColors: CircleColorDef[];
+  selectedToken?: string | null;
+  name?: string;
+  label?: string;
+}
+
+const {
+  availableColors,
+  selectedToken,
+  name = "colorToken",
+  label = "Colour mark",
+} = Astro.props;
+
+const activeToken =
+  availableColors.find((c) => c.token === selectedToken)?.token ??
+  availableColors[0]?.token ??
+  "";
+const activeHex = availableColors.find((c) => c.token === activeToken)?.hex ?? "#00a9e0";
+---
+
+<label class="color-select-field" data-color-select-root>
+  <span>{label}</span>
+  {availableColors.length > 0 ? (
+    <div class="color-select-row">
+      <span
+        class="color-select-swatch"
+        data-color-swatch
+        style={`background:${activeHex}`}
+        aria-hidden="true"
+      ></span>
+      <select name={name} data-color-select required>
+        {availableColors.map((c) => (
+          <option value={c.token} data-hex={c.hex} selected={c.token === activeToken}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  ) : (
+    <p class="color-select-empty">All 20 colours are currently in use by existing circles.</p>
+  )}
+</label>
+
+<style>
+  .color-select-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-weight: 700;
+  }
+
+  .color-select-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .color-select-row select {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .color-select-swatch {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    border: 1px solid rgba(0, 0, 0, 0.18);
+    flex-shrink: 0;
+  }
+
+  .color-select-empty {
+    margin: 0;
+    font-weight: 400;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+</style>
+
+<script>
+  document.querySelectorAll<HTMLElement>("[data-color-select-root]").forEach((root) => {
+    const select = root.querySelector<HTMLSelectElement>("[data-color-select]");
+    const swatch = root.querySelector<HTMLElement>("[data-color-swatch]");
+    if (!select || !swatch) return;
+    const sync = () => {
+      const opt = select.selectedOptions[0];
+      const hex = opt?.dataset.hex;
+      if (hex) swatch.style.background = hex;
+    };
+    sync();
+    select.addEventListener("change", sync);
+  });
+</script>

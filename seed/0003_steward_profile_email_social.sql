@@ -1,9 +1,9 @@
 INSERT OR IGNORE INTO circles (id, slug, name, color_token, status, description) VALUES
-  (1, 'central', 'Central Circle', 'central', 'active', 'Coordination hub for WeAll Canada.'),
-  (2, 'knowledge-building', 'Knowledge Building', 'knowledge', 'active', 'Learning and shared sense-making.'),
-  (3, 'policy', 'Policy', 'policy', 'active', 'Policy work and public systems.'),
-  (4, 'liberating-tools', 'Liberating Tools', 'liberating', 'active', 'Practical tools and methods.'),
-  (5, 'grassroots', 'Grassroots', 'grassroots', 'dormant', 'Dormant — not a primary join target.');
+  (1, 'central', 'Central Circle', 'charcoal', 'active', 'Coordination hub for WeAll Canada.'),
+  (2, 'knowledge-building', 'Knowledge Building', 'sky', 'active', 'Learning and shared sense-making.'),
+  (3, 'policy', 'Policy', 'cobalt', 'active', 'Policy work and public systems.'),
+  (4, 'liberating-tools', 'Liberating Tools', 'tangerine', 'active', 'Practical tools and methods.'),
+  (5, 'grassroots', 'Grassroots', 'emerald', 'dormant', 'Dormant — not a primary join target.');
 
 INSERT OR IGNORE INTO circle_members (circle_id, user_id, role) VALUES
   (1, 1, 'lead'),

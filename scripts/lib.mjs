@@ -1,7 +1,8 @@
 // Shared helpers for the npm scripts. Messages are written for non-technical clients.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,17 +105,30 @@ export function unshippedCount() {
 // Apply migrations to the local D1 database, then load every seed/*.sql file in order.
 // `persistTo` selects a different local database folder (used by the tests).
 export function setupLocalDatabase(persistTo) {
+  if (persistTo) {
+    mkdirSync(join(resolve(ROOT, persistTo), "v3", "cache"), { recursive: true });
+  }
   const where = ["--local", ...(persistTo ? ["--persist-to", persistTo] : [])];
   const migrated = run("npx", ["wrangler", "d1", "migrations", "apply", "DB", ...where]);
   if (migrated.code !== 0) stop(`Couldn't set up the local database. ${CONTACT}\n\nDetails: ${migrated.out}`);
 
   const seedDir = join(ROOT, "seed");
   const seeds = existsSync(seedDir) ? readdirSync(seedDir).filter((f) => f.endsWith(".sql")).sort() : [];
-  for (const file of seeds) {
-    const seeded = run("npx", ["wrangler", "d1", "execute", "DB", ...where, "--file", join("seed", file)]);
+  if (seeds.length === 0) return;
+
+  const combinedPath = join(tmpdir(), `stewards-seed-${process.pid}-${Date.now()}.sql`);
+  const combinedSql = seeds
+    .map((file) => readFileSync(join(seedDir, file), "utf8").trimEnd())
+    .filter(Boolean)
+    .join("\n\n");
+  writeFileSync(combinedPath, `${combinedSql}\n`, "utf8");
+  try {
+    const seeded = run("npx", ["wrangler", "d1", "execute", "DB", ...where, "--file", combinedPath]);
     if (seeded.code !== 0) {
-      stop(`Couldn't load sample data from seed/${file}. ${CONTACT}\n\nDetails: ${seeded.out}`);
+      stop(`Couldn't load sample data from seed/. ${CONTACT}\n\nDetails: ${seeded.out}`);
     }
+  } finally {
+    rmSync(combinedPath, { force: true });
   }
 }
 

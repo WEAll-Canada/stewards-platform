@@ -1,8 +1,10 @@
 ---
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
+import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
-import { CIRCLE_COLOR_TOKENS, CIRCLE_MODULES, getCircleBySlug } from "../../../../lib/db";
+import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
+import { CIRCLE_MODULES, getCircleBySlug, listUsedCircleColorTokens } from "../../../../lib/db";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -15,9 +17,9 @@ if (!circle) return Astro.redirect("/stewards/circles");
 const canEdit = circle.membership === "lead" || hasRole(user, "admin");
 if (!canEdit) return Astro.redirect(`/stewards/circles/${slug}`);
 
-const variant = (CIRCLE_COLOR_TOKENS.includes(circle.color_token as (typeof CIRCLE_COLOR_TOKENS)[number])
-  ? circle.color_token
-  : "master") as (typeof CIRCLE_COLOR_TOKENS)[number];
+const variant = normalizeCircleColorToken(circle.color_token);
+const usedColors = await listUsedCircleColorTokens(circle.id);
+const availableColors = getAvailableCircleColors(usedColors, circle.color_token);
 
 const activeModules = new Set(
   (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
@@ -87,7 +89,7 @@ const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint:
         Resources intro
         <textarea name="resourcesBlurb" rows="2" maxlength="1000" placeholder="Optional intro above your shared resources…">{circle.resources_blurb}</textarea>
       </label>
-      <input type="hidden" name="colorToken" value={circle.color_token} />
+      <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
       <input type="hidden" name="status" value={circle.status} />
     </fieldset>
 

@@ -1,28 +1,26 @@
 ---
+import { getCircleColor } from "../lib/circle-colors";
+
 /**
  * WEAll-style multicolour circle mark (SVG).
- * variant: "master" | "knowledge" | "policy" | "liberating" | "grassroots" | "central"
  */
 interface Props {
-  variant?: "master" | "central" | "knowledge" | "policy" | "liberating" | "grassroots";
+  variant?: string;
   size?: number;
   class?: string;
   animate?: boolean;
+  dormant?: boolean;
 }
 
-const { variant = "master", size = 40, class: className = "", animate = true } = Astro.props;
+const {
+  variant = "sky",
+  size = 40,
+  class: className = "",
+  animate = true,
+  dormant = false,
+} = Astro.props;
 
-const swatches: Record<string, [string, string, string, string]> = {
-  master: ["#fdda24", "#ff8200", "#00a9e0", "#10b726"],
-  central: ["#fdda24", "#ff8200", "#00a9e0", "#10b726"],
-  knowledge: ["#00a9e0", "#00a9e0", "#0c4da2", "#00a9e0"],
-  policy: ["#0c4da2", "#0c4da2", "#00a9e0", "#0c4da2"],
-  liberating: ["#ff8200", "#fdda24", "#ff8200", "#fa4616"],
-  grassroots: ["#10b726", "#84bd00", "#10b726", "#10b726"],
-};
-
-const colors = swatches[variant] ?? swatches.master;
-const dormant = variant === "grassroots";
+const colors = getCircleColor(variant).ring;
 ---
 
 <span

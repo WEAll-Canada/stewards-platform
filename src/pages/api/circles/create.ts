@@ -26,7 +26,7 @@ export const POST: APIRoute = async ({ request }) => {
   const result = await createCircleByAdmin({
     name: String(body.name ?? ""),
     description: String(body.description ?? ""),
-    colorToken: String(body.colorToken ?? "master"),
+    colorToken: String(body.colorToken ?? ""),
     leadUserIds,
   });
 

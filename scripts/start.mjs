@@ -61,9 +61,20 @@ setupLocalDatabase();
 let status = run("npx", ["astro", "dev", "status"]);
 if (!/running at/i.test(status.out)) {
   say("Starting the preview...");
-  const started = run("npx", ["astro", "dev", "--background"]);
-  if (started.code !== 0) stop(`Couldn't start the preview. ${CONTACT}\n\nDetails: ${started.out}`);
-  status = run("npx", ["astro", "dev", "status"]);
+  const child = spawn("npx", ["astro", "dev", "--ignore-lock"], {
+    cwd: ROOT,
+    stdio: "ignore",
+    detached: true,
+    shell: process.platform === "win32",
+  });
+  child.on("error", () => {});
+  child.unref();
+
+  for (let attempt = 0; attempt < 45; attempt++) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+    status = run("npx", ["astro", "dev", "status"]);
+    if (/running at/i.test(status.out)) break;
+  }
 }
 const url = status.out.match(/https?:\/\/[^\s)"\\]+/)?.[0];
 if (!url) stop(`The preview didn't start. ${CONTACT}\n\nDetails: ${status.out}`);

@@ -27,7 +27,7 @@ When an item is finished, check it off and add the date it was done:
 - [ ] After production member import, send invite campaign via Alliance Email pointing to `/stewards/activate` with the email already on file (Naryan, 2026-11-18)
 - [ ] Mailing-list-only accounts (third type, not steward/partner): no profile/login/directory/network; frontpage signup button + own flow; appear as an emailable Alliance Email audience; subscription settings page so people can update preferences (Naryan, 2026-11-27)
 - [ ] After mailing-list-only accounts exist, import sumApp “Mailing list only” Segment emails into that audience (keep off the members map) (Naryan, 2026-11-27)
-- [ ] `scripts/test.mjs`: after wiping `.wrangler/test-state`, create `.wrangler/test-state/v3/cache` before migrations — Wrangler 4.157 on Windows/OneDrive fails with CreateDirectory path-not-found mid-migration (Naryan, 2026-11-25)
+- [x] `scripts/test.mjs`: after wiping `.wrangler/test-state`, create `.wrangler/test-state/v3/cache` before migrations — Wrangler 4.157 on Windows/OneDrive fails with CreateDirectory path-not-found mid-migration (Naryan, 2026-11-25) — done 2026-12-16
 - [ ] Revisit official circle-link nomination UI under the Circles map (self-nominate + lead/admin review); map still draws solid lines for active links (Naryan, 2026-11-25)
 - [ ] Steward↔partner connections need a different question set than steward↔steward “how often / why” (not the same integrate cadence) — design TBD (Naryan, 2026-11-25)
 - [ ] Dashboard editable/rearrangeable bento panels and Assigned items slot from STEWARD_PRD (deferred; feed + events rail shipped first) (Naryan, 2026-11-27)

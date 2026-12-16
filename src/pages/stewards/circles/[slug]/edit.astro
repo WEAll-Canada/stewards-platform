@@ -1,13 +1,15 @@
 ---
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
+import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
+import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
 import {
-  CIRCLE_COLOR_TOKENS,
   CIRCLE_MODULES,
   getCircleBySlug,
   listActiveStewardsSimple,
   listCircleMembers,
+  listUsedCircleColorTokens,
 } from "../../../../lib/db";
 
 const user = await currentUser(Astro.request);
@@ -33,18 +35,9 @@ const moduleLabels: Record<(typeof CIRCLE_MODULES)[number], string> = {
   resources: "Resources",
   decisions: "Decision log",
 };
-const variant = (CIRCLE_COLOR_TOKENS.includes(circle.color_token as (typeof CIRCLE_COLOR_TOKENS)[number])
-  ? circle.color_token
-  : "master") as (typeof CIRCLE_COLOR_TOKENS)[number];
-
-const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
-  central: "Central",
-  knowledge: "Knowledge",
-  policy: "Policy",
-  liberating: "Liberating tools",
-  grassroots: "Grassroots",
-  master: "Master / default",
-};
+const variant = normalizeCircleColorToken(circle.color_token);
+const usedColors = await listUsedCircleColorTokens(circle.id);
+const availableColors = getAvailableCircleColors(usedColors, circle.color_token);
 ---
 <Base title={`Edit ${circle.name}`} active="circles" user={user}>
   <p class="crumb">
@@ -54,7 +47,7 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
   </p>
 
   <header class="edit-hero">
-    <WeAllCircle variant={variant} size={48} animate={true} />
+    <WeAllCircle variant={variant} size={48} animate={true} dormant={circle.status === "dormant"} />
     <div>
       <h1>Edit circle page</h1>
       <p class="lede">Update how this circle appears, then manage leads and members.</p>
@@ -92,14 +85,7 @@ const colorLabels: Record<(typeof CIRCLE_COLOR_TOKENS)[number], string> = {
           ))}
         </div>
       </fieldset>
-      <label>
-        Colour mark
-        <select name="colorToken">
-          {CIRCLE_COLOR_TOKENS.map((token) => (
-            <option value={token} selected={circle.color_token === token}>{colorLabels[token]}</option>
-          ))}
-        </select>
-      </label>
+      <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
       <label>
         Status
         <select name="status">

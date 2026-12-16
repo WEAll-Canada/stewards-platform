@@ -60,10 +60,7 @@ const olderActivity = dash.activity.filter((item) => {
   return !Number.isFinite(ts) || ts < sevenDaysAgoMs;
 });
 
-const circleVariant = (token: string | null | undefined) =>
-  (["central", "knowledge", "policy", "liberating", "grassroots"].includes(token ?? "")
-    ? token
-    : "master") as "central" | "knowledge" | "policy" | "liberating" | "grassroots" | "master";
+const circleVariant = (token: string | null | undefined) => token || "sky";
 ---
 <Base title="Dashboard" active="dashboard" user={user}>
   <header class="dash-intro">

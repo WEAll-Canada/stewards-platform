@@ -1,6 +1,11 @@
 // The only place SQL queries live. Pages and API routes call these functions.
 import { env } from "cloudflare:workers";
 import { CORE_RESOURCES } from "./commons";
+import {
+  CIRCLE_COLOR_TOKENS,
+  type CircleColorToken,
+  getCircleColor,
+} from "./circle-colors";
 
 export interface Message {
   id: number;
@@ -887,16 +892,15 @@ export interface CircleRow {
 export const CIRCLE_MODULES = ["members", "events", "resources", "decisions"] as const;
 export type CircleModule = (typeof CIRCLE_MODULES)[number];
 
-export const CIRCLE_COLOR_TOKENS = [
-  "central",
-  "knowledge",
-  "policy",
-  "liberating",
-  "grassroots",
-  "master",
-] as const;
+export { CIRCLE_COLOR_TOKENS, type CircleColorToken };
 
-export type CircleColorToken = (typeof CIRCLE_COLOR_TOKENS)[number];
+export async function listUsedCircleColorTokens(excludeCircleId?: number): Promise<string[]> {
+  const query = excludeCircleId !== undefined
+    ? env.DB.prepare(`SELECT color_token FROM circles WHERE id != ?`).bind(excludeCircleId)
+    : env.DB.prepare(`SELECT color_token FROM circles`);
+  const { results } = await query.all<{ color_token: string }>();
+  return results.map((r) => r.color_token);
+}
 
 export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
   const { results } = await env.DB.prepare(
@@ -2187,6 +2191,14 @@ export async function updateCircleDetails(
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
   }
+  const colorOwner = await env.DB.prepare(
+    `SELECT id FROM circles WHERE color_token = ? AND id != ? LIMIT 1`,
+  )
+    .bind(input.colorToken, circleId)
+    .first<{ id: number }>();
+  if (colorOwner) {
+    return { ok: false, error: "That colour is already used by another circle. Please choose a different colour." };
+  }
   if (!["active", "dormant"].includes(input.status)) {
     return { ok: false, error: "Invalid status." };
   }
@@ -2236,6 +2248,14 @@ export async function createCircleByAdmin(input: {
   if (!name) return { ok: false, error: "Circle name is required." };
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
+  }
+  const colorOwner = await env.DB.prepare(
+    `SELECT id FROM circles WHERE color_token = ? LIMIT 1`,
+  )
+    .bind(input.colorToken)
+    .first<{ id: number }>();
+  if (colorOwner) {
+    return { ok: false, error: "That colour is already used by another circle. Please choose a different colour." };
   }
   const uniqueLeads = [...new Set(input.leadUserIds.filter((id) => Number.isFinite(id) && id > 0))];
   if (uniqueLeads.length === 0) {
@@ -3334,14 +3354,7 @@ export type DashboardBundle = {
 };
 
 function circleAccent(token: string): string {
-  const map: Record<string, string> = {
-    central: "var(--circle-central)",
-    knowledge: "var(--circle-knowledge)",
-    policy: "var(--circle-policy)",
-    liberating: "var(--circle-liberating)",
-    grassroots: "var(--circle-grassroots)",
-  };
-  return map[token] ?? "var(--color-cyan)";
+  return getCircleColor(token).hex;
 }
 
 /** Pure helper: newest-first sort for dashboard activity (exported for tests). */

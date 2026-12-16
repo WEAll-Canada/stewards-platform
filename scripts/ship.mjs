@@ -35,9 +35,9 @@ function checkSite(when) {
     stop(`The site doesn't build, so nothing was shipped. Here's what went wrong:\n\n${built.out.split("\n").slice(-20).join("\n")}`);
   }
   say(`Running the site's tests${when}...`);
-  const tested = run("npm", ["run", "-s", "test"]);
+  const tested = run("npm", ["run", "-s", "test"], { show: true });
   if (tested.code !== 0) {
-    stop(`Some tests failed, so nothing was shipped. Here's what went wrong:\n\n${tested.out.split("\n").slice(-40).join("\n")}`);
+    stop(`Some tests failed, so nothing was shipped.`);
   }
 }
 

@@ -1,0 +1,234 @@
+---
+interface StewardOption {
+  id: number;
+  display_name: string;
+}
+
+interface Props {
+  stewards: StewardOption[];
+}
+
+const { stewards } = Astro.props;
+const payload = JSON.stringify(
+  stewards.map((s) => ({ id: s.id, name: s.display_name || "Steward" })),
+);
+---
+
+<fieldset class="lead-picker" data-lead-picker-root>
+  <legend>Assign steward(s) to set up &amp; lead this circle</legend>
+  <div class="lead-picker__selected" data-lead-selected></div>
+  <div class="lead-picker__search">
+    <input
+      type="search"
+      data-lead-search
+      placeholder="Search stewards by name…"
+      autocomplete="off"
+      aria-label="Search stewards to lead this circle"
+    />
+    <div class="lead-picker__results" data-lead-results hidden></div>
+  </div>
+  <script type="application/json" data-lead-catalog set:html={payload}></script>
+</fieldset>
+
+<style>
+  [hidden] {
+    display: none !important;
+  }
+
+  .lead-picker {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .lead-picker legend {
+    font-weight: 700;
+    font-size: var(--text-sm);
+    padding: 0 var(--space-1);
+  }
+
+  .lead-picker__selected {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .lead-picker__selected:empty {
+    display: none;
+  }
+
+  .lead-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .lead-chip__remove {
+    border: 0;
+    background: transparent;
+    color: var(--color-muted);
+    cursor: pointer;
+    font: inherit;
+    line-height: 1;
+    padding: 0 0.15rem;
+  }
+
+  .lead-chip__remove:hover {
+    color: var(--color-ink);
+  }
+
+  .lead-picker__search {
+    position: relative;
+  }
+
+  .lead-picker__search input {
+    width: 100%;
+  }
+
+  .lead-picker__results {
+    margin-top: var(--space-2);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    display: grid;
+    max-height: 12rem;
+    overflow-y: auto;
+  }
+
+  .lead-picker__hit {
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--color-surface-subtle);
+    padding: var(--space-2) var(--space-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+    color: var(--color-ink);
+  }
+
+  .lead-picker__hit:last-child {
+    border-bottom: 0;
+  }
+
+  .lead-picker__hit:hover,
+  .lead-picker__hit:focus-visible {
+    background: var(--color-surface-subtle);
+  }
+
+  .lead-picker__empty {
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+</style>
+
+<script>
+  document.querySelectorAll<HTMLElement>("[data-lead-picker-root]").forEach((root) => {
+    const catalogEl = root.querySelector<HTMLScriptElement>("[data-lead-catalog]");
+    const searchInput = root.querySelector<HTMLInputElement>("[data-lead-search]");
+    const resultsEl = root.querySelector<HTMLElement>("[data-lead-results]");
+    const selectedEl = root.querySelector<HTMLElement>("[data-lead-selected]");
+    if (!catalogEl || !searchInput || !resultsEl || !selectedEl) return;
+
+    type StewardOption = { id: number; name: string };
+    const catalog = JSON.parse(catalogEl.textContent || "[]") as StewardOption[];
+    const selected = new Map<number, StewardOption>();
+
+    const renderSelected = () => {
+      selectedEl.innerHTML = "";
+      for (const s of selected.values()) {
+        const chip = document.createElement("span");
+        chip.className = "lead-chip";
+
+        const label = document.createElement("span");
+        label.textContent = s.name;
+        chip.appendChild(label);
+
+        const hidden = document.createElement("input");
+        hidden.type = "hidden";
+        hidden.name = "leadUserIds";
+        hidden.value = String(s.id);
+        chip.appendChild(hidden);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "lead-chip__remove";
+        removeBtn.setAttribute("aria-label", `Remove ${s.name}`);
+        removeBtn.textContent = "×";
+        removeBtn.addEventListener("click", () => {
+          selected.delete(s.id);
+          renderSelected();
+          renderResults();
+        });
+        chip.appendChild(removeBtn);
+
+        selectedEl.appendChild(chip);
+      }
+    };
+
+    const addSteward = (steward: StewardOption) => {
+      selected.set(steward.id, steward);
+      searchInput.value = "";
+      resultsEl.hidden = true;
+      renderSelected();
+      searchInput.focus();
+    };
+
+    const renderResults = () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) {
+        resultsEl.hidden = true;
+        resultsEl.innerHTML = "";
+        return;
+      }
+
+      const matches = catalog
+        .filter((s) => !selected.has(s.id) && s.name.toLowerCase().includes(q))
+        .slice(0, 8);
+
+      resultsEl.innerHTML = "";
+      if (matches.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "lead-picker__empty";
+        empty.textContent = "No matching stewards found.";
+        resultsEl.appendChild(empty);
+        resultsEl.hidden = false;
+        return;
+      }
+
+      for (const s of matches) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lead-picker__hit";
+        btn.textContent = s.name;
+        btn.addEventListener("click", () => addSteward(s));
+        resultsEl.appendChild(btn);
+      }
+      resultsEl.hidden = false;
+    };
+
+    searchInput.addEventListener("input", renderResults);
+    searchInput.addEventListener("focus", () => {
+      if (searchInput.value.trim()) renderResults();
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        const firstHit = resultsEl.querySelector<HTMLButtonElement>(".lead-picker__hit");
+        if (!resultsEl.hidden && firstHit) {
+          event.preventDefault();
+          firstHit.click();
+        }
+      } else if (event.key === "Escape") {
+        resultsEl.hidden = true;
+      }
+    });
+  });
+</script>

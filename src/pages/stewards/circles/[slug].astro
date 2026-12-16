@@ -37,15 +37,13 @@ const relatedEvents = (await listEventsForUser(user.id))
   .filter((e) => e.circle_name === circle.name)
   .slice(0, 5);
 
-const variant = (["central", "knowledge", "policy", "liberating", "grassroots"].includes(circle.color_token)
-  ? circle.color_token
-  : "master") as "central" | "knowledge" | "policy" | "liberating" | "grassroots" | "master";
+const variant = circle.color_token;
 ---
 <Base title={circle.name} active="circles" user={user}>
   <CirclesSubnav active={circle.slug} myCircles={myCircles} />
 
   <header class="circle-hero">
-    <WeAllCircle variant={variant} size={64} animate={true} />
+    <WeAllCircle variant={variant} size={64} animate={true} dormant={circle.status === "dormant"} />
     <div>
       <div class="circle-hero__title">
         <h1>{circle.name}</h1>
