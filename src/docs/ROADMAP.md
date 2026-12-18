@@ -1,0 +1,442 @@
+# Stewards Platform roadmap: the plan for the open items
+
+Written 2026-12-18 from Rebecca's open-items list and her notes on it. This file is the source of truth for the work. Any new chat can pick it up from here.
+
+**To start or continue, the client says:** "Run the roadmap" (or "continue the roadmap", "next phase").
+
+---
+
+## Part A: How to run this plan (instructions for the agent)
+
+Follow these every time this plan is run, in a new chat or the same one.
+
+1. **Every session, before anything else:**
+   - **Get the latest code first.** Run `npm run sync` so you're working from everyone's latest changes. Other collaborators may have changed the site since the last run.
+     - `sync` refuses to run while there are **changes that haven't been sent to staging** yet (for example, work from a previous session that was never shipped). If that happens, tell the client what those changes are in plain words, then ask with AskUserQuestion:
+       - **Send them to staging first (Recommended)**: run `npm run ship -- "<summary>"`, which combines them with the latest, then continue.
+       - **Keep working without the latest:** note in the reply that collaborators' newer changes aren't included yet.
+       - Never undo unsent work to make `sync` run unless the client explicitly confirms (`npm run undo -- --check` first, per AGENTS.md).
+     - If it reports a conflict or error you can't explain, tell the client in one or two sentences and stop (AGENTS.md).
+     - If the latest changes touch something this plan covers (for example a phase item someone else already did), tell the client and update the tracker before continuing.
+   - Then follow AGENTS.md: `npm run doctor`, then `npm run start`. (`start` also fetches updates. Running `sync` first is deliberate, so the plan file and Part D are current before you read them.)
+   - **Re-read this file after syncing.** A collaborator may have ticked items or added decisions.
+2. **Find where we are:** read the **Progress tracker** (Part B) and the **Decisions log** (Part D). Pick the first phase that isn't ✅. Inside it, pick the first unchecked `- [ ]` item. Tell the client in one plain sentence which phase and item you're starting.
+3. **Checkpoints (❓):** before building anything in a phase, go through that phase's ❓ questions.
+   - Skip any question that already has an answer in Part D.
+   - Ask the rest with the **AskUserQuestion** tool: at most 4 questions per call, plain words, your recommended option first and marked "(Recommended)". The client can always type their own answer.
+   - **Write each answer into Part D straight away** (date, question id, answer), before building. That way the answer survives if the chat ends.
+   - If a new decision comes up mid-build that the plan and Part D don't settle, stop and ask the same way. Don't guess. Add it to Part D as a new question id (for example `Q5.9`).
+4. **Build** the phase's items in order. Tick each `- [ ]` in this file as it's done.
+5. **Before showing the work:** run `npm run test`. Every bug fix gets a test plus a TESTS.md line (AGENTS.md rules). New features get at least one test for the main path and one for the permission rules.
+6. **Show it, every time you finish a piece of work:**
+   - Open the local preview **in the app's built-in browser pane, beside the chat** (`preview_start` / `navigate` with the local link `npm run start` printed). Don't just print a link, and don't use an outside browser.
+   - **Sign in automatically as the seeded admin account** (the admin from `seed/`; never read out or print its password). Do this before showing any page, without asking the client.
+   - Then open each changed page there. If the change looks different to other kinds of users (circle lead, plain member, logged-out visitor), check those views too, then **return to the admin view** before handing back.
+   - Describe what changed in plain words.
+7. **End-of-phase check (always ask):** use AskUserQuestion: "Phase N is ready in the preview. What next?" with the options **Send to staging** (runs `npm run ship -- "<plain summary>"`), **Make changes first**, and **Keep going without sending yet**. Never ship without this yes. After shipping, give the staging link and remind them to tell their operator when it's ready to go live.
+8. **Operator-only work:** anything that needs `package.json`, `wrangler.jsonc`, secrets, `.github/`, `scripts/`, `astro.config.mjs` or AGENTS.md goes as one line at the bottom of TODO.md. Tell the client their operator will handle it. Mark the item here as `⏸ waiting on operator` and carry on with whatever doesn't depend on it.
+9. **Update the Progress tracker** at the end of every phase, and whenever stopping mid-phase (note the item reached).
+10. **Keep it small:** if a phase is large, ship it in slices (for example "3a, 3b"), with the step 7 check after each slice. Shipping often reduces conflicts in `src/lib/db.ts`, `tests/stewards-platform.spec.ts` and TESTS.md, the files that conflict most.
+
+### Standing rules that apply to every phase
+
+- All SQL lives in `src/lib/db.ts`. Pages and API routes call functions from there.
+- Database changes: **new** migration files only (`npx wrangler d1 migrations create DB <name>`). Never edit old migrations. Never drop or rename tables or columns: add new ones instead. Index every column used in `WHERE`/`JOIN` in the same migration. Update `seed/` so the preview has sample data.
+  - SQLite can't change an existing `CHECK` constraint (for example `circle_members.role IN ('member','lead')`). Where a new value is needed, add a new column or table rather than rebuilding the old one.
+- Public forms (anything a logged-out visitor submits) need `checkSubmission` plus Turnstile (see `src/pages/api/messages.ts`).
+- **Rich text** (meeting notes, Aims & Domain, agenda, emails) must be cleaned before saving and showing (allow-list of tags, no scripts or `on…` attributes, safe links only). There's no editor library installed, and adding one needs the operator (see ❓Q0.1).
+- Use the existing pieces: `StewardAvatar` (photos), `popup.css` + `<dialog class="popup">` (pop-ups), the `tabs` styles (sub-tabs), `CommonsCard`/`CircleResources` (resources), `activity_log` (record who changed what).
+- Permissions are checked on the server (API route), not only by hiding buttons.
+
+---
+
+## Part B: Progress tracker
+
+| Phase | Name | Status |
+| --- | --- | --- |
+| 0 | Cross-cutting decisions | ☐ not started |
+| 1 | Quick fixes, welcome page, email default | ☐ not started |
+| 2 | Circle roles, Central Circle, admin Circles tabs | ☐ not started |
+| 3 | Circles list cards and circle page redesign | ☐ not started |
+| 4 | New-circle process and sociocratic elements menu | ☐ not started |
+| 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
+| 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
+| 7 | Meeting notes generated from events | ☐ not started |
+| 8 | Agenda, decision log and polls | ☐ not started |
+| 9 | Forums and messaging upgrades | ☐ not started |
+| 10 | Dashboard bento panels | ☐ not started |
+| 11 | Alliance email, next stage (operator-dependent) | ☐ not started |
+| 12 | AI features: cross-circle topics, knowledge graph, search, email highlights (operator-dependent) | ☐ not started |
+| 13 | Admin monitoring, security, ToR, undo | ☐ not started |
+| 14 | Onboarding, FAQ editing, ways to meet, fundraising | ☐ not started |
+
+Status values: ☐ not started · 🔄 in progress (note the item) · ⏸ waiting on operator · ✅ done (date, staging yes/no).
+
+**Order and why:** Phase 1 is small and independent. Phase 2 changes how circle roles are stored, which Phases 3, 4, 7 and 8 depend on. Phase 5 (event types and visibility) comes before Phase 7 (notes are generated from events). Phase 6 (folders and standard documents) comes before 7 and 8 (notes go in the Meeting notes folder, and Agenda/Decision log are standard documents). Phase 9 can run any time after 6. Phases 11 and 12 depend on the operator.
+
+---
+
+## Part C: The phases
+
+### Phase 0: Cross-cutting decisions (ask once, before Phase 1)
+
+- ❓**Q0.1 Rich text editor.** Several features need one (Aims & Domain, meeting notes, agenda, email body). Options:
+  - (a) **Recommended:** ask the operator to add a small, well-known editor library (for example Tiptap) through TODO.md. Meanwhile build a simple editor without libraries (bold, italic, headings, lists, links), then swap later.
+  - (b) A simple editor only, with no library ever.
+  - (c) Wait for the operator before any rich text work.
+- ❓**Q0.2 Named roles.** Rebecca's notes refer to "named roles" (Leader, Delegate, Facilitator, Secretary) as opposed to plain members. Confirm that "admin/named roles" means: site admins **plus** anyone with a named role in that circle. Do all four named roles get the same powers, or does only the Leader edit the circle page?
+- ❓**Q0.3 Scribe.** Is the "scribe" the circle's **Secretary**, or chosen per meeting?
+
+---
+
+### Phase 1: Quick fixes, welcome page, email default
+
+Small, independent changes. Can ship as one.
+
+- [ ] **1.1 Sociocracy link wording:** "How sociocracy works at WEAll" → "How sociocracy works at WEAll Canada" (`src/pages/stewards/circles.astro`, `src/components/CirclesSubnav.astro`, and the page title in `circles/sociocracy.astro`).
+- [ ] **1.2 Label rename:** "Short description" → "One line purpose statement" in Add a circle (`circles.astro`) and Edit (`circles/[slug]/edit.astro`). Update placeholders to match. (The new-circle process in Phase 4 replaces this field with Aims and Domain. This is the interim label.)
+- [ ] **1.3 Admins land on the Dashboard** after logging in: `src/pages/api/login.ts` (line ~29), `src/pages/api/auth/google/callback.ts` (~86), `src/pages/stewards/login.astro` (~9). Test: an admin logging in ends on `/stewards/dashboard`.
+- [ ] **1.4 No duplicate circle names:** `src/pages/api/circles/create.ts` and `api/circles/update.ts` reject a name matching an existing circle (ignoring case and extra spaces) with a plain error shown in the form. Check in `db.ts`. Add a test.
+- [ ] **1.5 "Add a circle" is for admins only.** Regular stewards see a note in its place: "Want to start a new circle? Contact Central Circle." with a link to the Central Circle page. Admins keep the Add a circle button. Enforce on the server in `create.ts` (admin only). ❓Q1.1
+- [ ] **1.6 Next open meeting on each circle card** (main Circles page): right below the "How to join" button, add a labelled line like "Next open meeting: Tue Jan 6, 7pm · Title". Show only that circle's **next upcoming** event that is **open to non-members** (today: `visibility` is `stewards` or `public` and `circle_id` is that circle; after Phase 5, also only internal/loose types if Rebecca says so). Show nothing if there isn't one. Add a `db.ts` function that fetches the next open event for all circles in one query.
+- [ ] **1.7 Email audience default:** new campaigns start with **everyone eligible for newsletters**: every active steward with `preferences.email_updates = 1`. Filters (circle membership, role, interest) are optional additions, not a required choice. In `email/campaigns.astro`, change the audience control from a single "segment kind" dropdown to "Everyone eligible" plus "Add filter" (circle / role / interest, combinable). Update `src/lib/email-segments.ts` and `listSegmentRecipients` in `db.ts`, and keep old saved segments working. ❓Q1.2
+- [ ] **1.8 Welcome on the front door; separate login page:**
+  - The site root and `/stewards` (for logged-out visitors) show a **welcome message and description** of the steward site, with **Apply to join**, **Activate your account** and **Login** buttons below it.
+  - Then the apply form (today's `apply.astro` content). Either the same page lower down or the Apply button opens it: ❓Q1.3.
+  - `/stewards/login` stays a plain login page with **no** welcome text.
+  - Draft the welcome text yourself from PRD.md/STEWARD_PRD.md and **ask the client to approve or edit it** (❓Q1.4) before shipping.
+- [ ] **1.9 Email inbox person links:** in `email/index.astro` and `email/[id].astro`, when a thread's sender is a known steward, their name/photo links to their profile (the directory profile view or the pop-up from Phase 3; reuse whichever exists).
+- [ ] **1.10 Directory: "My connections only" filter and sorting** (`directory.astro`, `listDirectoryStewards` in `db.ts`). Sort options: name A–Z, newest, region. ❓Q1.5
+
+❓ Checkpoints for Phase 1
+- **Q1.1** Where should the "Contact Central Circle" note link: the Central Circle page, a message to Central Circle's leader(s), or the hello@ email?
+- **Q1.2** Should the email audience filters combine as "AND" (for example circle X **and** role Y) or "OR"?
+- **Q1.3** On the welcome page: does "Apply to join" go to a separate apply form page, or open the form lower on the same page?
+- **Q1.4** Approve or edit the drafted welcome message (show the draft text in the question).
+- **Q1.5** Which directory sort options matter most?
+
+---
+
+### Phase 2: Circle roles, Central Circle, admin Circles tabs
+
+Data-model work first; later phases build on it.
+
+- [ ] **2.1 Named roles with terms.** Roles: **Leader, Delegate, Facilitator, Secretary, Member**. Every role except Member has a **term end date** (date field, may be empty).
+  - Storage: a **new** table `circle_role_assignments (circle_id, user_id, role, term_ends_on, assigned_by, created_at)`, indexed on `circle_id`, `user_id` and `role`. Keep `circle_members` as the membership list.
+  - Keep `circle_members.role = 'lead'` in sync for anyone who is Leader (or per Q0.2), so existing permission checks keep working. Then move checks over to a single `circlePowers(user, circle)` helper.
+  - Migration: copy existing leads to Leader.
+  - ❓Q2.1, Q2.2
+- [ ] **2.2 Who assigns roles:** per ❓Q2.3. Record every change in `activity_log`.
+- [ ] **2.3 Term end behaviour:** per ❓Q2.4 (display only, reminder, or auto-expire).
+- [ ] **2.4 Parent circles and sub-circles:** add `circles.parent_circle_id` (new column, indexed). Show "Part of: X" and "Sub-circles: …" on circle pages, and let admins set it. ❓Q2.5. (This also drives who approves Aims & Domain in Phase 3.)
+- [ ] **2.5 Central Circle = all Leaders and Delegates, automatically.** Anyone holding Leader or Delegate in any circle is listed as a Central Circle member, for consent-based decisions.
+  - Compute this on read (a `db.ts` query that unions Central Circle's own members with all Leaders and Delegates), not by copying rows, so it never drifts.
+  - Mark these members "via <circle> · Delegate".
+  - Find Central Circle by slug `central`.
+  - ❓Q2.6
+- [ ] **2.6 Admin "Circles" area with one tab per circle:** new `src/pages/stewards/admin/circles.astro` (and add it to `AdminSubnav` and the header Admin menu). A sub-tab for each circle (reuse the `tabs` pattern). In each tab:
+  - add a steward (autocomplete, reuse `StewardLeadPicker`)
+  - remove a person
+  - change their role and term end date
+  - set the circle **active / inactive (dormant)**
+  - (later) set the parent circle
+  - Quick and keyboard-friendly. Server routes are admin-only.
+- [ ] **2.7 People page: admin role only.** In `admin/people.astro`, the roles checkboxes reduce to just **Admin**. Remove the "Steward" and "Circle lead" checkboxes: circle leadership is now set in the Circles area. Keep the old `user_roles` data so nothing breaks. Make sure email access for circle leads (header `canEmail`) now uses "holds Leader in any circle" (or named role per Q0.2).
+- [ ] **2.8 Admin role sections (Nov 13 note):** ❓Q2.7. If Rebecca wants distinct admin types (for example Email admin, People admin), design them now while touching roles. Otherwise park it.
+
+❓ Checkpoints for Phase 2
+- **Q2.1** Can one person hold more than one named role in the same circle (for example Delegate **and** Secretary)?
+- **Q2.2** Can a circle have more than one Leader / Delegate?
+- **Q2.3** Who can assign roles in a circle: admins only, or the circle's Leader too?
+- **Q2.4** When a term end date passes: just show it as "term ended", remind the circle and admins, or remove the role automatically?
+- **Q2.5** Can a circle have only one parent? Is Central Circle the default parent of top-level circles?
+- **Q2.6** Should automatic Central Circle members (Leaders/Delegates) get the same rights there as regular members (see resources, post, vote), or only take part in decisions?
+- **Q2.7** Do you want separate kinds of admin (for example People admin, Email admin, Events moderator), or a single Admin role for now?
+
+---
+
+### Phase 3: Circles list cards and circle page redesign
+
+**On the main Circles page (each circle card):**
+- [ ] **3.1 Member photo row:** each card shows members as a row of profile photos (`StewardAvatar`, overlap style; "+N" past about 8).
+  - **Hover** shows name and role.
+  - **Click** opens a **profile pop-up** (photo, name, role(s), region, interests, about) with a **Message** button.
+  - Clicking **Message** replaces the profile pop-up with a **message pop-up** (compose box; sends via `/api/messages/steward`, then offers "Open conversation").
+  - Build the profile pop-up and message pop-up as **reusable components** (`ProfilePopup.astro`, `MessagePopup.astro`). They'll be reused across the site (Phase 9, item 9.4).
+
+**On a specific circle's page (`circles/[slug].astro`):**
+- [ ] **3.2 Member list with photos inline:** each member shows photo + name + role(s) (+ term end for named roles) as a list, **not** hover text. Clicking a name opens the same profile pop-up.
+- [ ] **3.3 Table of contents under the member list:** a short "On this page" list of jump links to each section that's on (Aims & Domain, Events, Meeting notes, Agenda, Decision log, Resources, Forum…), with anchors on each section. It's built from the circle's enabled elements (ties into Phase 4's elements menu).
+- [ ] **3.4 Aims & Domain section:** a rich text field any **circle member** can edit, with helper text:
+  - "**Aims:** What do we want to accomplish?"
+  - "**Domain:** What do we have responsibility for?"
+  - Changes need **approval by the parent circle** (Phase 2.4). Until approved, show the last approved version, with a "Proposed change pending approval" note visible to members.
+  - ❓Q3.1, Q3.2
+- [ ] **3.5 Layout:** welcome statement at the top, then Aims & Domain, then the rest.
+- [ ] **3.6 Non-member view (Nov 20):** non-members see **no** add/edit/invite/log controls anywhere on the page (check every section, including `CircleResources`). Server routes already refuse; also hide the buttons.
+- [ ] **3.7 Three views: Public / Steward / Circle member.** Each section shows according to who's looking. ❓Q3.3 (does "public" mean visible without logging in?)
+- [ ] **3.8 Link to ToR:** a visible link to the circle's Terms of Reference (the built-in "ToR & Decision Log" Commons resource, or its replacement after Phase 6).
+
+❓ Checkpoints for Phase 3
+- **Q3.1** Who in the parent circle approves Aims & Domain changes: its Leader, any named role, or admins?
+- **Q3.2** Central Circle has no parent. Who approves its Aims & Domain: admins, or its own Leader?
+- **Q3.3** Should circle pages have a public version anyone can see **without logging in**? If yes, which sections show publicly (for example name, purpose, Aims & Domain, public events)?
+- **Q3.4** How many photos show on a card before collapsing to "+N"?
+
+---
+
+### Phase 4: New-circle process and sociocratic elements menu
+
+Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of sociocratic elements**.
+
+- [ ] **4.1 Side menu that is both navigation and picker:**
+  - Elements already added are links that jump to that part of the form/page.
+  - Elements not yet added appear in an "Add an element" list. Clicking one adds it.
+  - **Aims** and **Domain** are **locked in**: always present, required, can't be removed.
+  - Other elements can be added or removed. This replaces today's `enabled_modules` checkboxes (keep reading that column so existing circles are unaffected).
+- [ ] **4.2 Element list:** proposed list below. ❓Q4.1 to confirm or edit.
+  - Aims 🔒
+  - Domain 🔒
+  - Welcome statement
+  - Members & roles
+  - Meeting schedule / events
+  - Meeting notes (+ template)
+  - Agenda
+  - Decision log
+  - Resources
+  - Forum
+  - Polls
+  - How to join
+  - ToR link
+  - Parent circle
+- [ ] **4.3 Setup flow order:** welcome statement → Aims & Domain (required, rich text, per the Phase 3.4 helper text) → members and roles (Leader, Delegate, Facilitator, Secretary, Member, with a term date for all but Member, using Phase 2 storage) → other chosen elements.
+- [ ] **4.4 Meeting notes template** element: a rich text template that auto-fills new meeting notes for this circle (feeds Phase 7).
+- [ ] **4.5 Minimum to start a circle:** ❓Q4.2. Enforce that minimum before "Finish setup" is enabled.
+- [ ] **4.6 Add a circle (admin):** after Phase 1.5 only admins create circles. The create pop-up asks name + parent circle + initial Leader(s), then the Leader finishes setup as today.
+
+❓ Checkpoints for Phase 4
+- **Q4.1** Confirm or edit the list of sociocratic elements (show the list).
+- **Q4.2** What is absolutely necessary to start a circle? Suggestion: name, Aims, Domain, at least one Leader, parent circle.
+- **Q4.3** Should the parent circle approve a **new** circle's Aims & Domain before it becomes active?
+
+---
+
+### Phase 5: Events overhaul: types, approvals, pods, calendar
+
+- [ ] **5.1 Event types:** **Internal meeting**, **External meeting**, **Loose meeting**. The type decides which meeting notes template is generated (Phase 7). New column `events.event_type`. ❓Q5.1 (should presentations / tea chats / external events be sub-labels?)
+- [ ] **5.2 Audience set at creation:** "Circle members only" or "All stewards" (plus Public where allowed). The meeting notes inherit this automatically (Phase 7). This is today's `visibility` field. Make it required and clear in the form.
+- [ ] **5.3 Any steward can add events; moderators approve.** New `events.status` (`pending`/`approved`/`declined`, new column, indexed). Pending events are visible only to the creator and moderators. Moderators get an approval queue (on the Approvals page and/or the events page). Admin-created events are approved automatically. ❓Q5.2 (who moderates?)
+- [ ] **5.4 Pods:** a temporary pop-up group around an interest area, for organizing loose meetings.
+  - **Anyone** can start a pod. **Only admins** approve it.
+  - The events page gets a **Pods** tab: list of approved pods, each with its loose meetings, and "Start a pod".
+  - New tables `pods` and `pod_members` (indexed).
+  - ❓Q5.3, Q5.4
+- [ ] **5.5 Repeating events:** weekly / every 2 weeks / monthly, with an end date. Editing asks "this one or all". ❓Q5.5
+- [ ] **5.6 Add to Google Calendar** button on each event (a pre-filled Google link; the per-event .ics download for Apple/Outlook).
+- [ ] **5.7 Subscribe to the calendar:** a private per-person feed URL (`webcal://`) built from the existing `.ics` code (`src/lib/ics.ts`, `/api/events/calendar`), using a secret token per steward. It respects visibility.
+- [ ] **5.8 Filters** on the events page: by circle, type, pod, and "my RSVPs".
+- [ ] **5.9 RSVP from the dashboard** events panel without leaving the page (existing TODO item; tick it off there too).
+- [ ] **5.10 Reminders / invites / follow-ups:** on-site notifications now. Emailed reminders once the email service is live (Phase 11). ❓Q5.6
+
+❓ Checkpoints for Phase 5
+- **Q5.1** Do you want sub-labels within the three types (Presentation, Tea chat, External event…), or just the three types?
+- **Q5.2** Who approves events stewards submit: admins only, or also the Leader of the circle the event belongs to?
+- **Q5.3** Do pods have members who "join", and an end date after which they close automatically?
+- **Q5.4** Can a pod later turn into a full circle?
+- **Q5.5** Which repeat patterns are needed?
+- **Q5.6** Reminder timing: for example 1 day before and 1 hour before? Also, should follow-ups (link to notes) go out after a meeting?
+
+---
+
+### Phase 6: Commons structure: folders, privacy levels, standard documents
+
+- [ ] **6.1 Folders and documents, labelled by icon** (Google Drive as inspiration). Items in a circle's Commons are either a **folder** (holding several documents) or a **single document/file/link**, each with a clear icon. Folder view shows its contents with a breadcrumb. New column `commons_resources.parent_id` + `kind` value for folders (new column, not changing the old CHECK: use a separate `is_folder` or `item_type` column). ❓Q6.1, Q6.2
+- [ ] **6.2 Privacy level on every resource**, chosen when adding:
+  - **Circle members only** (today's behaviour)
+  - **All stewards:** shows in the circle's own tab (members) **and** in **Central Circle's tab**, with a tag naming the owning circle
+  - **Public:** for outputs. Later connects to the public website (separate site; leave a hook and a TODO line)
+  - Every resource still belongs to a circle. Add a new column `visibility` (indexed). Existing resources default to Circle members only.
+  - ❓Q6.3
+- [ ] **6.3 Standard documents in every circle**, which can't be removed:
+  - **Meeting notes** folder (where Phase 7 stores notes)
+  - **Agenda** document (Phase 8)
+  - **Decision log** document (Phase 8)
+  - Today's core resources are "ToR & Decision Log", "Glossary & Contacts", "Meeting Notes" and "Outputs Archive" (`src/lib/commons.ts`). Plan: turn Meeting Notes into a folder, split the Decision log out from ToR, and add Agenda. ❓Q6.4
+- [ ] **6.4 Pinning and sorting** in each tab (pin to top; sort by newest, name, type).
+- [ ] **6.5 More resource types** (as tags or types): meeting notes, Google Docs links, other links, PDFs, external contacts, books, podcasts. ❓Q6.5
+- [ ] **6.6 Comments on resources, with @mentions** of stewards (notifies the mentioned person; Phase 9's notifications).
+- [ ] **6.7 Forum link on resources:** placeholder for Phase 9 (a resource can be connected to a discussion board, and its card and open view show a "Discussion" button).
+- [ ] **6.8 Update `src/docs/COMMONS.md`** to describe folders, privacy levels and standard documents.
+
+❓ Checkpoints for Phase 6
+- **Q6.1** Can folders contain folders (nesting), or just one level?
+- **Q6.2** Who can create folders: any member, or only named roles?
+- **Q6.3** Should **Public** resources be viewable on this site without logging in (a public link), before the public website connection exists?
+- **Q6.4** OK to split "ToR & Decision Log" into a separate "ToR" and "Decision log", and turn "Meeting Notes" into a folder?
+- **Q6.5** Types: a fixed list to pick from, or tags?
+
+---
+
+### Phase 7: Meeting notes generated from events
+
+- [ ] **7.1 Auto-generate a notes document for each circle event** when it's created (or ❓Q7.1: when it starts):
+  - filed in that circle's **Meeting notes** folder in the Commons (Phase 6.3), and retrievable there
+  - linked both ways from the event
+- [ ] **7.2 Template filled from:**
+  - the circle's meeting notes template (Phase 4.4)
+  - the event's details (title, date, type, location, link, attendees/RSVPs)
+  - the **current Agenda** items for that circle (Phase 8; until then, an empty Agenda section)
+  - Different templates per event type: internal / external / loose (❓Q7.2 shows proposed templates).
+- [ ] **7.3 Visibility inherited** from the event (circle only / all stewards), shown on the note and enforced.
+- [ ] **7.4 Editing:** the **scribe** (per Q0.3) fills it in; who else can edit per ❓Q7.3. Rich text (per Q0.1). Saves automatically, with "last edited by … at …".
+- [ ] **7.5 Switch between meeting dates** on the circle page's Meeting notes section (newest first, date picker), plus a **+** to add notes for a meeting that wasn't scheduled as an event.
+- [ ] **7.6 Insert decision button** inside notes (built in Phase 8.3; leave the slot).
+- [ ] **7.7 Retire or connect** the existing "From meeting notes" scan (Commons) so it reads these notes too.
+
+❓ Checkpoints for Phase 7
+- **Q7.1** Create the notes document when the event is created, or on the day of the meeting?
+- **Q7.2** Approve the proposed templates for internal / external / loose meetings (show them).
+- **Q7.3** Who can edit meeting notes: the scribe only, any named role, or any circle member?
+- **Q7.4** Do loose meetings (pods) get notes too? Where are they filed if the pod isn't a circle?
+
+---
+
+### Phase 8: Agenda, decision log and polls
+
+- [ ] **8.1 Agenda (standard document per circle):**
+  - Items: title, details, **importance** (high/low), **urgency** (high/low), submitted by, status. Priority follows the **Eisenhower matrix** (urgent+important first, and so on). Show it as a 2×2 view and/or a sorted list.
+  - Updated **manually** or **from meeting notes** (an "add to agenda" action inside notes).
+  - **Admins and named roles** add items directly. **Plain members** submit suggestions that wait for approval (❓Q8.1 who approves).
+  - Decisions not yet made live in the Agenda.
+- [ ] **8.2 Decision log (standard document per circle):** each entry has: decision, details, date decided, meeting (link to notes), and **revisit** = N/A, 1 month, 3 months, 6 months, 1 year, 3 years or 5 years (stored as a computed revisit date). Migrate the existing `circle_decisions` rows in (new columns, not a rebuild).
+- [ ] **8.3 "Insert decision" button:**
+  - **In meeting notes:** for the scribe, Leader or Delegate.
+  - **In the admin view of a circle page:** for decisions between meetings.
+  - Creates a Decision log entry with the revisit field.
+  - If it came from an Agenda item, the Agenda item is marked decided.
+  - **Both documents point to each other** with jump links to the exact entry (anchors such as `#decision-12` / `#agenda-7`).
+- [ ] **8.4 Revisit reminders:** when a revisit date arrives, the decision reappears on the Agenda (or the circle gets a notification). ❓Q8.2
+- [ ] **8.5 Polls (gather feedback before a meeting):**
+  - An optional **widget** from a widget menu inside meeting notes.
+  - When adding a poll, the creator picks **who to ask** (circle members, named roles, specific stewards, all stewards).
+  - The poll is **sent as a message** to those people.
+  - Responses appear **live in the meeting notes poll**.
+  - Tables `polls`, `poll_options`, `poll_responses` (indexed).
+  - ❓Q8.3, Q8.4
+- [ ] **8.6 Cross-circle topics, the manual part:** in meeting notes, admins/scribes can mark a topic to **also appear on other circles' Agendas** (pick circles), shown there as "From <circle>". (The AI part is in Phase 12.)
+
+❓ Checkpoints for Phase 8
+- **Q8.1** Who approves agenda suggestions from plain members: the Leader, any named role, or admins?
+- **Q8.2** When a decision is due for revisiting: put it back on the Agenda automatically, or just notify the circle?
+- **Q8.3** Polls: anonymous or named responses? Single choice, multiple choice, or free text too?
+- **Q8.4** Polls "sent as a message": a platform message, an email (needs Phase 11), or both?
+
+---
+
+### Phase 9: Forums and messaging upgrades
+
+- [ ] **9.1 Forums (discussion boards) replace "group chats":**
+  - A **Forums** tab under **Connect** (header flyout + `ConnectSubnav`).
+  - A **Forum** tab/section on circle pages when a forum is connected to that circle, chosen when creating the board.
+  - Boards hold threads, threads hold replies.
+  - Tables `forums`, `forum_threads`, `forum_posts` (indexed).
+  - ❓Q9.1, Q9.2
+- [ ] **9.2 Resources ↔ forums:** a Commons resource can be connected to a board. Its card preview and opened view show a **Discussion** button linking to it (completes 6.7).
+- [ ] **9.3 New message button** on the Messages page to start a one-to-one conversation with anyone (search by name).
+- [ ] **9.4 Photos beside names everywhere** members appear (directory, messages, events attendees, email, Commons authors, decision log, forums), each opening the profile pop-up from Phase 3.
+- [ ] **9.5 Notifications:** optional email for new messages / forum replies / @mentions (email needs Phase 11), and on-site notification badges. Add notification settings to the profile Settings tab. ❓Q9.3
+- [ ] **9.6 Links to outside group chats** (WhatsApp, Signal): a circle or forum can list its outside chat link(s). (Automatic two-way connections are out of scope unless asked.)
+
+❓ Checkpoints for Phase 9
+- **Q9.1** Who can create a forum: anyone, named roles, or admins?
+- **Q9.2** Forum visibility options: same three levels as resources (circle / all stewards / public)?
+- **Q9.3** Default notification settings for new members: email for everything, a daily digest, or off?
+
+---
+
+### Phase 10: Dashboard bento panels
+
+- [ ] **10.1 Editable, rearrangeable panels** on the dashboard (existing TODO item). Panels: Alliance updates, Circle updates, Messages, Forums, Assigned items, Upcoming events, Polls waiting for me, Agenda items to approve. Layout saved per person.
+- [ ] **10.2 Assigned items** panel: agenda items, polls, approvals and pending reviews assigned to me.
+- [ ] **10.3** Tick off the matching TODO.md items.
+- ❓**Q10.1** Which panels show by default for a new steward?
+
+---
+
+### Phase 11: Alliance email, next stage (needs operator first)
+
+Operator prerequisites, already in TODO.md: the email service key and sender address, and the inbound webhook. Mark ⏸ until they're done, then:
+
+- [ ] **11.1 Real send and receive** through hello@ (inbound webhook into the inbox).
+- [ ] **11.2 Real tracking** of delivered / opened / clicked / bounced (email service events into `stats_json`).
+- [ ] **11.3 Rich text editor with images** for campaigns (per Q0.1; images need file storage, see the R2 TODO item).
+- [ ] **11.4 Inbox filters** by circle / mailing list. **Email history** per group and per person (on profiles for admins).
+- [ ] **11.5 Gradual sending** for large campaigns, to stay within the daily limit.
+- [ ] **11.6 Semi-automatic newsletter:** pull recent alliance updates, events and new public resources into a draft for review.
+- [ ] **11.7 Mailing-list-only accounts** and the related import (existing TODO items).
+- [ ] **11.8** Emailed reminders and notifications switched on for Phases 5, 8 and 9.
+
+---
+
+### Phase 12: AI features (needs an AI connection from the operator)
+
+Prerequisite: an AI binding (for example Workers AI) in `wrangler.jsonc`, already noted in TODO.md. Mark ⏸ until then.
+
+- [ ] **12.1 Cross-circle topics, the AI part:** on demand, scan meeting notes across circles and suggest common topics/threads. These show in the **Commons knowledge graph**.
+- [ ] **12.2 Knowledge graph upgrade:** connections between ideas, plus tensions and blind spots.
+- [ ] **12.3 Ask the Commons:** a lightweight question box that answers from resources and **links its sources**. Content is turned into searchable form (vectors) on upload.
+- [ ] **12.4 Email highlights:** flag important emails needing replies (with admin reminders), suspected spam/phishing, and unresponsive stewards.
+- [ ] **12.5 Smarter "From meeting notes" reading** (existing TODO item).
+- ❓**Q12.1** Privacy: should AI ever read circle-only content, or only all-steward and public content?
+
+---
+
+### Phase 13: Admin monitoring, security, ToR, undo
+
+- [ ] **13.1 Activity by steward** on the analytics page (who's active, last seen, contributions).
+- [ ] **13.2 Page speed and outage monitoring** with alerts. Partly operator work (Cloudflare settings) → TODO line.
+- [ ] **13.3 Always-on security alerts** (unusual logins, many failed logins, mass changes). Operator part → TODO line.
+- [ ] **13.4 Undo by admin:** from the Activity page, admins can undo a steward's change, for the kinds of change where that's safe. Needs "before" values saved in `activity_log`. ❓Q13.1
+- [ ] **13.5 ToR fields and approval:** admins define the Terms of Reference fields. Circles fill them in. The parent circle or admins approve. (Builds on the Agreement page and Phase 4.)
+- ❓**Q13.2** Who should get monitoring and security alerts, and how (email, site notice)?
+
+---
+
+### Phase 14: Onboarding, FAQ editing, ways to meet, fundraising
+
+- [ ] **14.1 Guided onboarding** for new members after activation: a short checklist (complete profile, set preferences, explore circles, join a pod, read the joining guide).
+- [ ] **14.2 FAQ editable by stewards:** stewards can suggest edits to existing answers. Admins approve (or edits go live straight away: ❓Q14.1). Optionally merge the FAQ into the Commons as a resource hub.
+- [ ] **14.3 More ways to meet:** "buddy call" suggestions for people with shared interests (uses `src/lib/matching.ts`). Possibly done through pods (Phase 5).
+- [ ] **14.4 Fundraising:** parked. ❓Q14.2 when it comes up (a circle with its own tools; no banking integration).
+
+---
+
+## Part D: Decisions log
+
+Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`. Answers here override the defaults in Part C.
+
+### Already decided (from Rebecca's notes, 2026-12-18)
+
+- Add a circle stays **admin-only**. Regular stewards see a "contact Central Circle" note instead.
+- The next open meeting preview sits **directly below "How to join"** on each circle card, with a label. It shows only that circle's next meeting **open to non-members**.
+- The email audience defaults to **everyone eligible for newsletters** (any signed-up steward who allows email updates). Filters are optional extras.
+- Member **photo row with hover + profile pop-up + Message** goes on the **Circles list cards only**. On a circle's own page, photos sit **beside name and role** (no hover).
+- A **table of contents** of jump links goes under the member list on circle pages.
+- **Central Circle membership = all Leaders and Delegates**, automatically, for consent-based decisions.
+- Sociocratic elements side menu = **navigation + modular picker**. **Aims and Domain are required and locked.**
+- Admin Circles area has **one tab per circle**.
+- "Circle only / all stewards" is set **on the event**. Meeting notes inherit it and are **auto-generated per event** from the circle's agenda + event details, stored in the circle's **Commons Meeting notes folder**.
+- **Insert decision** appears in meeting notes (scribe, Leader, Delegate) and in the admin view of a circle page.
+- **Agenda** is a standard, non-removable Commons document, prioritized by **importance + urgency (Eisenhower)**. Named roles/admins add directly; plain members suggest for approval. Undecided decisions go in the Agenda, decided ones in the **Decision log**, linked to each other at the exact entry. Revisit options: N/A, 1 month, 3 months, 6 months, 1 year, 3 years, 5 years.
+- **Polls**: an optional widget in meeting notes, sent as a message to chosen people, responses shown live in the notes.
+- Cross-circle topics: **AI-derived** (shown in the knowledge graph) plus **manual** sharing of a topic onto other circles' agendas.
+- "Group chats" = **Forums**: a tab in Connect and in circle pages (when linked to a circle). Resources can link to a forum (button on preview and open view).
+- Resources always belong to a circle, with visibility **Circle members / All stewards / Public**. All-steward resources also show in **Central Circle's tab** with the owning circle's tag. Public resources will later connect to the public website.
+- Commons items are **folders or documents** with icons, Google Drive style.
+- Welcome message + description with **Apply / Activate / Login below it**, all on the front door. **A separate plain login page** for people with accounts.
+- The circles menu hover issue is **already fixed**.
+- **New:** stewards can submit events (presentations, tea chats, external events) for moderator approval. Event types **Internal / External / Loose**, which decide the notes template. Loose meetings can be organized into **Pods** (temporary interest groups) with their own tab on the events page. **Anyone starts a pod; only admins approve.**
+
+### Answers given while running the plan
+
+<!-- Add new answers below, newest last. -->
