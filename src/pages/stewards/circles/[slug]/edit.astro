@@ -80,17 +80,39 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
   </header>
 
   <div class="edit-layout">
-    <nav class="element-menu" aria-label="Circle elements">
-      <h2>Circle elements</h2>
-      <p class="menu-help">In page order. Use the arrows to move an element; tick “Beside” to put an add-on next to the one above.</p>
+    <nav class="element-menu" aria-label="Circle elements" data-element-menu>
+      <div class="menu-head">
+        <h2>Circle elements</h2>
+        <button
+          type="button"
+          class="mode-toggle"
+          data-mode-toggle
+          aria-pressed="false"
+          aria-label="Reorder with keyboard"
+          title="Reorder with the keyboard instead of dragging"
+        >
+          <span aria-hidden="true">⌨</span>
+          <span class="mode-toggle__text">Keyboard</span>
+        </button>
+      </div>
+      <p class="menu-help menu-help--drag">
+        In page order. Drag <span aria-hidden="true">⠿</span> to move an element. Drop an add-on on the right half of
+        another add-on to put them side by side.
+      </p>
+      <p class="menu-help menu-help--keys">
+        In page order. Use the arrow buttons to move an element; tick “Beside” to put an add-on next to the one above.
+      </p>
       <ol class="element-menu__list element-order" data-element-order>
         {units.map((u, i) => (
-          <li class="order-item" data-unit={u.key} data-can-beside={u.canSitBeside ? "1" : "0"}>
-            <a href={`#${unitAnchor(u.key)}`} data-element-link={u.key}>
-              {u.locked && <span aria-hidden="true" class="lock">🔒</span>}
-              {u.label}
-              {u.locked && <span class="visually-hidden">(standard, can’t be removed)</span>}
-            </a>
+          <li class="order-item" data-unit={u.key} data-can-beside={u.canSitBeside ? "1" : "0"} data-label={u.label}>
+            <div class="order-row">
+              <span class="drag-handle" data-drag-handle aria-hidden="true" title="Drag to move">⠿</span>
+              <a href={`#${unitAnchor(u.key)}`} data-element-link={u.key}>
+                {u.locked && <span aria-hidden="true" class="lock">🔒</span>}
+                {u.label}
+                {u.locked && <span class="visually-hidden">(standard, can’t be removed)</span>}
+              </a>
+            </div>
             <span class="order-controls">
               <button type="button" class="order-btn" data-move="up" aria-label={`Move ${u.label} up`} title="Move up">↑</button>
               <button type="button" class="order-btn" data-move="down" aria-label={`Move ${u.label} down`} title="Move down">↓</button>
@@ -109,7 +131,7 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
       <ul class="element-menu__list">
         {FIXED_ELEMENTS.map((f) => (
           <li>
-            <a href={`#${fixedAnchor[f.key]}`} data-element-link={f.key} title={`Always ${f.where}`}>
+            <a href={`#${fixedAnchor[f.key]}`} data-element-link={f.key}>
               <span aria-hidden="true" class="lock">🔒</span>
               {f.label}
               <span class="fixed-where">{f.where}</span>
@@ -464,6 +486,116 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     border-bottom: 1px solid var(--color-surface-subtle);
   }
 
+  .menu-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+
+  .menu-head h2 {
+    margin: 0;
+  }
+
+  .mode-toggle {
+    display: inline-flex;
+    gap: 0.25rem;
+    align-items: center;
+    font: inherit;
+    font-size: 0.7rem;
+    padding: 0.15rem 0.45rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: 999px;
+    background: none;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+
+  .mode-toggle[aria-pressed="true"] {
+    background: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-surface, #fff);
+  }
+
+  /* Drag mode (default): handles show, arrow buttons and "Beside" boxes hide. */
+  .element-menu .order-controls,
+  .element-menu .menu-help--keys {
+    display: none;
+  }
+
+  .element-menu.is-keyboard .order-controls {
+    display: flex;
+  }
+
+  .element-menu.is-keyboard .menu-help--keys {
+    display: block;
+  }
+
+  .element-menu.is-keyboard .menu-help--drag,
+  .element-menu.is-keyboard .drag-handle {
+    display: none;
+  }
+
+  .order-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.15rem;
+  }
+
+  .order-row a {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .drag-handle {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    color: var(--color-muted);
+    padding: 0.2rem 0.15rem;
+    border-radius: var(--radius-sm);
+    line-height: 1;
+  }
+
+  .drag-handle:hover {
+    background: var(--color-surface-subtle);
+    color: var(--color-ink);
+  }
+
+  .order-item.is-dragging {
+    opacity: 0.55;
+    background: var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .element-menu.is-dragging-any,
+  .element-menu.is-dragging-any * {
+    cursor: grabbing !important;
+    user-select: none;
+  }
+
+  /* Side-by-side pairs in the menu: the add-on beside the one above is joined to it. */
+  .order-item.is-beside {
+    margin-top: -0.3rem;
+    padding-left: var(--space-3);
+    border-left: 2px solid var(--color-surface-subtle);
+  }
+
+  .order-item.drop-beside {
+    box-shadow: inset -4px 0 0 var(--color-accent, #f5c84c);
+    background: color-mix(in srgb, var(--color-accent, #f5c84c) 18%, transparent);
+    border-radius: var(--radius-sm);
+  }
+
+  .order-item.drop-beside::after {
+    content: "Drop to put side by side";
+    display: block;
+    font-size: 0.7rem;
+    color: var(--color-ink-soft);
+    padding: 0 var(--space-2) 0.2rem;
+  }
+
   .order-controls {
     display: flex;
     gap: 0.25rem;
@@ -496,7 +628,7 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     margin-left: auto;
   }
 
-  .order-item.is-beside > a::before {
+  .order-item.is-beside .order-row a::before {
     content: "↳ ";
     color: var(--color-muted);
   }
@@ -717,6 +849,131 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     saveOrder();
   });
   refreshOrderControls();
+
+  // Drag and drop (Q4.7 follow-up): drag the ⠿ handle up or down; drop an add-on on the right half
+  // of another add-on to put them side by side. An item with add-ons beside it moves with them.
+  // Pointer events, so it works with a mouse, a pen or a finger.
+  const elementMenu = document.querySelector<HTMLElement>("[data-element-menu]");
+  const orderItems = () => [...(orderList?.querySelectorAll<HTMLLIElement>(".order-item") ?? [])];
+  const besideBox = (li: Element) => li.querySelector<HTMLInputElement>("[data-beside]");
+  const isBeside = (li: Element | null): li is HTMLLIElement => !!li && !!besideBox(li)?.checked;
+  const snapshot = () =>
+    JSON.stringify(orderItems().map((li) => [li.dataset.unit, isBeside(li)]));
+
+  let drag: { group: HTMLLIElement[]; besideTarget: HTMLLIElement | null; before: string } | null = null;
+
+  function clearDropBeside() {
+    orderList?.querySelectorAll(".drop-beside").forEach((el) => el.classList.remove("drop-beside"));
+  }
+
+  function autoScroll(y: number) {
+    if (elementMenu && elementMenu.scrollHeight > elementMenu.clientHeight) {
+      const r = elementMenu.getBoundingClientRect();
+      if (y < r.top + 32) elementMenu.scrollTop -= 10;
+      else if (y > r.bottom - 32) elementMenu.scrollTop += 10;
+    }
+    if (y < 40) window.scrollBy(0, -10);
+    else if (y > window.innerHeight - 40) window.scrollBy(0, 10);
+  }
+
+  orderList?.addEventListener("pointerdown", (event) => {
+    const handle = (event.target as HTMLElement).closest<HTMLElement>("[data-drag-handle]");
+    if (!handle || event.button !== 0 || elementMenu?.classList.contains("is-keyboard")) return;
+    event.preventDefault();
+    const li = handle.closest<HTMLLIElement>(".order-item")!;
+    const group = [li];
+    if (!isBeside(li)) {
+      let next = li.nextElementSibling;
+      while (isBeside(next)) {
+        group.push(next);
+        next = next.nextElementSibling;
+      }
+    }
+    drag = { group, besideTarget: null, before: snapshot() };
+    handle.setPointerCapture(event.pointerId);
+    group.forEach((g) => g.classList.add("is-dragging"));
+    elementMenu?.classList.add("is-dragging-any");
+  });
+
+  orderList?.addEventListener("pointermove", (event) => {
+    if (!drag || !orderList) return;
+    autoScroll(event.clientY);
+    const { group } = drag;
+    const target = orderItems().find((li) => {
+      if (group.includes(li)) return false;
+      const r = li.getBoundingClientRect();
+      return event.clientY >= r.top && event.clientY <= r.bottom;
+    });
+    clearDropBeside();
+    drag.besideTarget = null;
+    if (!target) return;
+    const r = target.getBoundingClientRect();
+    const canPair = group.length === 1 && group[0].dataset.canBeside === "1" && target.dataset.canBeside === "1";
+    if (canPair && event.clientX > r.left + r.width * 0.6) {
+      target.classList.add("drop-beside");
+      drag.besideTarget = target;
+      return;
+    }
+    // Move between rows, never splitting a side-by-side pair.
+    let ref: Element | null;
+    if (event.clientY > r.top + r.height / 2) {
+      let end: Element = target;
+      while (isBeside(end.nextElementSibling) && !group.includes(end.nextElementSibling)) end = end.nextElementSibling;
+      ref = end.nextElementSibling;
+    } else {
+      let start: Element = target;
+      while (isBeside(start) && start.previousElementSibling && !group.includes(start.previousElementSibling as HTMLLIElement)) {
+        start = start.previousElementSibling;
+      }
+      ref = start;
+    }
+    if (ref && group.includes(ref as HTMLLIElement)) return;
+    for (const item of group) orderList.insertBefore(item, ref);
+  });
+
+  function endDrag() {
+    if (!drag) return;
+    const { group, besideTarget, before } = drag;
+    drag = null;
+    clearDropBeside();
+    group.forEach((g) => g.classList.remove("is-dragging"));
+    elementMenu?.classList.remove("is-dragging-any");
+    const lead = group[0];
+    const box = besideBox(lead);
+    if (besideTarget) {
+      // Join the end of the target's row.
+      let end: Element = besideTarget;
+      while (isBeside(end.nextElementSibling) && end.nextElementSibling !== lead) end = end.nextElementSibling;
+      end.after(lead);
+      if (box) box.checked = true;
+    } else if (box && group.length === 1) {
+      box.checked = false;
+    }
+    refreshOrderControls();
+    if (snapshot() !== before) saveOrder();
+  }
+  orderList?.addEventListener("pointerup", endDrag);
+  orderList?.addEventListener("pointercancel", endDrag);
+
+  // Keyboard / screen reader mode: the arrow buttons and "Beside" boxes (remembered per browser).
+  const modeToggle = elementMenu?.querySelector<HTMLButtonElement>("[data-mode-toggle]");
+  function setKeyboardMode(on: boolean, moveFocus = false) {
+    elementMenu?.classList.toggle("is-keyboard", on);
+    modeToggle?.setAttribute("aria-pressed", String(on));
+    if (modeToggle) {
+      modeToggle.title = on ? "Switch back to dragging" : "Reorder with the keyboard instead of dragging";
+    }
+    try {
+      localStorage.setItem("circle-menu-keyboard", on ? "1" : "0");
+    } catch {}
+    if (on && moveFocus) orderList?.querySelector<HTMLButtonElement>("[data-move]:not(:disabled)")?.focus();
+  }
+  let keyboardSaved = false;
+  try {
+    keyboardSaved = localStorage.getItem("circle-menu-keyboard") === "1";
+  } catch {}
+  setKeyboardMode(keyboardSaved);
+  modeToggle?.addEventListener("click", () => setKeyboardMode(!elementMenu?.classList.contains("is-keyboard"), true));
 
   const menuStatus = document.querySelector<HTMLElement>("[data-menu-status]");
   document.querySelectorAll<HTMLButtonElement>("[data-add-element]").forEach((btn) => {

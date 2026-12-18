@@ -127,7 +127,7 @@ test("4.1: the Edit page menu locks the standard elements and offers the rest", 
   await expect(page.locator("#el-deliverables")).toContainText("A yearly report on the Commons.");
 });
 
-test("Q4.7: a Leader chooses the order and puts add-ons side by side", async ({ page }) => {
+test("Q4.7: keyboard mode — a Leader chooses the order and puts add-ons side by side", async ({ page }) => {
   // Iris leads Liberating Tools, which has no add-ons in the sample data.
   await signIn(page, "iris@demo.weall.local");
   for (const key of ["purpose", "policies"]) {
@@ -137,6 +137,10 @@ test("Q4.7: a Leader chooses the order and puts add-ons side by side", async ({ 
   await page.goto("/stewards/circles/liberating-tools/edit");
   const menu = page.getByRole("navigation", { name: "Circle elements" });
   const status = menu.locator("[data-order-status]");
+  // Dragging is the default; the small Keyboard button switches to arrow buttons and "Beside" boxes.
+  await expect(menu.getByRole("button", { name: "Move Purpose / Driver up" })).toBeHidden();
+  await menu.getByRole("button", { name: "Reorder with keyboard" }).click();
+  await expect(menu.getByRole("button", { name: "Reorder with keyboard" })).toHaveAttribute("aria-pressed", "true");
   // Standard clusters can't sit beside anything, so their rows have no "Beside" box.
   await expect(menu.locator('[data-unit="meetings"] [data-beside]')).toHaveCount(0);
   await menu.locator('[data-unit="policies"] [data-beside]').check();
@@ -160,6 +164,64 @@ test("Q4.7: a Leader chooses the order and puts add-ons side by side", async ({ 
     els.map((el) => `${el.id}:${(el as HTMLElement).dataset.span ?? ""}`),
   );
   expect(placed.slice(0, 3)).toEqual(["el-purpose:3", "el-policies:3", "aims-domain:"]);
+});
+
+test("Q4.7: drag and drop — move an element, drop an add-on beside another, drag it back out", async ({ page }) => {
+  await signIn(page, "iris@demo.weall.local");
+  await page.goto("/stewards/circles/liberating-tools/edit");
+  const menu = page.getByRole("navigation", { name: "Circle elements" });
+  // The previous test left keyboard mode on in this browser; switch back to dragging.
+  const toggle = menu.getByRole("button", { name: "Reorder with keyboard" });
+  if ((await toggle.getAttribute("aria-pressed")) === "true") await toggle.click();
+  const status = menu.locator("[data-order-status]");
+  const item = (key: string) => menu.locator(`[data-unit="${key}"]`);
+  const order = () =>
+    menu.locator("[data-element-order] [data-unit]").evaluateAll((lis) =>
+      lis.map((li) => `${(li as HTMLElement).dataset.unit}${li.classList.contains("is-beside") ? "(beside)" : ""}`),
+    );
+  async function dragTo(key: string, x: number, y: number) {
+    const handle = item(key).locator("[data-drag-handle]");
+    const box = (await handle.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 8 });
+    await page.mouse.up();
+    await expect(status).toHaveText("Order saved. The circle page shows it.");
+    await status.evaluate((el) => (el.textContent = ""));
+  }
+
+  // Start: Purpose and Policies side by side, then Aims and domain.
+  expect((await order()).slice(0, 3)).toEqual(["purpose", "policies(beside)", "aims_domain"]);
+
+  // Drag Policies out below Aims and domain: it gets its own row.
+  const ad = (await item("aims_domain").boundingBox())!;
+  await dragTo("policies", ad.x + 30, ad.y + ad.height * 0.8);
+  expect((await order()).slice(0, 3)).toEqual(["purpose", "aims_domain", "policies"]);
+
+  // Nothing can be dropped beside a standard pair: hovering its right half just moves Purpose
+  // between rows.
+  const mt = (await item("meetings").boundingBox())!;
+  const grip = (await item("purpose").locator("[data-drag-handle]").boundingBox())!;
+  await page.mouse.move(grip.x + 3, grip.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(mt.x + mt.width * 0.85, mt.y + mt.height * 0.3);
+  await expect(menu.locator(".drop-beside")).toHaveCount(0);
+  await page.mouse.up();
+  // Purpose was already just above Meetings, so nothing changed.
+  expect((await order()).slice(0, 4)).toEqual(["aims_domain", "policies", "purpose", "meetings"]);
+
+  // Drop Purpose on the right half of Policies: they sit side by side again.
+  const pol = (await item("policies").boundingBox())!;
+  await dragTo("purpose", pol.x + pol.width * 0.85, pol.y + pol.height / 2);
+  expect((await order()).slice(0, 3)).toEqual(["aims_domain", "policies", "purpose(beside)"]);
+
+  await page.goto("/stewards/circles/liberating-tools");
+  const placed = await page.locator(".circle-main > *").evaluateAll((els) =>
+    els.map((el) => `${el.id}:${(el as HTMLElement).dataset.span ?? ""}`),
+  );
+  expect(placed.slice(0, 1)).toEqual(["aims-domain:"]);
+  expect(placed).toContain("el-policies:3");
+  expect(placed).toContain("el-purpose:3");
 });
 
 test("4.1, Q4.6: only named roles and admins change elements; standard ones can't be removed", async ({ page }) => {
