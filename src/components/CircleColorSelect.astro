@@ -1,5 +1,6 @@
 ---
 import type { CircleColorDef } from "../lib/circle-colors";
+import WeAllCircle from "./WeAllCircle.astro";
 
 interface Props {
   availableColors: CircleColorDef[];
@@ -19,62 +20,163 @@ const activeToken =
   availableColors.find((c) => c.token === selectedToken)?.token ??
   availableColors[0]?.token ??
   "";
-const activeHex = availableColors.find((c) => c.token === activeToken)?.hex ?? "#00a9e0";
+const active = availableColors.find((c) => c.token === activeToken);
+
+// Unique ids so the picker can appear more than once on a page.
+const uid = `color-${Math.random().toString(36).slice(2, 8)}`;
 ---
 
-<label class="color-select-field" data-color-select-root>
-  <span>{label}</span>
+<div class="color-select-field" data-color-select-root>
+  <span class="color-select-label" id={`${uid}-label`}>{label}</span>
   {availableColors.length > 0 ? (
-    <div class="color-select-row">
-      <span
-        class="color-select-swatch"
-        data-color-swatch
-        style={`background:${activeHex}`}
-        aria-hidden="true"
-      ></span>
-      <select name={name} data-color-select required>
+    <>
+      {/* Plain drop-down: works without JavaScript and is what the form sends. */}
+      <select
+        class="color-select-native"
+        name={name}
+        data-color-select
+        required
+        aria-labelledby={`${uid}-label`}
+      >
         {availableColors.map((c) => (
-          <option value={c.token} data-hex={c.hex} selected={c.token === activeToken}>
+          <option value={c.token} selected={c.token === activeToken}>
             {c.label}
           </option>
         ))}
       </select>
-    </div>
+
+      {/* Picker with colour rings; replaces the plain drop-down once the page script runs. */}
+      <div class="color-picker" data-color-picker hidden>
+        <button
+          type="button"
+          class="color-picker__button"
+          data-color-button
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls={`${uid}-list`}
+          aria-labelledby={`${uid}-label ${uid}-value`}
+        >
+          <span class="color-picker__value" id={`${uid}-value`} data-color-value>
+            {active && <WeAllCircle variant={active.token} size={24} animate={false} />}
+            <span data-color-value-text>{active?.label}</span>
+          </span>
+          <span class="color-picker__chevron" aria-hidden="true">▾</span>
+        </button>
+        <ul
+          class="color-picker__list"
+          id={`${uid}-list`}
+          role="listbox"
+          tabindex="-1"
+          aria-labelledby={`${uid}-label`}
+          data-color-list
+          hidden
+        >
+          {availableColors.map((c) => (
+            <li
+              role="option"
+              id={`${uid}-${c.token}`}
+              class="color-picker__option"
+              data-value={c.token}
+              aria-selected={c.token === activeToken ? "true" : "false"}
+            >
+              <WeAllCircle variant={c.token} size={24} animate={false} />
+              <span data-option-text>{c.label}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </>
   ) : (
     <p class="color-select-empty">All 20 colours are currently in use by existing circles.</p>
   )}
-</label>
+</div>
 
 <style>
   .color-select-field {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
+  }
+
+  .color-select-label {
     font-weight: 700;
   }
 
-  .color-select-row {
+  .color-picker {
+    position: relative;
+  }
+
+  .color-picker__button {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    width: 100%;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--commons-card-edge);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .color-picker__value {
+    display: inline-flex;
     align-items: center;
     gap: var(--space-2);
   }
 
-  .color-select-row select {
-    flex: 1;
-    min-width: 0;
+  .color-picker__chevron {
+    color: var(--color-muted);
   }
 
-  .color-select-swatch {
-    width: 1.5rem;
-    height: 1.5rem;
-    border-radius: 50%;
-    border: 1px solid rgba(0, 0, 0, 0.18);
-    flex-shrink: 0;
+  .color-picker__list {
+    position: absolute;
+    z-index: 10;
+    top: calc(100% + var(--space-1));
+    left: 0;
+    right: 0;
+    max-height: 16rem;
+    overflow-y: auto;
+    margin: 0;
+    padding: var(--space-1);
+    list-style: none;
+    background: var(--color-surface);
+    border: 1px solid var(--commons-card-edge);
+    border-radius: var(--radius-sm);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  }
+
+  .color-picker__list[hidden] {
+    display: none;
+  }
+
+  .color-picker__option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .color-picker__option.is-active {
+    background: var(--color-surface-subtle);
+  }
+
+  .color-picker__option[aria-selected="true"] {
+    font-weight: 700;
+  }
+
+  .color-picker__option[aria-selected="true"]::after {
+    content: "✓";
+    margin-left: auto;
   }
 
   .color-select-empty {
     margin: 0;
-    font-weight: 400;
     font-size: var(--text-sm);
     color: var(--color-muted);
   }
@@ -83,14 +185,110 @@ const activeHex = availableColors.find((c) => c.token === activeToken)?.hex ?? "
 <script>
   document.querySelectorAll<HTMLElement>("[data-color-select-root]").forEach((root) => {
     const select = root.querySelector<HTMLSelectElement>("[data-color-select]");
-    const swatch = root.querySelector<HTMLElement>("[data-color-swatch]");
-    if (!select || !swatch) return;
-    const sync = () => {
-      const opt = select.selectedOptions[0];
-      const hex = opt?.dataset.hex;
-      if (hex) swatch.style.background = hex;
+    const picker = root.querySelector<HTMLElement>("[data-color-picker]");
+    const button = root.querySelector<HTMLButtonElement>("[data-color-button]");
+    const list = root.querySelector<HTMLElement>("[data-color-list]");
+    const valueEl = root.querySelector<HTMLElement>("[data-color-value]");
+    if (!select || !picker || !button || !list || !valueEl) return;
+
+    const options = [...list.querySelectorAll<HTMLElement>("[role=option]")];
+    let activeIndex = 0;
+
+    // Swap the plain drop-down for the ring picker.
+    select.hidden = true;
+    select.tabIndex = -1;
+    picker.hidden = false;
+
+    const showSelected = () => {
+      const current = options.find((o) => o.dataset.value === select.value) ?? options[0];
+      options.forEach((o) => o.setAttribute("aria-selected", o === current ? "true" : "false"));
+      const ring = current.querySelector(".weall-circle")?.cloneNode(true);
+      const text = document.createElement("span");
+      text.textContent = current.querySelector("[data-option-text]")?.textContent ?? "";
+      valueEl.replaceChildren(...(ring ? [ring] : []), text);
     };
-    sync();
-    select.addEventListener("change", sync);
+
+    const setActive = (i: number) => {
+      activeIndex = Math.max(0, Math.min(options.length - 1, i));
+      options.forEach((o, idx) => o.classList.toggle("is-active", idx === activeIndex));
+      const opt = options[activeIndex];
+      list.setAttribute("aria-activedescendant", opt.id);
+      opt.scrollIntoView({ block: "nearest" });
+    };
+
+    const open = () => {
+      list.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      setActive(Math.max(0, options.findIndex((o) => o.dataset.value === select.value)));
+      list.focus();
+    };
+
+    const close = (focusButton = true) => {
+      if (list.hidden) return;
+      list.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      if (focusButton) button.focus();
+    };
+
+    const choose = (i: number) => {
+      const value = options[i]?.dataset.value;
+      if (!value) return;
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      showSelected();
+      close();
+    };
+
+    button.addEventListener("click", () => (list.hidden ? open() : close()));
+    button.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        open();
+      }
+    });
+
+    options.forEach((o, i) => {
+      o.addEventListener("click", () => choose(i));
+      o.addEventListener("mousemove", () => setActive(i));
+    });
+
+    list.addEventListener("keydown", (e) => {
+      const keys: Record<string, () => void> = {
+        ArrowDown: () => setActive(activeIndex + 1),
+        ArrowUp: () => setActive(activeIndex - 1),
+        Home: () => setActive(0),
+        End: () => setActive(options.length - 1),
+        Enter: () => choose(activeIndex),
+        " ": () => choose(activeIndex),
+        Escape: () => close(),
+        Tab: () => close(false),
+      };
+      const action = keys[e.key];
+      if (action) {
+        // Escape closes only the list, not the whole pop-up around it.
+        if (e.key !== "Tab") e.preventDefault();
+        e.stopPropagation();
+        action();
+        return;
+      }
+      // Typing a letter jumps to the first colour starting with it.
+      if (e.key.length === 1) {
+        const letter = e.key.toLowerCase();
+        const start = activeIndex + 1;
+        const ordered = [...options.slice(start), ...options.slice(0, start)];
+        const match = ordered.find((o) =>
+          (o.textContent ?? "").trim().toLowerCase().startsWith(letter),
+        );
+        if (match) setActive(options.indexOf(match));
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!root.contains(e.target as Node)) close(false);
+    });
+
+    // Keep the picker in step if the form is reset or the value is changed elsewhere.
+    select.form?.addEventListener("reset", () => setTimeout(showSelected));
+    select.addEventListener("change", showSelected);
   });
 </script>
