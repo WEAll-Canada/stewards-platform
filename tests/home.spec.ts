@@ -1,3 +1,4 @@
+import "./sample-data";
 import { expect, test } from "@playwright/test";
 
 test("home page loads with a heading", async ({ page }) => {

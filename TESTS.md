@@ -71,4 +71,9 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Commons: files can be uploaded and downloaded intact (served sandboxed), unsafe file types are refused, and people outside the circle can't download them. (tests/stewards-platform.spec.ts)
 - [manual] Commons on staging: upload a real PDF and Word file, open and download them; add tags with Enter, comma and the "Tags already used" buttons.
 - [auto] Circles use a 20-colour library where used colours are hidden in create/edit/setup, leads can pick a colour during setup, and assigning circle leads uses an autocomplete search box. (tests/stewards-platform.spec.ts)
+<<<<<<< HEAD
 - [auto] Pop-ups: every pop-up uses the shared frame with space around its content, and every spacing size the site uses is defined. (tests/popups.spec.ts)
+=======
+- [auto] Starter files loaded onto staging (seed/) contain no sample accounts or sample circles; sample data for the checks lives only in tests/fixtures/. (tests/no-demo-data.spec.ts)
+- [manual] After shipping, staging shows only real members and Central Circle; the sample people (Admin, Alex, Maya and others) and the Knowledge Building, Policy, Liberating Tools and Grassroots circles are gone.
+>>>>>>> c94f91a (Remove all demo data (sample people, 4 sample circles and sample content); keep real members and Central Circle; sample data now only used by the automatic checks)

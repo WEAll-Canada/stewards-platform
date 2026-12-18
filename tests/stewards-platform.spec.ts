@@ -1,3 +1,4 @@
+import "./sample-data";
 import { expect, test } from "@playwright/test";
 
 let visitor = 0;

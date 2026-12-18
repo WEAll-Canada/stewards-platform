@@ -1,3 +1,4 @@
+import "./sample-data";
 import { expect, test } from "@playwright/test";
 import { parseTags, scanMeetingNotes } from "../src/lib/commons";
 

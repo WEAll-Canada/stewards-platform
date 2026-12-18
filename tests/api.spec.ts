@@ -1,3 +1,4 @@
+import "./sample-data";
 import { expect, test } from "@playwright/test";
 
 // Each test acts as its own visitor so rate limits don't carry over between tests.
