@@ -147,7 +147,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
   </ul>
   <p id="circle-status" role="status"></p>
 
-  <dialog id="how-to-join-dialog" class="circle-dialog">
+  <dialog id="how-to-join-dialog" class="circle-dialog popup popup--small">
     <h2 data-htj-title>How to join</h2>
     <p class="htj-body" data-htj-body></p>
     <div class="dialog-actions">
@@ -158,7 +158,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
   </dialog>
 
   {isAdmin && (
-    <dialog id="add-circle-dialog" class="circle-dialog">
+    <dialog id="add-circle-dialog" class="circle-dialog popup">
       <h2>Add a circle</h2>
       <form id="add-circle-form" class="dialog-form">
         <label>
@@ -271,15 +271,6 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     flex-wrap: wrap;
     gap: var(--space-2);
     align-items: center;
-  }
-
-  .circle-dialog {
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-md);
-    padding: var(--space-5);
-    max-width: 32rem;
-    width: min(92vw, 32rem);
-    box-shadow: var(--shadow-soft);
   }
 
   .circle-dialog h2 {

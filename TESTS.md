@@ -71,3 +71,4 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Commons: files can be uploaded and downloaded intact (served sandboxed), unsafe file types are refused, and people outside the circle can't download them. (tests/stewards-platform.spec.ts)
 - [manual] Commons on staging: upload a real PDF and Word file, open and download them; add tags with Enter, comma and the "Tags already used" buttons.
 - [auto] Circles use a 20-colour library where used colours are hidden in create/edit/setup, leads can pick a colour during setup, and assigning circle leads uses an autocomplete search box. (tests/stewards-platform.spec.ts)
+- [auto] Pop-ups: every pop-up uses the shared frame with space around its content, and every spacing size the site uses is defined. (tests/popups.spec.ts)

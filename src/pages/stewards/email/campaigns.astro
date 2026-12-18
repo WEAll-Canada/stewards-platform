@@ -159,7 +159,7 @@ const initialCount = (await listSegmentRecipients(segment)).length;
     </aside>
   </form>
 
-  <dialog id="preview-dialog">
+  <dialog id="preview-dialog" class="popup popup--wide">
     <form method="dialog" class="preview-shell">
       <header>
         <strong>HTML preview</strong>
@@ -234,29 +234,24 @@ const initialCount = (await listSegmentRecipients(segment)).length;
     font-weight: 400;
   }
 
-  #preview-dialog {
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-md);
-    padding: 0;
-    width: min(52rem, 94vw);
-  }
-
   .preview-shell {
     margin: 0;
+    display: grid;
+    gap: var(--space-4);
   }
 
   .preview-shell header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: var(--space-3);
-    border-bottom: 1px solid var(--color-surface-subtle);
+    gap: var(--space-4);
   }
 
   #preview-frame {
     width: 100%;
     height: min(70vh, 36rem);
-    border: 0;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
     background: white;
   }
 

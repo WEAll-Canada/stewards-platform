@@ -124,7 +124,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
 <script type="application/json" id="commons-data" set:html={graphJson} />
 
 <!-- Search: resources + meeting notes -->
-<dialog class="modal" data-search-dialog aria-labelledby="search-title">
+<dialog class="modal popup" data-search-dialog aria-labelledby="search-title">
   <form method="dialog" class="modal__close-row">
     <h2 id="search-title" data-search-title>Search</h2>
     <button class="icon-btn" aria-label="Close"><CommonsIcon name="x" size={20} /></button>
@@ -169,7 +169,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
 </dialog>
 
 <!-- Approve / decline confirmation -->
-<dialog class="modal modal--small" data-confirm-dialog aria-labelledby="confirm-title">
+<dialog class="modal popup popup--small" data-confirm-dialog aria-labelledby="confirm-title">
   <h2 id="confirm-title" data-confirm-title>Approve?</h2>
   <p data-confirm-text></p>
   <p role="alert" class="form-error" data-confirm-error></p>
@@ -180,7 +180,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
 </dialog>
 
 <!-- Add a resource -->
-<dialog class="modal" data-add-dialog aria-labelledby="add-title">
+<dialog class="modal popup" data-add-dialog aria-labelledby="add-title">
   <form method="dialog" class="modal__close-row">
     <h2 id="add-title">Add a resource to {circle.name}</h2>
     <button class="icon-btn" aria-label="Close"><CommonsIcon name="x" size={20} /></button>

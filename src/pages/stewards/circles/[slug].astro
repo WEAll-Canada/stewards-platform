@@ -83,7 +83,7 @@ const variant = circle.color_token;
       )}
       <p id="join-status" role="status"></p>
 
-      <dialog id="how-to-join-dialog" class="circle-dialog">
+      <dialog id="how-to-join-dialog" class="circle-dialog popup popup--small">
         <h2>How to join {circle.name}</h2>
         <p class="htj-body">
           {circle.how_to_join.trim() ||
@@ -345,15 +345,6 @@ const variant = circle.color_token;
 
   .circle-notice p {
     margin: 0;
-  }
-
-  .circle-dialog {
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-md);
-    padding: var(--space-5);
-    max-width: 32rem;
-    width: min(92vw, 32rem);
-    box-shadow: var(--shadow-soft);
   }
 
   .circle-dialog h2 {
