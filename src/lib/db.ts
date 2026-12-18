@@ -2662,7 +2662,7 @@ async function personName(userId: number): Promise<string> {
   return row?.name ?? "Someone";
 }
 
-/** Give a circle member a named role. Each role has one holder per circle (Q2.2, Q2.8). */
+/** Give a circle member a named role. Each role has one holder per circle (Q2.2, Q2.8; the database also refuses a second one, migration 0027). */
 export async function assignCircleRole(input: {
   circleId: number;
   userId: number;
@@ -2924,6 +2924,111 @@ export async function listCircleMembers(circleId: number): Promise<CircleMemberW
     (a, b) => rank(a) - rank(b) || a.display_name.localeCompare(b.display_name, undefined, { sensitivity: "base" }),
   );
   return members;
+}
+
+/** What the profile pop-up shows about a steward (Roadmap 3.1). */
+export type ProfileCard = {
+  user_id: number;
+  display_name: string;
+  avatar_url: string;
+  regions: string;
+  interests: string;
+  about: string;
+  /** False when the steward turned off messages in their preferences. */
+  can_message: boolean;
+};
+
+/**
+ * Profile pop-up details for the given stewards (active only). Stewards whose profile is
+ * set to private show only their name and photo.
+ */
+export async function listProfileCards(userIds: number[]): Promise<Map<number, ProfileCard>> {
+  const ids = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0))];
+  const out = new Map<number, ProfileCard>();
+  if (ids.length === 0) return out;
+  const { results } = await env.DB.prepare(
+    `SELECT u.id AS user_id,
+            COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name,
+            COALESCE(p.avatar_url, '') AS avatar_url,
+            CASE WHEN COALESCE(p.visibility, 'stewards') = 'private' THEN '' ELSE COALESCE(p.regions, '') END AS regions,
+            CASE WHEN COALESCE(p.visibility, 'stewards') = 'private' THEN '' ELSE COALESCE(p.interests, '') END AS interests,
+            CASE WHEN COALESCE(p.visibility, 'stewards') = 'private' THEN ''
+                 ELSE COALESCE(NULLIF(p.about, ''), p.bio, '') END AS about,
+            COALESCE(pref.allow_messages, 0) AS can_message
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     LEFT JOIN preferences pref ON pref.user_id = u.id
+     WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify(ids))
+    .all<Omit<ProfileCard, "can_message"> & { can_message: number }>();
+  for (const r of results) out.set(r.user_id, { ...r, can_message: !!r.can_message });
+  return out;
+}
+
+export type CircleCardMember = {
+  user_id: number;
+  roles: NamedRole[];
+  /** Central Circle only: "via <circle> · <role>" for automatic members. */
+  via: { circle_name: string; role: NamedRole }[];
+};
+
+/**
+ * Members of every circle for the Circles list cards (Roadmap 3.1), named roles first.
+ * Central Circle also lists every Leader and Delegate of other circles (Roadmap 2.5).
+ * Three queries in total, whatever the number of circles.
+ */
+export async function listCircleCardMembers(): Promise<Map<number, CircleCardMember[]>> {
+  const [{ results: direct }, { results: roleRows }, central] = await Promise.all([
+    env.DB.prepare(
+      `SELECT cm.circle_id, cm.user_id,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+       FROM circle_members cm
+       JOIN users u ON u.id = cm.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.status = 'active'`,
+    ).all<{ circle_id: number; user_id: number; display_name: string }>(),
+    env.DB.prepare(
+      `SELECT ra.circle_id, ra.user_id, ra.role, c.name AS circle_name,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+       FROM circle_role_assignments ra
+       JOIN circles c ON c.id = ra.circle_id
+       JOIN users u ON u.id = ra.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.status = 'active'`,
+    ).all<{ circle_id: number; user_id: number; role: NamedRole; circle_name: string; display_name: string }>(),
+    env.DB.prepare(`SELECT id FROM circles WHERE slug = ?`).bind(CENTRAL_CIRCLE_SLUG).first<{ id: number }>(),
+  ]);
+
+  type Entry = CircleCardMember & { name: string };
+  const byCircle = new Map<number, Map<number, Entry>>();
+  const entry = (circleId: number, userId: number, name: string): Entry => {
+    let members = byCircle.get(circleId);
+    if (!members) byCircle.set(circleId, (members = new Map()));
+    let e = members.get(userId);
+    if (!e) members.set(userId, (e = { user_id: userId, roles: [], via: [], name }));
+    return e;
+  };
+  for (const m of direct) entry(m.circle_id, m.user_id, m.display_name);
+  for (const r of roleRows) {
+    byCircle.get(r.circle_id)?.get(r.user_id)?.roles.push(r.role);
+    if (central && r.circle_id !== central.id && (r.role === "leader" || r.role === "delegate")) {
+      entry(central.id, r.user_id, r.display_name).via.push({ circle_name: r.circle_name, role: r.role });
+    }
+  }
+
+  const out = new Map<number, CircleCardMember[]>();
+  const rank = (e: Entry) => {
+    const ranks = e.roles.map((r) => NAMED_ROLES.indexOf(r));
+    return ranks.length ? Math.min(...ranks) : e.via.length ? NAMED_ROLES.length : NAMED_ROLES.length + 1;
+  };
+  for (const [circleId, members] of byCircle) {
+    const list = [...members.values()];
+    for (const e of list) e.roles = sortRoles(e.roles.map((role) => ({ role }))).map((r) => r.role);
+    list.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    out.set(circleId, list.map(({ name: _name, ...rest }) => rest));
+  }
+  return out;
 }
 
 export type EndedTermRow = {

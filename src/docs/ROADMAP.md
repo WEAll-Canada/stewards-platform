@@ -57,7 +57,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 0 | Cross-cutting decisions | ✅ done 2026-12-18 (no code; staging n/a) |
 | 1 | Quick fixes, welcome page, email default | ✅ done 2026-12-18, staging yes |
 | 2 | Circle roles, Central Circle, admin Circles tabs | ✅ done 2026-12-18, staging yes (2a and 2b) |
-| 3 | Circles list cards and circle page redesign | ☐ not started |
+| 3 | Circles list cards and circle page redesign | 🔄 in progress: 3a done 2026-12-18, staging yes (3.1–3.3, 3.6–3.8, plus one Leader per circle for older data); next 3b = 3.4 Aims & Domain, then 3.5 |
 | 4 | New-circle process and sociocratic elements menu | ☐ not started |
 | 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
 | 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
@@ -159,24 +159,24 @@ Data-model work first; later phases build on it.
 ### Phase 3: Circles list cards and circle page redesign
 
 **On the main Circles page (each circle card):**
-- [ ] **3.1 Member photo row:** each card shows members as a row of profile photos (`StewardAvatar`, overlap style; "+N" past about 8).
+- [x] **3.1 Member photo row:** each card shows members as a row of profile photos (`StewardAvatar`, overlap style; "+N" past about 8).
   - **Hover** shows name and role.
   - **Click** opens a **profile pop-up** (photo, name, role(s), region, interests, about) with a **Message** button.
   - Clicking **Message** replaces the profile pop-up with a **message pop-up** (compose box; sends via `/api/messages/steward`, then offers "Open conversation").
   - Build the profile pop-up and message pop-up as **reusable components** (`ProfilePopup.astro`, `MessagePopup.astro`). They'll be reused across the site (Phase 9, item 9.4).
 
 **On a specific circle's page (`circles/[slug].astro`):**
-- [ ] **3.2 Member list with photos inline:** each member shows photo + name + role(s) (+ term end for named roles) as a list, **not** hover text. Clicking a name opens the same profile pop-up.
-- [ ] **3.3 Table of contents under the member list:** a short "On this page" list of jump links to each section that's on (Aims & Domain, Events, Meeting notes, Agenda, Decision log, Resources, Forum…), with anchors on each section. It's built from the circle's enabled elements (ties into Phase 4's elements menu).
+- [x] **3.2 Member list with photos inline:** each member shows photo + name + role(s) (+ term end for named roles) as a list, **not** hover text. Clicking a name opens the same profile pop-up.
+- [x] **3.3 Table of contents under the member list:** a short "On this page" list of jump links to each section that's on (Aims & Domain, Events, Meeting notes, Agenda, Decision log, Resources, Forum…), with anchors on each section. It's built from the circle's enabled elements (ties into Phase 4's elements menu).
 - [ ] **3.4 Aims & Domain section:** a rich text field any **circle member** can edit, with helper text:
   - "**Aims:** What do we want to accomplish?"
   - "**Domain:** What do we have responsibility for?"
   - Changes need **approval by the parent circle** (Phase 2.4). Until approved, show the last approved version, with a "Proposed change pending approval" note visible to members.
   - ❓Q3.1, Q3.2
 - [ ] **3.5 Layout:** welcome statement at the top, then Aims & Domain, then the rest.
-- [ ] **3.6 Non-member view (Nov 20):** non-members see **no** add/edit/invite/log controls anywhere on the page (check every section, including `CircleResources`). Server routes already refuse; also hide the buttons.
-- [ ] **3.7 Three views: Public / Steward / Circle member.** Each section shows according to who's looking. ❓Q3.3 (does "public" mean visible without logging in?)
-- [ ] **3.8 Link to ToR:** a visible link to the circle's Terms of Reference (the built-in "ToR & Decision Log" Commons resource, or its replacement after Phase 6).
+- [x] **3.6 Non-member view (Nov 20):** non-members see **no** add/edit/invite/log controls anywhere on the page (check every section, including `CircleResources`). Server routes already refuse; also hide the buttons.
+- [x] **3.7 Three views: Public / Steward / Circle member.** Each section shows according to who's looking. ❓Q3.3 (does "public" mean visible without logging in?) Built note (3a): per Q3.3 there is no logged-out view yet; any steward sees members, events, the welcome and (after 3b) Aims & Domain; members and admins also see resources, the ToR link, invite and log controls.
+- [x] **3.8 Link to ToR:** a visible link to the circle's Terms of Reference (the built-in "ToR & Decision Log" Commons resource, or its replacement after Phase 6).
 
 ❓ Checkpoints for Phase 3
 - **Q3.1** Who in the parent circle approves Aims & Domain changes: its Leader, any named role, or admins?
@@ -458,3 +458,8 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q2.5 · One parent per circle; circles without a parent count as under Central Circle.
 - 2026-12-18 · Q2.6 · Central Circle: every steward can see (not edit) Central Circle resources. Anyone who is a member of at least one circle can comment on / request edits to Central Circle resources (built with comments in Phase 6.6). Only Central Circle members (its own members plus all Leaders and Delegates, automatically) can edit Central Circle resources directly and consent to decisions; anyone attending meetings can give input.
 - 2026-12-18 · Q2.7 · Single Admin role for now; separate admin types parked.
+- 2026-12-18 · Q3.1 · Aims & Domain changes are approved by any named role (Leader, Delegate, Facilitator, Secretary) of the parent circle, or a site admin. Circles with no parent count as under Central Circle (Q2.5).
+- 2026-12-18 · Q3.2 · Central Circle's own Aims & Domain changes are approved by site admins or Central Circle's own named roles.
+- 2026-12-18 · Q3.3 · No public (logged-out) circle pages yet. Two views: any steward, and circle members (who see edit controls). Public version waits for the public website.
+- 2026-12-18 · Q3.4 · Circle cards show up to 8 member photos, then "+N".
+- 2026-12-18 · Q2.9 (changed) · Only one Leader per circle, older data included: where a circle had several, the most recently assigned Leader stays (then whoever joined most recently); the others become plain Members, each change written to the activity log. The database now refuses a second holder of any named role (migration 0027).

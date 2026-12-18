@@ -1,0 +1,158 @@
+---
+// Reusable "send a message" pop-up (Roadmap 3.1, reused in Phase 9.4).
+// Open it from anywhere with:
+//   document.dispatchEvent(new CustomEvent("message-popup:open",
+//     { detail: { id: 12, name: "Maya Chen", avatarSrc: "…" } }));
+// Sends through /api/messages/steward, then offers "Open conversation".
+---
+<dialog class="popup popup--small message-popup" data-message-popup aria-labelledby="message-popup-title">
+  <div class="message-popup__head">
+    <img data-mp-avatar alt="" width="40" height="40" />
+    <h2 id="message-popup-title">Message <span data-mp-name></span></h2>
+  </div>
+  <form data-mp-form>
+    <label>
+      Your message
+      <textarea name="body" rows="5" maxlength="4000" required data-mp-body></textarea>
+    </label>
+    <div class="message-popup__actions" data-mp-compose-actions>
+      <button class="btn btn--primary" type="submit" data-mp-send>Send</button>
+      <button class="btn btn--quiet" type="button" data-mp-close>Cancel</button>
+    </div>
+  </form>
+  <div class="message-popup__actions" data-mp-sent-actions hidden>
+    <a class="btn btn--primary" href="/stewards/messages" data-mp-open>Open conversation</a>
+    <button class="btn btn--quiet" type="button" data-mp-close>Close</button>
+  </div>
+  <p class="message-popup__status" role="status" data-mp-status></p>
+</dialog>
+
+<style>
+  .message-popup__head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  .message-popup__head img {
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--color-surface-subtle);
+  }
+
+  .message-popup h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .message-popup form {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .message-popup label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .message-popup textarea {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    resize: vertical;
+  }
+
+  .message-popup__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .message-popup form[hidden],
+  .message-popup__head img[hidden],
+  .message-popup__actions[hidden] {
+    display: none;
+  }
+
+  .message-popup__status {
+    margin: var(--space-3) 0 0;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .message-popup__status:empty {
+    display: none;
+  }
+</style>
+
+<script>
+  const dialog = document.querySelector<HTMLDialogElement>("[data-message-popup]");
+  if (dialog) {
+    const avatar = dialog.querySelector<HTMLImageElement>("[data-mp-avatar]")!;
+    const nameEl = dialog.querySelector<HTMLElement>("[data-mp-name]")!;
+    const form = dialog.querySelector<HTMLFormElement>("[data-mp-form]")!;
+    const body = dialog.querySelector<HTMLTextAreaElement>("[data-mp-body]")!;
+    const send = dialog.querySelector<HTMLButtonElement>("[data-mp-send]")!;
+    const composeActions = dialog.querySelector<HTMLElement>("[data-mp-compose-actions]")!;
+    const sentActions = dialog.querySelector<HTMLElement>("[data-mp-sent-actions]")!;
+    const openLink = dialog.querySelector<HTMLAnchorElement>("[data-mp-open]")!;
+    const status = dialog.querySelector<HTMLElement>("[data-mp-status]")!;
+    let toUserId = 0;
+
+    dialog.querySelectorAll<HTMLButtonElement>("[data-mp-close]").forEach((b) =>
+      b.addEventListener("click", () => dialog.close()),
+    );
+
+    document.addEventListener("message-popup:open", (event) => {
+      const detail = (event as CustomEvent<{ id: number; name: string; avatarSrc?: string }>).detail;
+      toUserId = Number(detail.id);
+      nameEl.textContent = detail.name;
+      avatar.src = detail.avatarSrc || "";
+      avatar.hidden = !detail.avatarSrc;
+      form.hidden = false;
+      form.reset();
+      body.disabled = false;
+      send.disabled = false;
+      composeActions.hidden = false;
+      sentActions.hidden = true;
+      status.textContent = "";
+      dialog.showModal();
+      body.focus();
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = body.value.trim();
+      if (!text) return;
+      send.disabled = true;
+      status.textContent = "Sending…";
+      try {
+        const res = await fetch("/api/messages/steward", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ toUserId, body: text }),
+        });
+        const data = (await res.json()) as { threadId?: number; error?: string };
+        if (!res.ok) {
+          status.textContent = data.error ?? "Could not send the message.";
+          send.disabled = false;
+          return;
+        }
+        form.hidden = true;
+        sentActions.hidden = false;
+        openLink.href = `/stewards/messages?thread=${data.threadId}`;
+        status.textContent = "Message sent.";
+        openLink.focus();
+      } catch {
+        status.textContent = "Could not send the message. Check your connection and try again.";
+        send.disabled = false;
+      }
+    });
+  }
+</script>

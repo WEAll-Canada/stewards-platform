@@ -2,18 +2,23 @@
 import Base from "../../../layouts/Base.astro";
 import CircleResources from "../../../components/CircleResources.astro";
 import CirclesSubnav from "../../../components/CirclesSubnav.astro";
+import ProfilePopup from "../../../components/ProfilePopup.astro";
 import WeAllCircle from "../../../components/WeAllCircle.astro";
+import { resolveAvatarSrc } from "../../../lib/avatars";
 import { currentUser, hasRole } from "../../../lib/auth";
 import { NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../../../lib/circle-roles";
 import {
   getCircleBySlug,
   getCircleFamily,
+  getCoreResource,
   listActiveStewardsSimple,
   listCircleDecisions,
   listCircleMembers,
   listEventsForUser,
+  listProfileCards,
   listUserCircles,
 } from "../../../lib/db";
+import { profilePopupData, profilePopupJson, roleText } from "../../../lib/profile-popup";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -54,6 +59,26 @@ const relatedEvents = (await listEventsForUser(user.id))
   .slice(0, 5);
 
 const variant = circle.color_token;
+
+// Member list with photos; each opens the profile pop-up (Roadmap 3.2).
+const profileCards = await listProfileCards(members.map((m) => m.user_id));
+const memberRows = members.map((m) => {
+  const card = profileCards.get(m.user_id);
+  const role = roleText(m.roles.map((r) => r.role), m.via);
+  return { m, card, popup: card ? profilePopupJson(profilePopupData(card, role, user.id)) : null };
+});
+
+// Terms of Reference link (Roadmap 3.8): the built-in "ToR & Decision Log" resource,
+// which only circle members and admins can open.
+const tor = canContribute ? await getCoreResource(circle.id, "tor_decisions") : null;
+
+// "On this page" jump links (Roadmap 3.3), built from the sections that are switched on.
+const toc = [
+  circle.welcome_note.trim() ? { id: "welcome", label: "Welcome" } : null,
+  enabledModules.has("events") ? { id: "events", label: "Events" } : null,
+  enabledModules.has("resources") ? { id: "resources", label: "Resources" } : null,
+  enabledModules.has("decisions") ? { id: "decisions", label: "Decision log" } : null,
+].filter((t): t is { id: string; label: string } => t !== null);
 ---
 <Base title={circle.name} active="circles" user={user}>
   <CirclesSubnav active={circle.slug} myCircles={myCircles} />
@@ -68,7 +93,6 @@ const variant = circle.color_token;
         )}
       </div>
       <p class="lede">{circle.description}</p>
-      {circle.welcome_note && <p class="welcome">{circle.welcome_note}</p>}
       <p class="meta">
         {circle.member_count} members
         {circle.status === "dormant" && " · dormant"}
@@ -144,130 +168,198 @@ const variant = circle.color_token;
     </section>
   )}
 
-  {enabledModules.has("members") && (
-    <section class="circle-section">
-      <h2>Members</h2>
-      {members.length === 0 ? (
-        <p class="meta">No members yet.</p>
-      ) : (
-        <ul class="member-list">
-          {members.map((m) => (
-            <li>
-              <strong>{m.display_name}</strong>
-              <span class="meta">
-                {m.roles.length === 0 && m.via.length === 0 && "Member"}
-                {m.roles.map((r, i) => (
+  <div class="circle-layout">
+    <aside class="circle-side">
+      {enabledModules.has("members") && (
+        <section class="circle-section" id="members" aria-labelledby="members-heading">
+          <h2 id="members-heading">Members</h2>
+          {memberRows.length === 0 ? (
+            <p class="meta">No members yet.</p>
+          ) : (
+            <ul class="member-list">
+              {memberRows.map(({ m, card, popup }) => {
+                const avatar = resolveAvatarSrc(card?.avatar_url ?? m.avatar_url, m.display_name);
+                const details = (
                   <>
-                    {i > 0 && " · "}
-                    {NAMED_ROLE_LABELS[r.role]}
-                    {r.term_ends_on && (
-                      <span class:list={["term", { "term--ended": termHasEnded(r.term_ends_on) }]}>
-                        {termHasEnded(r.term_ends_on)
-                          ? ` (term ended ${formatTermDate(r.term_ends_on)})`
-                          : ` (until ${formatTermDate(r.term_ends_on)})`}
+                    <img src={avatar} alt="" width="40" height="40" loading="lazy" decoding="async" />
+                    <span class="member__text">
+                      <span class="member__name">{m.display_name}</span>
+                      <span class="member__roles">
+                        {m.roles.length === 0 && m.via.length === 0 && "Member"}
+                        {m.roles.map((r, i) => (
+                          <>
+                            {i > 0 && " · "}
+                            {NAMED_ROLE_LABELS[r.role]}
+                            {r.term_ends_on && (
+                              <span class:list={["term", { "term--ended": termHasEnded(r.term_ends_on) }]}>
+                                {termHasEnded(r.term_ends_on)
+                                  ? ` (term ended ${formatTermDate(r.term_ends_on)})`
+                                  : ` (until ${formatTermDate(r.term_ends_on)})`}
+                              </span>
+                            )}
+                          </>
+                        ))}
+                        {m.via.length > 0 && (
+                          <span class="via">
+                            {m.roles.length > 0 && " · "}
+                            {roleText([], m.via)}
+                          </span>
+                        )}
                       </span>
-                    )}
+                    </span>
                   </>
-                ))}
-                {m.via.length > 0 && (
-                  <span class="via">
-                    {m.roles.length > 0 && " · "}
-                    {m.via.map((v) => `via ${v.circle_name} · ${NAMED_ROLE_LABELS[v.role]}`).join("; ")}
-                  </span>
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
+                );
+                return (
+                  <li>
+                    {popup ? (
+                      <button type="button" class="member" data-profile={popup}>
+                        {details}
+                      </button>
+                    ) : (
+                      <div class="member">{details}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {canContribute && inviteCandidates.length > 0 && (
+            <button class="btn btn--quiet invite-open" type="button" id="invite-open">
+              Invite a steward
+            </button>
+          )}
+        </section>
       )}
-      {canContribute && inviteCandidates.length > 0 && (
-        <form id="invite-form" class="inline-form" data-slug={circle.slug}>
-          <h3>Invite a steward to this circle</h3>
-          <label>
-            Steward
-            <select name="userId" required>
-              <option value="">Choose a steward…</option>
-              {inviteCandidates.map((s) => (
-                <option value={s.id}>{s.display_name}</option>
+
+      {(toc.length > 0 || tor) && (
+        <nav class="circle-toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            {toc.map((t) => (
+              <li><a href={`#${t.id}`}>{t.label}</a></li>
+            ))}
+          </ul>
+          {tor && (
+            <p class="tor-link">
+              <a href={`/stewards/commons/${tor.id}`}>Terms of Reference →</a>
+            </p>
+          )}
+        </nav>
+      )}
+    </aside>
+
+    <div class="circle-main">
+      {circle.welcome_note.trim() ? (
+        <section class="circle-section circle-welcome" id="welcome" aria-labelledby="welcome-heading">
+          <h2 id="welcome-heading">Welcome</h2>
+          <p class="welcome">{circle.welcome_note}</p>
+        </section>
+      ) : (
+        canEdit && (
+          <section class="circle-section circle-welcome circle-welcome--empty">
+            <p class="meta">
+              No welcome statement yet.{" "}
+              <a href={`/stewards/circles/${circle.slug}/edit`}>Add one</a> to greet visitors to this page.
+            </p>
+          </section>
+        )
+      )}
+
+      {enabledModules.has("events") && (
+        <section class="circle-section" id="events" aria-labelledby="events-heading">
+          <h2 id="events-heading">Upcoming in this circle</h2>
+          {relatedEvents.length === 0 ? (
+            <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
+          ) : (
+            <ul class="event-list">
+              {relatedEvents.map((e) => (
+                <li>
+                  <time datetime={e.starts_at}>{e.starts_at.slice(0, 10)}</time>
+                  <div>
+                    <a href={`/stewards/events#event-${e.id}`}>{e.title}</a>
+                    {e.location && <div class="meta">{e.location}</div>}
+                  </div>
+                </li>
               ))}
-            </select>
-          </label>
-          <label>
-            Note <span class="meta">(optional)</span>
-            <input name="message" maxlength="500" placeholder="Why you’d love to have them in this circle…" />
-          </label>
-          <button class="btn btn--quiet" type="submit">Send invitation</button>
-          <p class="form-status" data-invite-status role="status"></p>
-        </form>
+            </ul>
+          )}
+        </section>
       )}
-    </section>
+
+      {enabledModules.has("resources") && (
+        <section class="circle-section" id="resources" aria-label="Resources">
+          {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
+          {canContribute ? (
+            <CircleResources circle={circle} userId={user.id} canReview={canEdit} toolbar={true} />
+          ) : (
+            <>
+              <h2>Resources</h2>
+              <p class="note">This circle’s resources are shared with its members.</p>
+            </>
+          )}
+        </section>
+      )}
+
+      {enabledModules.has("decisions") && (
+        <section class="circle-section" id="decisions" aria-labelledby="decisions-heading">
+          <h2 id="decisions-heading">Decision log</h2>
+          {decisions.length === 0 ? (
+            <p class="meta">No decisions recorded yet.</p>
+          ) : (
+            <ul class="resource-list">
+              {decisions.map((d) => (
+                <li>
+                  <strong>{d.title}</strong>
+                  <div class="meta">
+                    Decided {d.decided_at.slice(0, 10)} · logged by {d.created_by_name}
+                  </div>
+                  {d.detail && <p>{d.detail}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {canContribute && (
+            <form id="decision-form" class="inline-form" data-circle-id={circle.id}>
+              <h3>Log a decision</h3>
+              <label>Title <input name="title" required maxlength="200" /></label>
+              <label>Detail <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
+              <label>Decided on <input name="decidedAt" type="date" /></label>
+              <button class="btn btn--quiet" type="submit">Save decision</button>
+              <p class="form-status" data-decision-status role="status"></p>
+            </form>
+          )}
+        </section>
+      )}
+    </div>
+  </div>
+
+  {canContribute && inviteCandidates.length > 0 && (
+    <dialog id="invite-dialog" class="circle-dialog popup popup--small">
+      <form id="invite-form" class="inline-form inline-form--dialog" data-slug={circle.slug}>
+        <h2>Invite a steward to {circle.name}</h2>
+        <label>
+          Steward
+          <select name="userId" required>
+            <option value="">Choose a steward…</option>
+            {inviteCandidates.map((s) => (
+              <option value={s.id}>{s.display_name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Note <span class="meta">(optional)</span>
+          <input name="message" maxlength="500" placeholder="Why you’d love to have them in this circle…" />
+        </label>
+        <div class="dialog-actions">
+          <button class="btn btn--primary" type="submit">Send invitation</button>
+          <button class="btn btn--quiet" type="button" id="invite-close">Close</button>
+        </div>
+        <p class="form-status" data-invite-status role="status"></p>
+      </form>
+    </dialog>
   )}
 
-  {enabledModules.has("events") && (
-    <section class="circle-section">
-      <h2>Upcoming in this circle</h2>
-      {relatedEvents.length === 0 ? (
-        <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
-      ) : (
-        <ul class="event-list">
-          {relatedEvents.map((e) => (
-            <li>
-              <time datetime={e.starts_at}>{e.starts_at.slice(0, 10)}</time>
-              <div>
-                <a href="/stewards/events">{e.title}</a>
-                {e.location && <div class="meta">{e.location}</div>}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  )}
-
-  {enabledModules.has("resources") && (
-    <section class="circle-section" aria-label="Resources">
-      {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
-      {canContribute ? (
-        <CircleResources circle={circle} userId={user.id} canReview={canEdit} toolbar={true} />
-      ) : (
-        <>
-          <h2>Resources</h2>
-          <p class="note">This circle’s resources are shared with its members.</p>
-        </>
-      )}
-    </section>
-  )}
-
-  {enabledModules.has("decisions") && (
-    <section class="circle-section">
-      <h2>Decision log</h2>
-      {decisions.length === 0 ? (
-        <p class="meta">No decisions recorded yet.</p>
-      ) : (
-        <ul class="resource-list">
-          {decisions.map((d) => (
-            <li>
-              <strong>{d.title}</strong>
-              <div class="meta">
-                Decided {d.decided_at.slice(0, 10)} · logged by {d.created_by_name}
-              </div>
-              {d.detail && <p>{d.detail}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {canContribute && (
-        <form id="decision-form" class="inline-form" data-circle-id={circle.id}>
-          <h3>Log a decision</h3>
-          <label>Title <input name="title" required maxlength="200" /></label>
-          <label>Detail <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
-          <label>Decided on <input name="decidedAt" type="date" /></label>
-          <button class="btn btn--quiet" type="submit">Save decision</button>
-          <p class="form-status" data-decision-status role="status"></p>
-        </form>
-      )}
-    </section>
-  )}
+  <ProfilePopup />
 </Base>
 
 <style>
@@ -316,7 +408,6 @@ const variant = circle.color_token;
   .meta {
     color: var(--color-muted);
     font-size: var(--text-sm);
-    text-transform: capitalize;
   }
 
   .circle-section {
@@ -376,15 +467,137 @@ const variant = circle.color_token;
     font-size: var(--text-sm);
   }
 
-  .member-list li {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    align-items: baseline;
+  .circle-layout {
+    display: grid;
+    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+    gap: var(--space-8);
+    align-items: start;
   }
 
-  .member-list .meta {
-    text-transform: none;
+  .circle-side {
+    position: sticky;
+    top: var(--space-4);
+    max-height: calc(100vh - 2 * var(--space-4));
+    overflow-y: auto;
+  }
+
+  .member-list {
+    gap: var(--space-1);
+  }
+
+  .member {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-3);
+    align-items: center;
+    width: 100%;
+    padding: var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+  }
+
+  button.member {
+    cursor: pointer;
+  }
+
+  button.member:hover,
+  button.member:focus-visible {
+    background: var(--color-surface-subtle);
+  }
+
+  button.member:focus-visible {
+    outline: 2px solid var(--color-blue);
+    outline-offset: 1px;
+  }
+
+  .member img {
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--color-surface-subtle);
+  }
+
+  .member__text {
+    display: grid;
+    min-width: 0;
+  }
+
+  .member__name {
+    font-weight: 700;
+  }
+
+  .member__roles {
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .invite-open {
+    margin-top: var(--space-3);
+  }
+
+  .circle-toc {
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-surface-subtle);
+  }
+
+  .circle-toc h2 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-muted);
+  }
+
+  .circle-toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-1);
+  }
+
+  .tor-link {
+    margin: var(--space-3) 0 0;
+    font-weight: 700;
+  }
+
+  .circle-main .circle-section {
+    scroll-margin-top: var(--space-4);
+  }
+
+  .inline-form--dialog {
+    margin-top: 0;
+    max-width: none;
+  }
+
+  .inline-form--dialog h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .inline-form select {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  @media (max-width: 860px) {
+    .circle-layout {
+      grid-template-columns: 1fr;
+      gap: var(--space-4);
+    }
+
+    .circle-side {
+      position: static;
+      max-height: none;
+      overflow: visible;
+    }
   }
 
   .term--ended {
@@ -466,6 +679,10 @@ const variant = circle.color_token;
   howToJoinBtn?.addEventListener("click", () => htjDialog?.showModal());
   htjCloseBtn?.addEventListener("click", () => htjDialog?.close());
 
+
+  const inviteDialog = document.querySelector<HTMLDialogElement>("#invite-dialog");
+  document.querySelector("#invite-open")?.addEventListener("click", () => inviteDialog?.showModal());
+  document.querySelector("#invite-close")?.addEventListener("click", () => inviteDialog?.close());
 
   const inviteForm = document.querySelector<HTMLFormElement>("#invite-form");
   inviteForm?.addEventListener("submit", async (event) => {

@@ -1,0 +1,177 @@
+---
+// Reusable profile pop-up (Roadmap 3.1, reused in Phase 9.4). Include it once per page.
+// Any element with data-profile='<ProfilePopupData JSON>' opens it on click; the first <img>
+// inside that element is used as the photo. Its Message button swaps to the message pop-up.
+import MessagePopup from "./MessagePopup.astro";
+---
+<dialog class="popup popup--small profile-popup" data-profile-popup aria-labelledby="profile-popup-name">
+  <div class="profile-popup__head">
+    <img data-pp-avatar alt="" width="72" height="72" />
+    <div>
+      <h2 id="profile-popup-name" data-pp-name></h2>
+      <p class="profile-popup__role" data-pp-role></p>
+      <p class="profile-popup__region" data-pp-regions></p>
+    </div>
+  </div>
+  <div data-pp-interests-wrap>
+    <h3>Interests</h3>
+    <ul class="profile-popup__chips" data-pp-interests></ul>
+  </div>
+  <div data-pp-about-wrap>
+    <h3>About</h3>
+    <p class="profile-popup__about" data-pp-about></p>
+  </div>
+  <div class="profile-popup__actions">
+    <button class="btn btn--primary" type="button" data-pp-message>Message</button>
+    <button class="btn btn--quiet" type="button" data-pp-close>Close</button>
+  </div>
+</dialog>
+<MessagePopup />
+
+<style>
+  .profile-popup__head {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-4);
+    align-items: center;
+    margin-bottom: var(--space-4);
+  }
+
+  .profile-popup__head img {
+    width: 4.5rem;
+    height: 4.5rem;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--color-surface-subtle);
+  }
+
+  .profile-popup h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .profile-popup h3 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-muted);
+  }
+
+  .profile-popup__role {
+    margin: var(--space-1) 0 0;
+    font-weight: 700;
+    color: var(--color-ink-soft);
+  }
+
+  .profile-popup__region {
+    margin: var(--space-1) 0 0;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .profile-popup__region:empty,
+  .profile-popup__actions [hidden],
+  [data-pp-interests-wrap][hidden],
+  [data-pp-about-wrap][hidden] {
+    display: none;
+  }
+
+  [data-pp-interests-wrap],
+  [data-pp-about-wrap] {
+    margin-bottom: var(--space-4);
+  }
+
+  .profile-popup__chips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .profile-popup__chips :global(li) {
+    padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    font-size: var(--text-sm);
+  }
+
+  .profile-popup__about {
+    margin: 0;
+    white-space: pre-wrap;
+    line-height: 1.5;
+    color: var(--color-ink-soft);
+  }
+
+  .profile-popup__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+</style>
+
+<script>
+  type ProfileData = {
+    id: number;
+    name: string;
+    role: string;
+    regions: string;
+    interests: string[];
+    about: string;
+    canMessage: boolean;
+  };
+
+  const dialog = document.querySelector<HTMLDialogElement>("[data-profile-popup]");
+  if (dialog) {
+    const avatar = dialog.querySelector<HTMLImageElement>("[data-pp-avatar]")!;
+    const nameEl = dialog.querySelector<HTMLElement>("[data-pp-name]")!;
+    const roleEl = dialog.querySelector<HTMLElement>("[data-pp-role]")!;
+    const regionsEl = dialog.querySelector<HTMLElement>("[data-pp-regions]")!;
+    const interestsWrap = dialog.querySelector<HTMLElement>("[data-pp-interests-wrap]")!;
+    const interestsEl = dialog.querySelector<HTMLElement>("[data-pp-interests]")!;
+    const aboutWrap = dialog.querySelector<HTMLElement>("[data-pp-about-wrap]")!;
+    const aboutEl = dialog.querySelector<HTMLElement>("[data-pp-about]")!;
+    const messageBtn = dialog.querySelector<HTMLButtonElement>("[data-pp-message]")!;
+    let current: ProfileData | null = null;
+
+    dialog.querySelector("[data-pp-close]")?.addEventListener("click", () => dialog.close());
+
+    document.addEventListener("click", (event) => {
+      const trigger = (event.target as Element | null)?.closest<HTMLElement>("[data-profile]");
+      if (!trigger) return;
+      let data: ProfileData;
+      try {
+        data = JSON.parse(trigger.dataset.profile || "");
+      } catch {
+        return;
+      }
+      event.preventDefault();
+      current = data;
+      avatar.src = trigger.querySelector("img")?.src ?? "";
+      nameEl.textContent = data.name;
+      roleEl.textContent = data.role;
+      regionsEl.textContent = data.regions;
+      interestsEl.replaceChildren(
+        ...data.interests.map((i) => {
+          const li = document.createElement("li");
+          li.textContent = i;
+          return li;
+        }),
+      );
+      interestsWrap.hidden = data.interests.length === 0;
+      aboutEl.textContent = data.about;
+      aboutWrap.hidden = !data.about;
+      messageBtn.hidden = !data.canMessage;
+      dialog.showModal();
+    });
+
+    messageBtn.addEventListener("click", () => {
+      if (!current) return;
+      const detail = { id: current.id, name: current.name, avatarSrc: avatar.src };
+      dialog.close();
+      document.dispatchEvent(new CustomEvent("message-popup:open", { detail }));
+    });
+  }
+</script>
