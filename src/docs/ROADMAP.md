@@ -54,8 +54,8 @@ Follow these every time this plan is run, in a new chat or the same one.
 
 | Phase | Name | Status |
 | --- | --- | --- |
-| 0 | Cross-cutting decisions | ☐ not started |
-| 1 | Quick fixes, welcome page, email default | ☐ not started |
+| 0 | Cross-cutting decisions | ✅ done 2026-12-18 (no code; staging n/a) |
+| 1 | Quick fixes, welcome page, email default | ✅ done 2026-12-18, staging yes |
 | 2 | Circle roles, Central Circle, admin Circles tabs | ☐ not started |
 | 3 | Circles list cards and circle page redesign | ☐ not started |
 | 4 | New-circle process and sociocratic elements menu | ☐ not started |
@@ -93,20 +93,20 @@ Status values: ☐ not started · 🔄 in progress (note the item) · ⏸ waitin
 
 Small, independent changes. Can ship as one.
 
-- [ ] **1.1 Sociocracy link wording:** "How sociocracy works at WEAll" → "How sociocracy works at WEAll Canada" (`src/pages/stewards/circles.astro`, `src/components/CirclesSubnav.astro`, and the page title in `circles/sociocracy.astro`).
-- [ ] **1.2 Label rename:** "Short description" → "One line purpose statement" in Add a circle (`circles.astro`) and Edit (`circles/[slug]/edit.astro`). Update placeholders to match. (The new-circle process in Phase 4 replaces this field with Aims and Domain. This is the interim label.)
-- [ ] **1.3 Admins land on the Dashboard** after logging in: `src/pages/api/login.ts` (line ~29), `src/pages/api/auth/google/callback.ts` (~86), `src/pages/stewards/login.astro` (~9). Test: an admin logging in ends on `/stewards/dashboard`.
-- [ ] **1.4 No duplicate circle names:** `src/pages/api/circles/create.ts` and `api/circles/update.ts` reject a name matching an existing circle (ignoring case and extra spaces) with a plain error shown in the form. Check in `db.ts`. Add a test.
-- [ ] **1.5 "Add a circle" is for admins only.** Regular stewards see a note in its place: "Want to start a new circle? Contact Central Circle." with a link to the Central Circle page. Admins keep the Add a circle button. Enforce on the server in `create.ts` (admin only). ❓Q1.1
-- [ ] **1.6 Next open meeting on each circle card** (main Circles page): right below the "How to join" button, add a labelled line like "Next open meeting: Tue Jan 6, 7pm · Title". Show only that circle's **next upcoming** event that is **open to non-members** (today: `visibility` is `stewards` or `public` and `circle_id` is that circle; after Phase 5, also only internal/loose types if Rebecca says so). Show nothing if there isn't one. Add a `db.ts` function that fetches the next open event for all circles in one query.
-- [ ] **1.7 Email audience default:** new campaigns start with **everyone eligible for newsletters**: every active steward with `preferences.email_updates = 1`. Filters (circle membership, role, interest) are optional additions, not a required choice. In `email/campaigns.astro`, change the audience control from a single "segment kind" dropdown to "Everyone eligible" plus "Add filter" (circle / role / interest, combinable). Update `src/lib/email-segments.ts` and `listSegmentRecipients` in `db.ts`, and keep old saved segments working. ❓Q1.2
-- [ ] **1.8 Welcome on the front door; separate login page:**
+- [x] **1.1 Sociocracy link wording:** "How sociocracy works at WEAll" → "How sociocracy works at WEAll Canada" (`src/pages/stewards/circles.astro`, `src/components/CirclesSubnav.astro`, and the page title in `circles/sociocracy.astro`).
+- [x] **1.2 Label rename:** "Short description" → "One line purpose statement" in Add a circle (`circles.astro`) and Edit (`circles/[slug]/edit.astro`). Update placeholders to match. (The new-circle process in Phase 4 replaces this field with Aims and Domain. This is the interim label.)
+- [x] **1.3 Admins land on the Dashboard** after logging in: `src/pages/api/login.ts` (line ~29), `src/pages/api/auth/google/callback.ts` (~86), `src/pages/stewards/login.astro` (~9). Test: an admin logging in ends on `/stewards/dashboard`.
+- [x] **1.4 No duplicate circle names:** `src/pages/api/circles/create.ts` and `api/circles/update.ts` reject a name matching an existing circle (ignoring case and extra spaces) with a plain error shown in the form. Check in `db.ts`. Add a test.
+- [x] **1.5 "Add a circle" is for admins only.** Regular stewards see a note in its place: "Want to start a new circle? Contact Central Circle." with a link to the Central Circle page. Admins keep the Add a circle button. Enforce on the server in `create.ts` (admin only). ❓Q1.1
+- [x] **1.6 Next open meeting on each circle card** (main Circles page): right below the "How to join" button, add a labelled line like "Next open meeting: Tue Jan 6, 7pm · Title". Show only that circle's **next upcoming** event that is **open to non-members** (today: `visibility` is `stewards` or `public` and `circle_id` is that circle; after Phase 5, also only internal/loose types if Rebecca says so). Show nothing if there isn't one. Add a `db.ts` function that fetches the next open event for all circles in one query.
+- [x] **1.7 Email audience default:** new campaigns start with **everyone eligible for newsletters**: every active steward with `preferences.email_updates = 1`. Filters (circle membership, role, interest) are optional additions, not a required choice. In `email/campaigns.astro`, change the audience control from a single "segment kind" dropdown to "Everyone eligible" plus "Add filter" (circle / role / interest, combinable). Update `src/lib/email-segments.ts` and `listSegmentRecipients` in `db.ts`, and keep old saved segments working. ❓Q1.2
+- [x] **1.8 Welcome on the front door; separate login page:**
   - The site root and `/stewards` (for logged-out visitors) show a **welcome message and description** of the steward site, with **Apply to join**, **Activate your account** and **Login** buttons below it.
   - Then the apply form (today's `apply.astro` content). Either the same page lower down or the Apply button opens it: ❓Q1.3.
   - `/stewards/login` stays a plain login page with **no** welcome text.
   - Draft the welcome text yourself from PRD.md/STEWARD_PRD.md and **ask the client to approve or edit it** (❓Q1.4) before shipping.
-- [ ] **1.9 Email inbox person links:** in `email/index.astro` and `email/[id].astro`, when a thread's sender is a known steward, their name/photo links to their profile (the directory profile view or the pop-up from Phase 3; reuse whichever exists).
-- [ ] **1.10 Directory: "My connections only" filter and sorting** (`directory.astro`, `listDirectoryStewards` in `db.ts`). Sort options: name A–Z, newest, region. ❓Q1.5
+- [x] **1.9 Email inbox person links:** in `email/index.astro` and `email/[id].astro`, when a thread's sender is a known steward, their name/photo links to their profile (the directory profile view or the pop-up from Phase 3; reuse whichever exists).
+- [x] **1.10 Directory: "My connections only" filter and sorting** (`directory.astro`, `listDirectoryStewards` in `db.ts`). Sort options: name A–Z, newest, region. ❓Q1.5
 
 ❓ Checkpoints for Phase 1
 - **Q1.1** Where should the "Contact Central Circle" note link: the Central Circle page, a message to Central Circle's leader(s), or the hello@ email?
@@ -440,3 +440,11 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 ### Answers given while running the plan
 
 <!-- Add new answers below, newest last. -->
+- 2026-12-18 · Q0.1 · Build a simple editor now (bold, italic, headings, lists, links, no library); operator asked via TODO.md to add a well-known editor library (e.g. Tiptap) later, then swap it in.
+- 2026-12-18 · Q0.2 · "Named roles" = Leader, Delegate, Facilitator and Secretary. All four get the same editing powers for their circle (plus site admins).
+- 2026-12-18 · Q0.3 · The scribe is the circle's Secretary; other named roles can step in.
+- 2026-12-18 · Q1.1 · The "Contact Central Circle" note links to Central Circle's circle page.
+- 2026-12-18 · Q1.2 · Email audience filters combine as AND (must match all).
+- 2026-12-18 · Q1.3 · "Apply to join" scrolls to the apply form lower on the same welcome page.
+- 2026-12-18 · Q1.4 · Welcome text approved as drafted: heading "Welcome to the WEAll Canada Stewards Platform"; para 1 "This is the home base for stewards of the Wellbeing Economy Alliance Canada: people and organizations working together to build economies that serve people and the planet."; para 2 "Here, stewards find each other, take part in circles that coordinate our work using sociocracy, share resources in the Knowledge Commons, join events, and keep up with alliance news."; then "New here? Apply to join. / Invited already? Activate your account. / Already a steward? Log in." and the three buttons.
+- 2026-12-18 · Q1.5 · Directory offers all four sorts: Name A–Z (default, shown first), Newest first, Region, Most shared interests; the steward can switch between them.

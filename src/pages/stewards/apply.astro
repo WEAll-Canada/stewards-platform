@@ -45,8 +45,30 @@ const torFields = (settings.tor_fields || "")
 const aboutPrompt = settings.about_prompt || DEFAULT_ABOUT.prompt;
 const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
 ---
-<Base title="Join" active="apply" user={user}>
-  <h1>Join WEAll Canada to help transform the economy</h1>
+<Base title="Welcome" active="apply" user={user}>
+  <section class="welcome" aria-labelledby="welcome-heading">
+    <h1 id="welcome-heading">Welcome to the WEAll Canada Stewards Platform</h1>
+    <p class="lede">
+      This is the home base for stewards of the Wellbeing Economy Alliance Canada: people and
+      organizations working together to build economies that serve people and the planet.
+    </p>
+    <p>
+      Here, stewards find each other, take part in circles that coordinate our work using sociocracy,
+      share resources in the Knowledge Commons, join events, and keep up with alliance news.
+    </p>
+    <ul class="welcome-paths">
+      <li>New here? <strong>Apply to join.</strong></li>
+      <li>Invited already? <strong>Activate your account.</strong></li>
+      <li>Already a steward? <strong>Log in.</strong></li>
+    </ul>
+    <div class="welcome-actions">
+      <a class="btn btn--primary" href="#apply">Apply to join</a>
+      <a class="btn btn--accent" href="/stewards/activate">Activate your account</a>
+      <a class="btn btn--quiet" href="/stewards/login">Login</a>
+    </div>
+  </section>
+
+  <h2 id="apply" class="apply-heading">Join WEAll Canada to help transform the economy</h2>
   <p class="lede">
     Whether you already see how your work contributes to well-being economies or you are wondering how you fit in, WEAll Canada welcomes you to join our alliance.
   </p>
@@ -165,6 +187,27 @@ const aboutHint = settings.about_hint || DEFAULT_ABOUT.hint;
 {siteKey && <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>}
 
 <style>
+  .welcome {
+    padding-bottom: var(--space-8);
+    margin-bottom: var(--space-8);
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .welcome-paths {
+    padding-left: 1.2rem;
+    margin: var(--space-4) 0;
+  }
+
+  .welcome-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .apply-heading {
+    scroll-margin-top: var(--space-8);
+  }
+
   .invite-list {
     max-width: 40rem;
     padding-left: 1.2rem;

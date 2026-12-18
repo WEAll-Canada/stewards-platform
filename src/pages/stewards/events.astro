@@ -66,7 +66,7 @@ for (const e of events) {
         <h2>Happening now</h2>
         <ul class="event-list">
           {happeningNow.map((e) => (
-            <li data-id={e.id} class="event-item event-item--now">
+            <li id={`event-${e.id}`} data-id={e.id} class="event-item event-item--now">
               <div class="event-item__badge">Live</div>
               <strong>{e.title}</strong>
               <div class="meta">
@@ -97,7 +97,7 @@ for (const e of events) {
         <h2>Today</h2>
         <ul class="event-list">
           {todayEvents.map((e) => (
-            <li data-id={e.id} class="event-item event-item--today">
+            <li id={`event-${e.id}`} data-id={e.id} class="event-item event-item--today">
               <strong>{e.title}</strong>
               <div class="meta">
                 {formatEventWhen(e)}
@@ -129,7 +129,7 @@ for (const e of events) {
       ) : (
         <ul class="event-list">
           {upcoming.map((e) => (
-            <li data-id={e.id} class="event-item">
+            <li id={`event-${e.id}`} data-id={e.id} class="event-item">
               <strong>{e.title}</strong>
               <div class="meta">
                 {formatEventWhen(e)}
@@ -159,7 +159,7 @@ for (const e of events) {
         <h2>Recent</h2>
         <ul class="event-list">
           {past.slice(0, 5).map((e) => (
-            <li data-id={e.id} class="event-item">
+            <li id={`event-${e.id}`} data-id={e.id} class="event-item">
               <strong>{e.title}</strong>
               <div class="meta">
                 {formatEventWhen(e)}

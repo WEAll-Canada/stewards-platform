@@ -59,8 +59,8 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     <form id="circle-details" class="stack" data-slug={circle.slug}>
       <label>Name <input name="name" required maxlength="120" value={circle.name} /></label>
       <label>
-        Short description
-        <textarea name="description" rows="3" maxlength="1000">{circle.description}</textarea>
+        One line purpose statement
+        <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?">{circle.description}</textarea>
       </label>
       <label>
         Welcome note (shown under the title)

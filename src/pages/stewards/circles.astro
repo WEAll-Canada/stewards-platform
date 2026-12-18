@@ -7,10 +7,12 @@ import StewardLeadPicker from "../../components/StewardLeadPicker.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser, hasRole } from "../../lib/auth";
 import { getAvailableCircleColors, getCircleColor } from "../../lib/circle-colors";
+import { formatEventWhen } from "../../lib/events";
 import {
   getCircleMapGraph,
   listActiveStewardsSimple,
   listCirclesForUser,
+  listNextOpenEventByCircle,
   listPendingCircleInvitationsForUser,
   listPendingCircleSetupsForUser,
   listUserCircles,
@@ -27,6 +29,8 @@ const pendingSetups = await listPendingCircleSetupsForUser(user.id);
 const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const allStewards = isAdmin ? await listActiveStewardsSimple() : [];
 const graph = await getCircleMapGraph();
+const nextOpenEvents = await listNextOpenEventByCircle();
+const centralCircle = circles.find((c) => c.slug === "central");
 
 const availableColors = getAvailableCircleColors(circles.map((c) => c.color_token));
 
@@ -71,11 +75,16 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       <p class="lede">
         Working groups of the alliance. Browse the list, then scroll to the map to see who sits where —
         and how people bridge circles.{" "}
-        <a href="/stewards/circles/sociocracy">How sociocracy works at WEAll</a>
+        <a href="/stewards/circles/sociocracy">How sociocracy works at WEAll Canada</a>
       </p>
     </div>
-    {isAdmin && (
+    {isAdmin ? (
       <button class="btn btn--primary" type="button" id="open-add-circle">Add a circle</button>
+    ) : (
+      <p class="start-circle-note">
+        Want to start a new circle?{" "}
+        <a href={`/stewards/circles/${centralCircle?.slug ?? "central"}`}>Contact Central Circle.</a>
+      </p>
     )}
   </div>
 
@@ -142,6 +151,14 @@ const safePayload = payload.replaceAll("<", "\\u003c");
         ) : (
           <p class="note">Not open while dormant.</p>
         )}
+        {nextOpenEvents.get(c.id) && (
+          <p class="next-meeting">
+            <span class="next-meeting__label">Next open meeting:</span>{" "}
+            <a href={`/stewards/events#event-${nextOpenEvents.get(c.id)!.id}`}>
+              {formatEventWhen(nextOpenEvents.get(c.id)!)} · {nextOpenEvents.get(c.id)!.title}
+            </a>
+          </p>
+        )}
       </li>
     ))}
   </ul>
@@ -166,8 +183,8 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <input name="name" required maxlength="120" placeholder="e.g. Youth &amp; Future Generations" />
         </label>
         <label>
-          Short description
-          <textarea name="description" rows="2" maxlength="1000" placeholder="What is this circle’s aim?"></textarea>
+          One line purpose statement
+          <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?"></textarea>
         </label>
         <CircleColorSelect availableColors={availableColors} />
         <StewardLeadPicker stewards={allStewards} />
@@ -325,6 +342,21 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-md);
     padding: var(--space-4);
+  }
+
+  .start-circle-note {
+    margin: 0;
+    max-width: 18rem;
+    color: var(--color-ink-soft);
+  }
+
+  .next-meeting {
+    margin: var(--space-3) 0 0;
+    font-size: var(--text-sm);
+  }
+
+  .next-meeting__label {
+    font-weight: 600;
   }
 
   .circle-card__top {

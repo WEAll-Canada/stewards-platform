@@ -15,7 +15,7 @@ test("POST /api/login signs in the seeded admin", async ({ request }) => {
   });
   expect(res.status()).toBe(200);
   const body = await res.json();
-  expect(body.redirect).toBe("/stewards/admin");
+  expect(body.redirect).toBe("/stewards/dashboard");
   const cookie = res.headers()["set-cookie"] ?? "";
   expect(cookie).toContain("steward_session=");
 });

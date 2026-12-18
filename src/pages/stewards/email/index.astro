@@ -2,12 +2,17 @@
 import AdminSubnav from "../../../components/AdminSubnav.astro";
 import Base from "../../../layouts/Base.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
+import StewardAvatar from "../../../components/StewardAvatar.astro";
 import {
+  extractEmailAddress,
+  findStewardsByEmails,
   getEmailThread,
   listCampaigns,
+  listCircles,
   listEmailThreads,
 } from "../../../lib/db";
 import { emailConfigured } from "../../../lib/email";
+import { describeSegment } from "../../../lib/email-segments";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -27,6 +32,13 @@ const selected =
     ? await getEmailThread(selectedThreadId)
     : { thread: null, messages: [] };
 const campaigns = activeTab === "campaigns" ? await listCampaigns() : [];
+const knownStewards = await findStewardsByEmails([
+  ...threads.map((t) => t.from_addr),
+  ...(selected?.thread ? [selected.thread.from_addr, ...selected.messages.map((m) => m.from_addr)] : []),
+]);
+const stewardFor = (addr: string) => knownStewards.get(extractEmailAddress(addr));
+const circleNames =
+  activeTab === "campaigns" ? new Map((await listCircles()).map((c) => [String(c.id), c.name])) : new Map<string, string>();
 const drafts = campaigns.filter((c) => c.status === "draft");
 const sentCampaigns = campaigns.filter((c) => c.status !== "draft");
 const live = emailConfigured();
@@ -114,7 +126,11 @@ function parseStats(raw: string) {
                       <strong>{t.subject}</strong>
                       <span class:list={["status-pill", { closed: t.status === "closed" }]}>{t.status}</span>
                     </div>
-                    <div class="meta">{t.from_addr || "Unknown sender"} · {formatWhen(t.last_message_at)}</div>
+                    <div class="meta">
+                      {stewardFor(t.from_addr) ? `${stewardFor(t.from_addr)!.display_name} (steward)` : t.from_addr || "Unknown sender"}
+                      {" · "}
+                      {formatWhen(t.last_message_at)}
+                    </div>
                     {t.last_admin_name && <div class="meta">Last reply: {t.last_admin_name}</div>}
                     <div class="meta preview">{t.preview.slice(0, 110)}</div>
                   </a>
@@ -132,8 +148,18 @@ function parseStats(raw: string) {
               <header class="thread-pane__header">
                 <div>
                   <h2>{selected.thread.subject}</h2>
-                  <p class="meta">
-                    {selected.thread.from_addr || "Unknown sender"}
+                  <p class="meta sender-line">
+                    {stewardFor(selected.thread.from_addr) ? (
+                      <a class="sender-link" href={`/stewards/directory#steward-${stewardFor(selected.thread.from_addr)!.id}`}>
+                        <StewardAvatar
+                          name={stewardFor(selected.thread.from_addr)!.display_name}
+                          avatarUrl={stewardFor(selected.thread.from_addr)!.avatar_url}
+                        />
+                        <span>{stewardFor(selected.thread.from_addr)!.display_name}</span>
+                      </a>
+                    ) : (
+                      selected.thread.from_addr || "Unknown sender"
+                    )}
                     {selected.thread.last_admin_name
                       ? ` · last admin reply by ${selected.thread.last_admin_name}`
                       : ""}
@@ -156,7 +182,9 @@ function parseStats(raw: string) {
                     <div class="meta">
                       {m.direction === "outbound"
                         ? `Outbound · ${m.admin_name || m.from_addr}`
-                        : `Inbound · ${m.from_addr}`}
+                        : stewardFor(m.from_addr)
+                          ? <>Inbound · <a href={`/stewards/directory#steward-${stewardFor(m.from_addr)!.id}`}>{stewardFor(m.from_addr)!.display_name}</a></>
+                          : `Inbound · ${m.from_addr}`}
                       {" · "}
                       {formatWhen(m.created_at)}
                     </div>
@@ -225,7 +253,7 @@ function parseStats(raw: string) {
                   </div>
                   <div class="meta">{c.subject}</div>
                   <div class="meta">
-                    {c.recipient_count} people · {c.campaign_type} · segment {c.segment}
+                    {c.recipient_count} people · {c.campaign_type} · {describeSegment(c.segment, circleNames)}
                     {c.sent_at ? ` · ${formatWhen(c.sent_at)}` : ""}
                   </div>
                   <div class="meta">
@@ -246,6 +274,19 @@ function parseStats(raw: string) {
 </Base>
 
 <style>
+  .sender-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .sender-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
   .lede {
     color: var(--color-ink-soft);
     max-width: 42rem;

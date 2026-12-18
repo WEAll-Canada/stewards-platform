@@ -25,9 +25,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   const redirect =
     result.user.status === "applicant"
       ? "/stewards/pending"
-      : result.user.roles.includes("admin")
-        ? "/stewards/admin"
-        : "/stewards/dashboard";
+      : "/stewards/dashboard";
 
   return new Response(JSON.stringify({ ok: true, redirect }), {
     status: 200,

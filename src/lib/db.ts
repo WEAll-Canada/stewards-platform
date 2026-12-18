@@ -578,6 +578,14 @@ export type DirectoryFilters = {
   region?: string;
   sector?: string;
   interest?: string;
+  /** name (A–Z, default), newest (joined most recently), region. "Shared interests" is sorted on the page. */
+  sort?: "name" | "newest" | "region";
+};
+
+const DIRECTORY_ORDER: Record<string, string> = {
+  name: "p.display_name COLLATE NOCASE ASC, u.id ASC",
+  newest: "u.created_at DESC, u.id DESC",
+  region: "CASE WHEN COALESCE(p.regions, '') = '' THEN 1 ELSE 0 END, p.regions COLLATE NOCASE ASC, p.display_name COLLATE NOCASE ASC",
 };
 
 export async function listDirectoryStewards(filters: DirectoryFilters = {}): Promise<DirectorySteward[]> {
@@ -618,7 +626,7 @@ export async function listDirectoryStewards(filters: DirectoryFilters = {}): Pro
      JOIN profiles p ON p.user_id = u.id
      JOIN preferences pref ON pref.user_id = u.id
      WHERE ${clauses.join(" AND ")}
-     ORDER BY u.created_at DESC, u.id DESC`,
+     ORDER BY ${DIRECTORY_ORDER[filters.sort ?? "name"] ?? DIRECTORY_ORDER.name}`,
   );
   const { results } = binds.length ? await stmt.bind(...binds).all<DirectorySteward>() : await stmt.all<DirectorySteward>();
   return results;
@@ -900,6 +908,32 @@ export async function listUsedCircleColorTokens(excludeCircleId?: number): Promi
     : env.DB.prepare(`SELECT color_token FROM circles`);
   const { results } = await query.all<{ color_token: string }>();
   return results.map((r) => r.color_token);
+}
+
+/**
+ * The next upcoming event for each circle that's open to non-members
+ * (visible to all stewards or the public). One query; keyed by circle id.
+ */
+export async function listNextOpenEventByCircle(
+  now = new Date().toISOString(),
+): Promise<Map<number, { id: number; title: string; starts_at: string; ends_at: string | null }>> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, title, starts_at, ends_at, circle_id
+     FROM events
+     WHERE circle_id IS NOT NULL
+       AND visibility IN ('stewards', 'public')
+       AND starts_at >= ?
+     ORDER BY starts_at ASC, id ASC`,
+  )
+    .bind(now.replace(/\.\d{3}Z$/, "Z"))
+    .all<{ id: number; title: string; starts_at: string; ends_at: string | null; circle_id: number }>();
+  const byCircle = new Map<number, { id: number; title: string; starts_at: string; ends_at: string | null }>();
+  for (const e of results) {
+    if (!byCircle.has(e.circle_id)) {
+      byCircle.set(e.circle_id, { id: e.id, title: e.title, starts_at: e.starts_at, ends_at: e.ends_at });
+    }
+  }
+  return byCircle;
 }
 
 export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
@@ -1422,6 +1456,33 @@ export type EmailThreadRow = {
   last_admin_name: string;
 };
 
+/** Pulls the bare address out of "Name <a@b.c>" or "a@b.c", lower-cased. */
+export function extractEmailAddress(raw: string): string {
+  const match = /<([^>]+)>/.exec(raw ?? "");
+  return (match ? match[1] : raw ?? "").trim().toLowerCase();
+}
+
+export type KnownSteward = { id: number; display_name: string; avatar_url: string };
+
+/** Active stewards whose account email matches one of these addresses, keyed by address. */
+export async function findStewardsByEmails(addresses: string[]): Promise<Map<string, KnownSteward>> {
+  const emails = [...new Set(addresses.map(extractEmailAddress).filter(Boolean))].slice(0, 90);
+  const out = new Map<string, KnownSteward>();
+  if (emails.length === 0) return out;
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email, COALESCE(p.display_name, u.email) AS display_name, COALESCE(p.avatar_url, '') AS avatar_url
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND u.email IN (${emails.map(() => "?").join(", ")})`,
+  )
+    .bind(...emails)
+    .all<KnownSteward & { email: string }>();
+  for (const r of results) {
+    out.set(r.email.toLowerCase(), { id: r.id, display_name: r.display_name, avatar_url: r.avatar_url });
+  }
+  return out;
+}
+
 export async function listEmailThreads(filters: EmailThreadFilters = {}): Promise<EmailThreadRow[]> {
   const clauses: string[] = ["1=1"];
   const binds: string[] = [];
@@ -1583,61 +1644,41 @@ export type CampaignRecipient = {
 };
 
 export async function listActiveStewardEmails(): Promise<CampaignRecipient[]> {
-  return listSegmentRecipients({ kind: "all_opted_in" });
+  return listSegmentRecipients({ filters: [] });
 }
 
 export async function listSegmentRecipients(segment: {
-  kind: string;
-  value?: string;
+  filters: { kind: string; value: string }[];
 }): Promise<CampaignRecipient[]> {
-  const base = `
-    SELECT u.id, u.email, COALESCE(p.display_name, u.email) AS display_name
-    FROM users u
-    JOIN preferences pref ON pref.user_id = u.id
-    LEFT JOIN profiles p ON p.user_id = u.id
-    WHERE u.status = 'active' AND pref.email_updates = 1`;
-
-  if (segment.kind === "circle" && segment.value) {
-    const { results } = await env.DB.prepare(
-      `${base}
-       AND EXISTS (
-         SELECT 1 FROM circle_members cm
-         WHERE cm.user_id = u.id AND cm.circle_id = ?
-       )
-       ORDER BY display_name COLLATE NOCASE`,
-    )
-      .bind(Number(segment.value))
-      .all<CampaignRecipient>();
-    return results;
+  // Everyone eligible for newsletters, narrowed by each filter (all must match).
+  const clauses: string[] = [];
+  const binds: (string | number)[] = [];
+  for (const f of segment.filters ?? []) {
+    if (!f.value) continue;
+    if (f.kind === "circle") {
+      clauses.push(`AND EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = u.id AND cm.circle_id = ?)`);
+      binds.push(Number(f.value));
+    } else if (f.kind === "role") {
+      clauses.push(
+        `AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = ?)`,
+      );
+      binds.push(f.value);
+    } else if (f.kind === "interest") {
+      clauses.push(`AND ('|' || COALESCE(p.interests, '') || '|') LIKE ?`);
+      binds.push(`%|${f.value}|%`);
+    }
   }
-
-  if (segment.kind === "role" && segment.value) {
-    const { results } = await env.DB.prepare(
-      `${base}
-       AND EXISTS (
-         SELECT 1 FROM user_roles ur
-         JOIN roles r ON r.id = ur.role_id
-         WHERE ur.user_id = u.id AND r.name = ?
-       )
-       ORDER BY display_name COLLATE NOCASE`,
-    )
-      .bind(segment.value)
-      .all<CampaignRecipient>();
-    return results;
-  }
-
-  if (segment.kind === "interest" && segment.value) {
-    const { results } = await env.DB.prepare(
-      `${base}
-       AND ('|' || COALESCE(p.interests, '') || '|') LIKE ?
-       ORDER BY display_name COLLATE NOCASE`,
-    )
-      .bind(`%|${segment.value}|%`)
-      .all<CampaignRecipient>();
-    return results;
-  }
-
-  const { results } = await env.DB.prepare(`${base} ORDER BY display_name COLLATE NOCASE`).all<CampaignRecipient>();
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email, COALESCE(p.display_name, u.email) AS display_name
+     FROM users u
+     JOIN preferences pref ON pref.user_id = u.id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND pref.email_updates = 1
+     ${clauses.join("\n     ")}
+     ORDER BY display_name COLLATE NOCASE`,
+  )
+    .bind(...binds)
+    .all<CampaignRecipient>();
   return results;
 }
 
@@ -2172,6 +2213,21 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
   );
 }
 
+/** Lower-case and collapse spaces so "Youth  Circle" and "youth circle" count as the same name. */
+export function normalizeCircleName(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** True if another circle already uses this name (ignoring case and extra spaces). */
+export async function circleNameTaken(name: string, exceptCircleId?: number): Promise<boolean> {
+  const wanted = normalizeCircleName(name);
+  if (!wanted) return false;
+  const { results } = await env.DB.prepare(`SELECT id, name FROM circles`).all<{ id: number; name: string }>();
+  return results.some((c) => c.id !== exceptCircleId && normalizeCircleName(c.name) === wanted);
+}
+
+const DUPLICATE_CIRCLE_NAME = "A circle with that name already exists. Please choose a different name.";
+
 export async function updateCircleDetails(
   circleId: number,
   input: {
@@ -2186,8 +2242,9 @@ export async function updateCircleDetails(
     colorToken: string;
   },
 ): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
-  const name = input.name.trim();
+  const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Name is required." };
+  if (await circleNameTaken(name, circleId)) return { ok: false, error: DUPLICATE_CIRCLE_NAME };
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
   }
@@ -2244,8 +2301,9 @@ export async function createCircleByAdmin(input: {
   colorToken: string;
   leadUserIds: number[];
 }): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
-  const name = input.name.trim();
+  const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Circle name is required." };
+  if (await circleNameTaken(name)) return { ok: false, error: DUPLICATE_CIRCLE_NAME };
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
   }

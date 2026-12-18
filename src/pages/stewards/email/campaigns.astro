@@ -26,6 +26,12 @@ const circles = await listCircles();
 const live = emailConfigured();
 const segment = parseSegment(draft?.segment ?? "all_opted_in");
 const initialCount = (await listSegmentRecipients(segment)).length;
+const ROLE_OPTIONS = [
+  { value: "admin", label: "Platform admins" },
+  { value: "circle_lead", label: "Circle leads" },
+  { value: "steward", label: "Stewards" },
+];
+const interestOptions = INTERESTS.filter((i) => i !== "Other");
 ---
 <Base title={draft ? "Edit draft" : "New campaign"} active="email" user={user}>
   <p><a href="/stewards/email?tab=campaigns">← Campaigns</a></p>
@@ -86,42 +92,41 @@ const initialCount = (await listSegmentRecipients(segment)).length;
     <aside class="composer__side">
       <fieldset>
         <legend>Audience</legend>
-        <label>
-          Segment
-          <select name="segmentKind" id="segment-kind">
-            <option value="all_opted_in" selected={segment.kind === "all_opted_in"}>All opted-in stewards</option>
-            <option value="circle" selected={segment.kind === "circle"}>Circle members</option>
-            <option value="role" selected={segment.kind === "role"}>By role</option>
-            <option value="interest" selected={segment.kind === "interest"}>By interest</option>
+        <p class="audience-base"><strong>Everyone eligible</strong> for newsletters (active stewards who allow email updates).</p>
+        <p class="meta">Add filters to narrow it down. People must match every filter.</p>
+        <ul class="filter-list" id="filter-list">
+          {segment.filters.map((f) => (
+            <li class="filter-row" data-kind={f.kind}>
+              <span class="filter-row__kind">{f.kind === "circle" ? "Circle" : f.kind === "role" ? "Role" : "Interest"}</span>
+              <select aria-label="Filter value" data-filter-value>
+                {f.kind === "circle" && circles.map((c) => <option value={c.id} selected={String(c.id) === f.value}>{c.name}</option>)}
+                {f.kind === "role" && ROLE_OPTIONS.map((r) => <option value={r.value} selected={r.value === f.value}>{r.label}</option>)}
+                {f.kind === "interest" && interestOptions.map((i) => <option value={i} selected={i === f.value}>{i}</option>)}
+              </select>
+              <button type="button" class="btn btn--quiet filter-row__remove" data-remove-filter aria-label="Remove filter">Remove</button>
+            </li>
+          ))}
+        </ul>
+        <div class="add-filter">
+          <label for="add-filter-kind" class="visually-hidden">Add filter</label>
+          <select id="add-filter-kind">
+            <option value="">+ Add filter…</option>
+            <option value="circle">Circle members</option>
+            <option value="role">Role</option>
+            <option value="interest">Interest</option>
           </select>
-        </label>
-        <label id="segment-circle-wrap" hidden={segment.kind !== "circle"}>
-          Circle
-          <select name="circleId" id="segment-circle">
-            {circles.map((c) => (
-              <option value={c.id} selected={segment.kind === "circle" && segment.value === String(c.id)}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label id="segment-role-wrap" hidden={segment.kind !== "role"}>
-          Role
-          <select name="roleName" id="segment-role">
-            <option value="admin" selected={segment.value === "admin"}>Platform admins</option>
-            <option value="circle_lead" selected={segment.value === "circle_lead"}>Circle leads</option>
-            <option value="steward" selected={segment.value === "steward"}>Stewards</option>
-          </select>
-        </label>
-        <label id="segment-interest-wrap" hidden={segment.kind !== "interest"}>
-          Interest
-          <select name="interest" id="segment-interest">
-            {INTERESTS.filter((i) => i !== "Other").map((i) => (
-              <option value={i} selected={segment.value === i}>{i}</option>
-            ))}
-          </select>
-        </label>
-        <p class="meta" id="audience-count">{initialCount} people match this audience.</p>
+        </div>
+        <template id="filter-row-template">
+          <li class="filter-row" data-kind="">
+            <span class="filter-row__kind"></span>
+            <select aria-label="Filter value" data-filter-value></select>
+            <button type="button" class="btn btn--quiet filter-row__remove" data-remove-filter aria-label="Remove filter">Remove</button>
+          </li>
+        </template>
+        <template id="filter-options-circle">{circles.map((c) => <option value={c.id}>{c.name}</option>)}</template>
+        <template id="filter-options-role">{ROLE_OPTIONS.map((r) => <option value={r.value}>{r.label}</option>)}</template>
+        <template id="filter-options-interest">{interestOptions.map((i) => <option value={i}>{i}</option>)}</template>
+        <p class="meta" id="audience-count">{initialCount} {initialCount === 1 ? "person matches" : "people match"} this audience.</p>
       </fieldset>
 
       <fieldset>
@@ -255,6 +260,39 @@ const initialCount = (await listSegmentRecipients(segment)).length;
     background: white;
   }
 
+  .audience-base {
+    margin: 0 0 var(--space-1);
+  }
+
+  .filter-list {
+    list-style: none;
+    margin: var(--space-2) 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .filter-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .filter-row__kind {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
   @media (max-width: 900px) {
     .composer {
       grid-template-columns: 1fr;
@@ -268,24 +306,30 @@ const initialCount = (await listSegmentRecipients(segment)).length;
   const bodyEl = document.querySelector<HTMLTextAreaElement>("#body-html")!;
   const countEl = document.querySelector<HTMLParagraphElement>("#audience-count")!;
   const confirmEl = form.querySelector<HTMLInputElement>('input[name="confirmCount"]')!;
-  const kindEl = document.querySelector<HTMLSelectElement>("#segment-kind")!;
+  const filterList = document.querySelector<HTMLUListElement>("#filter-list")!;
+  const addFilterEl = document.querySelector<HTMLSelectElement>("#add-filter-kind")!;
+  const FILTER_LABELS: Record<string, string> = { circle: "Circle", role: "Role", interest: "Interest" };
   const previewDialog = document.querySelector<HTMLDialogElement>("#preview-dialog")!;
   const previewFrame = document.querySelector<HTMLIFrameElement>("#preview-frame")!;
 
-  function segmentPayload() {
-    const kind = kindEl.value;
-    let value = "";
-    if (kind === "circle") value = (document.querySelector<HTMLSelectElement>("#segment-circle")?.value ?? "");
-    if (kind === "role") value = (document.querySelector<HTMLSelectElement>("#segment-role")?.value ?? "");
-    if (kind === "interest") value = (document.querySelector<HTMLSelectElement>("#segment-interest")?.value ?? "");
-    return { kind, value };
+  function filtersPayload() {
+    return [...filterList.querySelectorAll<HTMLLIElement>(".filter-row")].map((row) => ({
+      kind: row.dataset.kind ?? "",
+      value: row.querySelector<HTMLSelectElement>("[data-filter-value]")?.value ?? "",
+    }));
   }
 
-  function syncSegmentVisibility() {
-    const kind = kindEl.value;
-    document.querySelector<HTMLElement>("#segment-circle-wrap")!.hidden = kind !== "circle";
-    document.querySelector<HTMLElement>("#segment-role-wrap")!.hidden = kind !== "role";
-    document.querySelector<HTMLElement>("#segment-interest-wrap")!.hidden = kind !== "interest";
+  function addFilterRow(kind: string) {
+    const tpl = document.querySelector<HTMLTemplateElement>(`#filter-options-${kind}`);
+    if (!tpl) return;
+    const rowTpl = document.querySelector<HTMLTemplateElement>("#filter-row-template")!;
+    const row = (rowTpl.content.firstElementChild as HTMLLIElement).cloneNode(true) as HTMLLIElement;
+    row.dataset.kind = kind;
+    row.querySelector(".filter-row__kind")!.textContent = FILTER_LABELS[kind] ?? kind;
+    const select = row.querySelector<HTMLSelectElement>("[data-filter-value]")!;
+    select.append(tpl.content.cloneNode(true));
+    filterList.append(row);
+    select.focus();
   }
 
   async function refreshCount() {
@@ -298,20 +342,18 @@ const initialCount = (await listSegmentRecipients(segment)).length;
         name: fields.get("name") || "count",
         subject: fields.get("subject") || "count",
         bodyHtml: bodyEl.value || "<p>x</p>",
-        segmentKind: segmentPayload().kind,
-        segmentValue: segmentPayload().value,
+        filters: filtersPayload(),
       }),
     });
     const data = await res.json();
     if (res.ok) {
-      countEl.textContent = `${data.recipientCount} people match this audience.`;
+      countEl.textContent = `${data.recipientCount} ${data.recipientCount === 1 ? "person matches" : "people match"} this audience.`;
       confirmEl.value = String(data.recipientCount);
     }
   }
 
   function payload(action: string) {
     const fields = new FormData(form);
-    const segment = segmentPayload();
     return {
       action,
       draftId: form.dataset.draft ? Number(form.dataset.draft) : undefined,
@@ -320,18 +362,24 @@ const initialCount = (await listSegmentRecipients(segment)).length;
       bodyHtml: bodyEl.value,
       campaignType: fields.get("campaignType"),
       headerVariant: fields.get("headerVariant"),
-      segmentKind: segment.kind,
-      segmentValue: segment.value,
+      filters: filtersPayload(),
       confirmCount: Number(fields.get("confirmCount")),
     };
   }
 
-  kindEl.addEventListener("change", () => {
-    syncSegmentVisibility();
+  addFilterEl.addEventListener("change", () => {
+    if (!addFilterEl.value) return;
+    addFilterRow(addFilterEl.value);
+    addFilterEl.value = "";
     void refreshCount();
   });
-  form.querySelectorAll("#segment-circle, #segment-role, #segment-interest").forEach((el) => {
-    el.addEventListener("change", () => void refreshCount());
+  filterList.addEventListener("change", () => void refreshCount());
+  filterList.addEventListener("click", (event) => {
+    const btn = (event.target as HTMLElement).closest("[data-remove-filter]");
+    if (!btn) return;
+    btn.closest(".filter-row")?.remove();
+    addFilterEl.focus();
+    void refreshCount();
   });
 
   document.querySelector<HTMLSelectElement>("#template-select")?.addEventListener("change", (event) => {
@@ -394,7 +442,7 @@ const initialCount = (await listSegmentRecipients(segment)).length;
       if (!res.ok) {
         if (data.recipientCount != null) {
           confirmEl.value = String(data.recipientCount);
-          countEl.textContent = `${data.recipientCount} people match this audience.`;
+          countEl.textContent = `${data.recipientCount} ${data.recipientCount === 1 ? "person matches" : "people match"} this audience.`;
         }
         status.textContent = data.error ?? "Something went wrong.";
         return;
@@ -418,6 +466,4 @@ const initialCount = (await listSegmentRecipients(segment)).length;
       location.href = "/stewards/email?tab=campaigns";
     });
   });
-
-  syncSegmentVisibility();
 </script>

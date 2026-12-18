@@ -73,3 +73,9 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Circles use a 20-colour library where used colours are hidden in create/edit/setup, leads can pick a colour during setup, and assigning circle leads uses an autocomplete search box. (tests/stewards-platform.spec.ts)
 - [auto] Pop-ups: every pop-up uses the shared frame with space around its content, and every spacing size the site uses is defined. (tests/popups.spec.ts)
 - [auto] Circles: the Colour mark picker shows each colour's ring beside its name, sends the chosen colour, and Escape closes only the list. (tests/circle-color-picker.spec.ts)
+- [auto] Roadmap 1.1–1.3: sociocracy link says "WEAll Canada", circle forms say "One line purpose statement", and admins land on the Dashboard after logging in. (tests/roadmap-phase1.spec.ts)
+- [auto] Roadmap 1.4–1.5: circle names can't repeat (ignoring case and extra spaces); only admins add circles, stewards see a "Contact Central Circle" note. (tests/roadmap-phase1.spec.ts)
+- [auto] Roadmap 1.6: each circle card shows its next meeting open to non-members, never a members-only one. (tests/roadmap-phase1.spec.ts)
+- [auto] Roadmap 1.7: email audience starts as everyone eligible; optional circle/role/interest filters must all match; older saved audiences still work. (tests/roadmap-phase1.spec.ts)
+- [auto] Roadmap 1.8–1.10: front door shows the welcome with Apply/Activate/Login above the apply form; inbox senders who are stewards link to their directory card; directory sorts Name A–Z by default with Newest/Region/Shared interests and a "My connections only" filter. (tests/roadmap-phase1.spec.ts)
+- [manual] Roadmap Phase 1 on staging: on the new campaign page, add and remove audience filters and watch the people count update; on the welcome page, "Apply to join" scrolls down to the form.

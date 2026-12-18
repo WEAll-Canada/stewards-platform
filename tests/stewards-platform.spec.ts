@@ -713,8 +713,10 @@ test("dashboard and connect first-pass feedback", async ({ request }) => {
   expect(dirHtml).toMatch(/data-connect-panel[\s\S]*href="\/stewards\/directory"/);
   expect(dirHtml).toContain("nav-flyout__panel");
 
-  // Among seeded stewards, newer joins appear before older ones (Imported > Alex > Admin).
-  const cardNames = [...dirHtml.matchAll(/dir-card"[^>]*data-name="([^"]+)"/g)].map((m) => m[1]);
+  // With "Newest first" sorting, newer joins appear before older ones (Imported > Alex > Admin).
+  // (Name A–Z became the default in roadmap Phase 1, Q1.5.)
+  const newestHtml = await (await request.get("/stewards/directory?sort=newest", { headers: { cookie } })).text();
+  const cardNames = [...newestHtml.matchAll(/dir-card"[^>]*data-name="([^"]+)"/g)].map((m) => m[1]);
   const imported = cardNames.indexOf("Imported Steward");
   const alex = cardNames.findIndex((n) => n.startsWith("Alex Steward"));
   const admin = cardNames.indexOf("Platform Admin");

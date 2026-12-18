@@ -74,8 +74,8 @@ const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint:
         <input name="name" required maxlength="120" value={circle.name} />
       </label>
       <label>
-        Short description
-        <textarea name="description" rows="3" maxlength="1000" placeholder="What is this circle’s purpose?">{circle.description}</textarea>
+        One line purpose statement
+        <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?">{circle.description}</textarea>
       </label>
       <label>
         Welcome note
