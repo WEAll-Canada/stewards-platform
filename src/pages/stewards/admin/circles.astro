@@ -1,0 +1,274 @@
+---
+// Admin Circles area (Roadmap 2.6): one tab per circle. Add or remove people, change roles and
+// term dates, set the circle active or dormant, and set its parent circle.
+import AdminSubnav from "../../../components/AdminSubnav.astro";
+import CircleRolesManager from "../../../components/CircleRolesManager.astro";
+import WeAllCircle from "../../../components/WeAllCircle.astro";
+import Base from "../../../layouts/Base.astro";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { CENTRAL_CIRCLE_SLUG, termHasEnded } from "../../../lib/circle-roles";
+import {
+  getCircleBySlug,
+  getCircleFamily,
+  listActiveStewardsSimple,
+  listAllCirclesSimple,
+  listCircleMembers,
+} from "../../../lib/db";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (!hasRole(user, "admin")) return Astro.redirect("/stewards/dashboard");
+
+const circles = await listAllCirclesSimple();
+const wanted = Astro.url.searchParams.get("circle") ?? "";
+const selectedSlug = circles.some((c) => c.slug === wanted) ? wanted : (circles[0]?.slug ?? "");
+const circle = selectedSlug ? await getCircleBySlug(selectedSlug, user.id) : null;
+
+const members = circle ? await listCircleMembers(circle.id) : [];
+const stewards = circle ? await listActiveStewardsSimple() : [];
+const family = circle ? await getCircleFamily(circle.id) : null;
+const isCentral = circle?.slug === CENTRAL_CIRCLE_SLUG;
+const parentOptions = circles.filter((c) => c.id !== circle?.id && c.slug !== CENTRAL_CIRCLE_SLUG);
+const endedCount = members.reduce(
+  (n, m) => n + m.roles.filter((r) => termHasEnded(r.term_ends_on)).length,
+  0,
+);
+const directCount = members.filter((m) => m.direct).length;
+---
+<Base title="Admin · Circles" active="admin" user={user}>
+  <h1>Admin</h1>
+  <p class="lede">Manage each circle’s people, roles and settings. Pick a circle tab below.</p>
+  <AdminSubnav active="circles" />
+
+  {circles.length === 0 ? (
+    <p class="note">There are no circles yet. Add one from the <a href="/stewards/circles">Circles page</a>.</p>
+  ) : (
+    <>
+      <nav class="tabs circle-tabs" role="tablist" aria-label="Circles" data-circle-tabs>
+        {circles.map((c) => (
+          <a
+            class:list={["tabs__tab", { "is-active": c.slug === selectedSlug, "is-dormant": c.status === "dormant" }]}
+            href={`/stewards/admin/circles?circle=${c.slug}`}
+            role="tab"
+            aria-selected={c.slug === selectedSlug ? "true" : "false"}
+            tabindex={c.slug === selectedSlug ? 0 : -1}
+          >
+            {c.name}
+            {c.status === "dormant" && <span class="tab-note"> (inactive)</span>}
+          </a>
+        ))}
+      </nav>
+      <p class="meta tabs-hint">Tip: use the left and right arrow keys to move between circles.</p>
+
+      {circle && family && (
+        <section class="circle-panel" role="tabpanel" aria-label={circle.name}>
+          <header class="panel-head">
+            <WeAllCircle variant={circle.color_token} size={40} animate={false} dormant={circle.status === "dormant"} />
+            <div>
+              <h2>{circle.name}</h2>
+              <p class="meta">
+                {directCount} {directCount === 1 ? "member" : "members"}
+                {isCentral && members.length > directCount && ` · plus ${members.length - directCount} Leaders and Delegates from other circles`}
+                {" · "}
+                <a href={`/stewards/circles/${circle.slug}`}>Open circle page</a>
+                {" · "}
+                <a href={`/stewards/circles/${circle.slug}/edit`}>Edit page details</a>
+              </p>
+              {endedCount > 0 && (
+                <p class="ended-note">
+                  {endedCount === 1 ? "1 role term has" : `${endedCount} role terms have`} ended. Renew the date or change the role below.
+                </p>
+              )}
+            </div>
+          </header>
+
+          <form class="settings" data-settings data-slug={circle.slug}>
+            <h3>Settings</h3>
+            <div class="settings-row">
+              <label>
+                Status
+                <select name="status">
+                  <option value="active" selected={circle.status === "active"}>Active</option>
+                  <option value="dormant" selected={circle.status === "dormant"}>Inactive (dormant)</option>
+                </select>
+              </label>
+              {!isCentral && (
+                <label>
+                  Parent circle
+                  <select name="parentId">
+                    <option value="" selected={family.parentIsDefault}>Central Circle (default)</option>
+                    {parentOptions.map((c) => (
+                      <option value={c.id} selected={!family.parentIsDefault && family.parent?.id === c.id}>
+                        {c.name}{c.status === "dormant" ? " (dormant)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <button class="btn btn--primary" type="submit">Save settings</button>
+            </div>
+            {family.children.length > 0 && (
+              <p class="meta">Sub-circles: {family.children.map((c) => c.name).join(", ")}</p>
+            )}
+            <p class="meta" data-settings-status role="status"></p>
+          </form>
+
+          <h3>Members and roles</h3>
+          <CircleRolesManager
+            slug={circle.slug}
+            circleName={circle.name}
+            isCentral={isCentral}
+            members={members}
+            stewards={stewards}
+          />
+        </section>
+      )}
+    </>
+  )}
+</Base>
+
+<style>
+  .circle-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    border-bottom: 1px solid var(--color-surface-subtle);
+    margin: var(--space-4) 0 var(--space-2);
+  }
+
+  .circle-tabs .tabs__tab {
+    text-decoration: none;
+    color: var(--color-muted);
+    font-weight: 700;
+    font-size: var(--text-sm);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+
+  .circle-tabs .tabs__tab.is-active {
+    color: var(--color-ink);
+    border-bottom-color: var(--color-cyan);
+  }
+
+  .circle-tabs .tabs__tab.is-dormant {
+    font-style: italic;
+    opacity: 0.75;
+  }
+
+  .tabs-hint {
+    margin: 0 0 var(--space-6);
+  }
+
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .panel-head {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-4);
+    align-items: start;
+    margin-bottom: var(--space-6);
+  }
+
+  .panel-head h2 {
+    margin: 0 0 var(--space-1);
+  }
+
+  .panel-head p {
+    margin: 0;
+  }
+
+  .ended-note {
+    margin-top: var(--space-2) !important;
+    font-weight: 700;
+    color: var(--color-danger, #b42318);
+    font-size: var(--text-sm);
+  }
+
+  .circle-panel h3 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-md);
+  }
+
+  .settings {
+    padding: var(--space-4);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    margin-bottom: var(--space-8);
+    display: grid;
+    gap: var(--space-2);
+    max-width: 44rem;
+  }
+
+  .settings-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    align-items: end;
+  }
+
+  .settings label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .settings select {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .settings p {
+    margin: 0;
+  }
+</style>
+
+<script>
+  // Arrow keys move between circle tabs.
+  const tabs = [...document.querySelectorAll<HTMLAnchorElement>("[data-circle-tabs] .tabs__tab")];
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("keydown", (event) => {
+      let next = -1;
+      if (event.key === "ArrowRight") next = (i + 1) % tabs.length;
+      else if (event.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      if (next < 0) return;
+      event.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
+  });
+
+  const settings = document.querySelector<HTMLFormElement>("[data-settings]");
+  settings?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const statusEl = settings.querySelector<HTMLElement>("[data-settings-status]");
+    const slug = settings.dataset.slug;
+    const data = new FormData(settings);
+    const post = async (payload: Record<string, unknown>) => {
+      const res = await fetch("/api/circles/members", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug, ...payload }),
+      });
+      const json = await res.json().catch(() => ({}));
+      return res.ok ? null : (json.error ?? "Something went wrong.");
+    };
+    if (statusEl) statusEl.textContent = "Saving…";
+    const errors = [await post({ action: "set_status", status: data.get("status") })];
+    if (data.has("parentId")) errors.push(await post({ action: "set_parent", parentId: data.get("parentId") || null }));
+    const error = errors.find(Boolean);
+    if (error) {
+      if (statusEl) statusEl.textContent = error;
+      return;
+    }
+    location.reload();
+  });
+</script>

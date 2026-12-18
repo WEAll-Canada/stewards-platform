@@ -166,3 +166,78 @@ test("older 'make lead' request still works and gives the first free named role"
   const edit = await request.get(`/stewards/circles/${slug}/edit`, { headers: { cookie: theo }, maxRedirects: 0 });
   expect(edit.status()).toBe(200);
 });
+
+test("2.6: admin Circles area has a tab per circle and manages people, roles and settings", async ({ request }) => {
+  const admin = await login(request, "admin@weallcanada.local");
+  const page = await request.get(`/stewards/admin/circles?circle=${slug}`, { headers: { cookie: admin } });
+  expect(page.status()).toBe(200);
+  const html = await page.text();
+  expect(html).toContain('id="tab-circles"');
+  expect(html).toContain('href="/stewards/admin/circles?circle=central"');
+  expect(html).toContain('href="/stewards/admin/circles?circle=policy"');
+  expect(html).toContain(`Add stewards to ${CIRCLE}`);
+  expect(html).toContain("Inactive (dormant)");
+  expect(html).toContain("Give a role");
+
+  // The header Admin menu links to it.
+  const dash = await (await request.get("/stewards/dashboard", { headers: { cookie: admin } })).text();
+  expect(dash).toContain('href="/stewards/admin/circles"');
+
+  // Admins can set a circle inactive and back; nobody else can use this switch.
+  const setStatus = (status: string, cookie: string) =>
+    request.post("/api/circles/members", { headers: json(cookie), data: { slug, action: "set_status", status } });
+  expect((await setStatus("dormant", admin)).status()).toBe(200);
+  const dormant = await (await request.get(`/stewards/admin/circles?circle=${slug}`, { headers: { cookie: admin } })).text();
+  expect(dormant).toMatch(/<option value="dormant"[^>]*selected/);
+  const alex = await login(request, "alex@weallcanada.local");
+  expect((await setStatus("active", alex)).status()).toBe(403);
+  expect((await setStatus("active", admin)).status()).toBe(200);
+
+  // Adding someone with a role works from the admin tab (same server route).
+  // Theo got the free Delegate role in the previous test; take it back first (one holder per role).
+  const freed = await request.post("/api/circles/members", {
+    headers: json(admin),
+    data: { slug, action: "remove_role", userId: THEO, role: "delegate" },
+  });
+  expect(freed.status()).toBe(200);
+  const add = await request.post("/api/circles/members", {
+    headers: json(admin),
+    data: { slug, action: "add", userId: 112, role: "delegate", termEndsOn: "2028-01-31" },
+  });
+  expect(add.status()).toBe(200);
+  const after = await (await request.get(`/stewards/admin/circles?circle=${slug}`, { headers: { cookie: admin } })).text();
+  expect(after).toContain('value="2028-01-31"');
+
+  // Non-admins can't open the admin Circles area.
+  const blocked = await request.get("/stewards/admin/circles", { headers: { cookie: alex }, maxRedirects: 0 });
+  expect(blocked.status()).toBe(302);
+});
+
+test("2.7: People page only sets Admin, keeps older roles, and email access follows circle roles", async ({ request }) => {
+  const admin = await login(request, "admin@weallcanada.local");
+  const people = await (await request.get("/stewards/admin/people?q=hana", { headers: { cookie: admin } })).text();
+  expect(people).toContain("data-admin-toggle");
+  expect(people).not.toContain('data-role="circle_lead"');
+  expect(people).not.toContain('data-role="steward"');
+  // Hana (112) became Delegate of the test circle above; her circle roles show read-only.
+  expect(people).toContain(`Delegate of ${CIRCLE}`);
+
+  // Turning Admin on and off leaves her other site roles alone.
+  const toggle = (isAdmin: boolean) =>
+    request.post("/api/admin/people", { headers: json(admin), data: { userId: 112, isAdmin } });
+  expect((await toggle(true)).status()).toBe(200);
+  expect((await toggle(false)).status()).toBe(200);
+  // An admin can't remove their own admin role.
+  const self = await request.post("/api/admin/people", { headers: json(admin), data: { userId: 1, isAdmin: false } });
+  expect(self.status()).toBe(400);
+
+  // Email: someone with a named role can open the inbox; a plain member can't.
+  const hana = await login(request, "hana@demo.weall.local");
+  const hanaInbox = await request.get("/stewards/email?tab=inbox", { headers: { cookie: hana }, maxRedirects: 0 });
+  expect(hanaInbox.status()).toBe(200);
+  const elena = await login(request, "elena@demo.weall.local");
+  const elenaInbox = await request.get("/stewards/email?tab=inbox", { headers: { cookie: elena }, maxRedirects: 0 });
+  expect(elenaInbox.status()).not.toBe(200);
+  const threads = await request.post("/api/email/threads", { headers: json(elena), data: {} });
+  expect(threads.status()).toBe(403);
+});

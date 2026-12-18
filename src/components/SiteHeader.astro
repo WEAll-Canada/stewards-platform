@@ -1,4 +1,5 @@
 ---
+import { canUseEmail } from "../lib/auth";
 import type { StewardUser } from "../lib/db";
 import WeAllCircle from "./WeAllCircle.astro";
 
@@ -10,7 +11,7 @@ interface Props {
 
 const { active, user = null, userCircles = [] } = Astro.props;
 const isAdmin = user?.roles.includes("admin");
-const canEmail = isAdmin || user?.roles.includes("circle_lead");
+const canEmail = isAdmin || (await canUseEmail(user ?? null));
 const brandHref = user?.status === "active" ? "/stewards/dashboard" : "/stewards";
 const accountLabel = user?.display_name || user?.email || "Account";
 ---
@@ -79,6 +80,7 @@ const accountLabel = user?.display_name || user?.email || "Account";
             <div class="nav-flyout__panel" role="menu" data-admin-panel hidden>
               <a role="menuitem" href="/stewards/admin">Approvals</a>
               <a role="menuitem" href="/stewards/admin/people">People</a>
+              <a role="menuitem" href="/stewards/admin/circles">Circles</a>
               <a role="menuitem" href="/stewards/admin/questions">Questions</a>
               <a role="menuitem" href="/stewards/admin/agreement">Agreement</a>
               <a role="menuitem" href="/stewards/admin/updates">Updates</a>

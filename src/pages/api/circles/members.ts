@@ -10,12 +10,13 @@ import {
   removeCircleMember,
   removeCircleRole,
   setCircleParent,
+  setCircleStatus,
   setCircleRoleTerm,
 } from "../../../lib/db";
 
 // Manage a circle's members, named roles and parent circle.
 // Members and roles: site admins and the circle's own named roles (Q2.3).
-// Parent circle: admins only (2.4).
+// Parent circle and active/dormant status from the admin Circles area: admins only (2.4, 2.6).
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
   if (!user || user.status !== "active") {
@@ -54,6 +55,14 @@ export const POST: APIRoute = async ({ request }) => {
     const parentId = raw === null || raw === "" || raw === undefined ? null : Number(raw);
     if (parentId !== null && !Number.isFinite(parentId)) return fail("Pick a parent circle.");
     const result = await setCircleParent({ circleId: circle.id, parentId, actorId: user.id });
+    return result.ok ? Response.json({ ok: true }) : fail(result.error);
+  }
+
+  if (action === "set_status") {
+    if (!isAdmin) return fail("Only admins can change this here.", 403);
+    const status = body.status;
+    if (status !== "active" && status !== "dormant") return fail("Status must be active or dormant.");
+    const result = await setCircleStatus({ circleId: circle.id, status, actorId: user.id });
     return result.ok ? Response.json({ ok: true }) : fail(result.error);
   }
 

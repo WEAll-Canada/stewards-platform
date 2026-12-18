@@ -1,12 +1,13 @@
 ---
 interface Props {
-  active: "approvals" | "people" | "questions" | "agreement" | "updates" | "activity" | "analytics" | "email";
+  active: "approvals" | "people" | "circles" | "questions" | "agreement" | "updates" | "activity" | "analytics" | "email";
 }
 const { active } = Astro.props;
 
 const tabs = [
   { id: "approvals", href: "/stewards/admin", label: "Approvals" },
   { id: "people", href: "/stewards/admin/people", label: "People" },
+  { id: "circles", href: "/stewards/admin/circles", label: "Circles" },
   { id: "questions", href: "/stewards/admin/questions", label: "Questions" },
   { id: "agreement", href: "/stewards/admin/agreement", label: "Agreement" },
   { id: "updates", href: "/stewards/admin/updates", label: "Updates" },

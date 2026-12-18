@@ -2,7 +2,8 @@
 import AdminSubnav from "../../../components/AdminSubnav.astro";
 import Base from "../../../layouts/Base.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
-import { ADMIN_ROLE_NAMES, listAdminPeople, type StewardUser } from "../../../lib/db";
+import { NAMED_ROLE_LABELS } from "../../../lib/circle-roles";
+import { listAdminPeople, listNamedRolesByUser, type StewardUser } from "../../../lib/db";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -17,11 +18,8 @@ const statusFilter = (["all", "active", "applicant", "disabled"].includes(status
 
 const people = await listAdminPeople({ q, status: statusFilter });
 
-const roleLabels: Record<(typeof ADMIN_ROLE_NAMES)[number], string> = {
-  steward: "Steward",
-  circle_lead: "Circle lead",
-  admin: "Admin",
-};
+// Circle roles (Leader, Delegate, …) are set per circle in Admin → Circles; this page only sets Admin.
+const circleRoles = await listNamedRolesByUser();
 
 const statusFilters = [
   { value: "all", label: "All" },
@@ -33,7 +31,8 @@ const statusFilters = [
 <Base title="Admin · People" active="admin" user={user}>
   <h1>Admin</h1>
   <p class="lede">
-    Search the alliance roster, change account status, and assign roles.
+    Search the alliance roster, change account status, and choose who is an admin.
+    Circle lead roles (Leader, Delegate, Facilitator, Secretary) are set in <a href="/stewards/admin/circles">Admin → Circles</a>.
   </p>
   <AdminSubnav active="people" />
 
@@ -91,21 +90,25 @@ const statusFilters = [
                 </label>
               </div>
             </div>
-            <fieldset class="roles">
-              <legend>Roles</legend>
-              {ADMIN_ROLE_NAMES.map((role) => (
-                <label>
-                  <input
-                    type="checkbox"
-                    data-role={role}
-                    checked={roleSet.has(role)}
-                    disabled={isSelf && role === "admin"}
-                  />
-                  {roleLabels[role]}
-                </label>
-              ))}
-              <button class="btn btn--quiet" type="button" data-save>Save</button>
-            </fieldset>
+            <div class="roles">
+              <label>
+                <input
+                  type="checkbox"
+                  data-admin-toggle
+                  checked={roleSet.has("admin")}
+                  disabled={isSelf}
+                />
+                Admin
+              </label>
+              {isSelf && <span class="meta">You can’t remove your own admin role.</span>}
+              <div class="meta circle-roles">
+                {(circleRoles.get(person.id) ?? []).length === 0
+                  ? "No circle roles"
+                  : (circleRoles.get(person.id) ?? [])
+                      .map((r) => `${NAMED_ROLE_LABELS[r.role]} of ${r.circle_name}`)
+                      .join(" · ")}
+              </div>
+            </div>
           </li>
         );
       })}
@@ -230,14 +233,11 @@ const statusFilters = [
 
   document.querySelectorAll<HTMLElement>(".person-card").forEach((card) => {
     const userId = Number(card.dataset.userId);
-    const saveBtn = card.querySelector<HTMLButtonElement>("[data-save]")!;
+    const adminToggle = card.querySelector<HTMLInputElement>("[data-admin-toggle]")!;
     const statusSelect = card.querySelector<HTMLSelectElement>("[data-status]")!;
     const profileTypeSelect = card.querySelector<HTMLSelectElement>("[data-profile-type]")!;
 
     async function save() {
-      const roles = [...card.querySelectorAll<HTMLInputElement>("input[data-role]:checked")].map(
-        (el) => el.dataset.role!,
-      );
       statusEl.textContent = "Saving…";
       const res = await fetch("/api/admin/people", {
         method: "POST",
@@ -246,14 +246,14 @@ const statusFilters = [
           userId,
           status: statusSelect.value,
           profile_type: profileTypeSelect.value,
-          roles,
+          ...(adminToggle.disabled ? {} : { isAdmin: adminToggle.checked }),
         }),
       });
       const data = await res.json();
       statusEl.textContent = res.ok ? "Saved." : (data.error ?? "Something went wrong.");
     }
 
-    saveBtn.addEventListener("click", () => void save());
+    adminToggle.addEventListener("change", () => void save());
     statusSelect.addEventListener("change", () => void save());
     profileTypeSelect.addEventListener("change", () => void save());
   });

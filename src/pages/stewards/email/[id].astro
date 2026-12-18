@@ -1,9 +1,9 @@
 ---
-import { currentUser, hasRole } from "../../../lib/auth";
+import { canUseEmail, currentUser, hasRole } from "../../../lib/auth";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
-if (!hasRole(user, "admin") && !hasRole(user, "circle_lead")) {
+if (!(await canUseEmail(user))) {
   return Astro.redirect("/stewards/dashboard");
 }
 

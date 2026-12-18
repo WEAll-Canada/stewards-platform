@@ -1,10 +1,10 @@
 import type { APIRoute } from "astro";
-import { currentUser, hasRole } from "../../../lib/auth";
+import { canUseEmail, currentUser } from "../../../lib/auth";
 import { setEmailThreadStatus } from "../../../lib/db";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
-  if (!user || (!hasRole(user, "admin") && !hasRole(user, "circle_lead"))) {
+  if (!user || !(await canUseEmail(user))) {
     return Response.json({ error: "Email access required." }, { status: 403 });
   }
 

@@ -2,14 +2,9 @@
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
+import CircleRolesManager from "../../../../components/CircleRolesManager.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
 import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
-import {
-  NAMED_ROLES,
-  NAMED_ROLE_LABELS,
-  formatTermDate,
-  termHasEnded,
-} from "../../../../lib/circle-roles";
 import {
   CIRCLE_MODULES,
   getCircleBySlug,
@@ -33,18 +28,12 @@ if (!canEdit) return Astro.redirect(`/stewards/circles/${slug}`);
 
 const isAdmin = hasRole(user, "admin");
 const allMembers = await listCircleMembers(circle.id);
-// Central Circle's automatic members (Leaders/Delegates elsewhere) are managed in their own circles.
-const members = allMembers.filter((m) => m.direct);
-const autoMembers = allMembers.filter((m) => !m.direct);
-const memberIds = new Set(members.map((m) => m.user_id));
-const roleHolders = new Map<string, string>();
-for (const m of members) for (const r of m.roles) roleHolders.set(r.role, m.display_name);
+const stewards = await listActiveStewardsSimple();
 const family = await getCircleFamily(circle.id);
 const parentOptions = isAdmin
   ? (await listAllCirclesSimple()).filter((c) => c.id !== circle.id)
   : [];
 const isCentral = circle.slug === "central";
-const addCandidates = (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id));
 const activeModules = new Set(
   (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
 );
@@ -119,94 +108,13 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
 
   <section class="edit-section" id="members">
     <h2>Members & leads</h2>
-    <p class="meta">
-      Everyone here is a Member. The named roles are Leader, Delegate, Facilitator and Secretary: one person
-      each, and someone can hold more than one. Named roles can edit this page and manage members.
-      Give each role a term end date if it has one; when it passes you’ll see a reminder here.
-    </p>
-    <ul class="member-manage">
-      {members.map((m) => (
-        <li data-user-id={m.user_id}>
-          <div class="member-main">
-            <strong>{m.display_name}</strong>
-            {m.roles.length === 0 && <span class="meta">Member</span>}
-            <ul class="role-chips">
-              {m.roles.map((r) => (
-                <li class:list={["role-chip", { "role-chip--ended": termHasEnded(r.term_ends_on) }]} data-role={r.role}>
-                  <span class="role-chip__name">{NAMED_ROLE_LABELS[r.role]}</span>
-                  <label class="role-chip__term">
-                    <span>Term ends</span>
-                    <input type="date" value={r.term_ends_on ?? ""} data-term-input aria-label={`${NAMED_ROLE_LABELS[r.role]} term end date for ${m.display_name}`} />
-                  </label>
-                  {termHasEnded(r.term_ends_on) && (
-                    <span class="role-chip__flag">Term ended {formatTermDate(r.term_ends_on!)}</span>
-                  )}
-                  <button class="btn btn--quiet btn--small" type="button" data-remove-role aria-label={`Remove ${NAMED_ROLE_LABELS[r.role]} role from ${m.display_name}`}>
-                    Remove role
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div class="member-actions">
-            <select data-new-role aria-label={`Give ${m.display_name} a role`}>
-              <option value="">Give a role…</option>
-              {NAMED_ROLES.filter((r) => !m.roles.some((h) => h.role === r)).map((r) => (
-                <option value={r} disabled={roleHolders.has(r)}>
-                  {NAMED_ROLE_LABELS[r]}{roleHolders.has(r) ? ` (${roleHolders.get(r)})` : ""}
-                </option>
-              ))}
-            </select>
-            <input type="date" data-new-term aria-label={`Term end date for ${m.display_name}'s new role`} title="Term end date (optional)" />
-            <button class="btn btn--quiet" type="button" data-assign-role>Give role</button>
-            <button class="btn btn--quiet" type="button" data-remove-member>Remove from circle</button>
-          </div>
-        </li>
-      ))}
-    </ul>
-    <p id="members-status" role="status"></p>
-
-    {isCentral && autoMembers.length > 0 && (
-      <div class="auto-members">
-        <h3>Also in Central Circle automatically</h3>
-        <p class="meta">Every Leader and Delegate of another circle is a Central Circle member. Change their roles in their own circle.</p>
-        <ul>
-          {autoMembers.map((m) => (
-            <li>
-              <strong>{m.display_name}</strong>
-              <span class="meta">
-                {m.via.map((v) => `via ${v.circle_name} · ${NAMED_ROLE_LABELS[v.role]}`).join("; ")}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    )}
-
-    {addCandidates.length > 0 && (
-      <form id="add-member-form" class="add-member-form" data-slug={circle.slug}>
-        <h3>Add steward to circle</h3>
-        <div class="add-member-row">
-          <select name="userId" required aria-label="Steward to add">
-            <option value="">Choose a steward…</option>
-            {addCandidates.map((s) => (
-              <option value={s.id}>{s.display_name}</option>
-            ))}
-          </select>
-          <select name="role" aria-label="Role">
-            <option value="">Member</option>
-            {NAMED_ROLES.map((r) => (
-              <option value={r} disabled={roleHolders.has(r)}>
-                {NAMED_ROLE_LABELS[r]}{roleHolders.has(r) ? ` (${roleHolders.get(r)})` : ""}
-              </option>
-            ))}
-          </select>
-          <input type="date" name="termEndsOn" aria-label="Term end date (optional)" title="Term end date (optional)" />
-          <button class="btn btn--primary" type="submit">Add to circle</button>
-        </div>
-        <p id="add-member-status" role="status"></p>
-      </form>
-    )}
+    <CircleRolesManager
+      slug={circle.slug}
+      circleName={circle.name}
+      isCentral={isCentral}
+      members={allMembers}
+      stewards={stewards}
+    />
   </section>
 
   {isAdmin && !isCentral && (
@@ -291,113 +199,11 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     border-radius: var(--radius-sm);
   }
 
-  .member-manage {
-    list-style: none;
-    margin: var(--space-4) 0 0;
-    padding: 0;
-    display: grid;
-    gap: var(--space-3);
-  }
-
-  .member-manage li {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: var(--space-3);
-    align-items: center;
-    padding-bottom: var(--space-3);
-    border-bottom: 1px solid var(--color-surface-subtle);
-  }
-
-  .member-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    align-items: center;
-  }
-
-  .member-actions select,
-  .member-actions input,
-  .parent-row select,
-  .add-member-row input,
-  .role-chip input {
+  .parent-row select {
     font: inherit;
     padding: var(--space-1) var(--space-2);
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
-  }
-
-  .member-main {
-    display: grid;
-    gap: var(--space-2);
-  }
-
-  .role-chips {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: var(--space-2);
-  }
-
-  .role-chip {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-  }
-
-  .role-chip__name {
-    font-weight: 700;
-    padding: 2px var(--space-2);
-    border-radius: 999px;
-    background: var(--color-surface-subtle);
-  }
-
-  .role-chip__term {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    color: var(--color-muted);
-  }
-
-  .role-chip__flag {
-    font-weight: 700;
-    color: var(--color-danger, #b42318);
-  }
-
-  .role-chip--ended .role-chip__name {
-    outline: 2px solid var(--color-danger, #b42318);
-  }
-
-  .btn--small {
-    padding: 2px var(--space-2);
-    font-size: var(--text-sm);
-  }
-
-  .auto-members {
-    margin-top: var(--space-6);
-  }
-
-  .auto-members h3 {
-    margin: 0 0 var(--space-1);
-    font-size: var(--text-md);
-  }
-
-  .auto-members ul {
-    list-style: none;
-    padding: 0;
-    margin: var(--space-3) 0 0;
-    display: grid;
-    gap: var(--space-2);
-  }
-
-  .auto-members li {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    align-items: baseline;
   }
 
   .parent-row {
@@ -433,36 +239,14 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     font-weight: 600 !important;
   }
 
-  .add-member-form {
-    margin-top: var(--space-6);
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--color-surface-subtle);
-  }
 
-  .add-member-form h3 {
-    margin: 0 0 var(--space-2);
-    font-size: var(--text-md);
-  }
 
-  .add-member-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    align-items: center;
-  }
 
-  .add-member-row select {
-    font: inherit;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-sm);
-  }
 </style>
 
 <script>
   const detailsForm = document.querySelector<HTMLFormElement>("#circle-details")!;
   const detailsStatus = document.querySelector<HTMLParagraphElement>("#details-status")!;
-  const membersStatus = document.querySelector<HTMLParagraphElement>("#members-status")!;
   const slug = detailsForm.dataset.slug!;
 
   detailsForm.addEventListener("submit", async (event) => {
@@ -503,37 +287,6 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     return true;
   }
 
-  document.querySelectorAll<HTMLElement>(".member-manage > li").forEach((row) => {
-    const userId = Number(row.dataset.userId);
-
-    row.querySelectorAll<HTMLElement>(".role-chip").forEach((chip) => {
-      const role = chip.dataset.role;
-      chip.querySelector<HTMLInputElement>("[data-term-input]")?.addEventListener("change", async (event) => {
-        const termEndsOn = (event.target as HTMLInputElement).value;
-        if (await membersRequest({ action: "set_term", userId, role, termEndsOn }, membersStatus)) location.reload();
-      });
-      chip.querySelector<HTMLButtonElement>("[data-remove-role]")?.addEventListener("click", async () => {
-        if (await membersRequest({ action: "remove_role", userId, role }, membersStatus)) location.reload();
-      });
-    });
-
-    row.querySelector<HTMLButtonElement>("[data-assign-role]")?.addEventListener("click", async () => {
-      const role = row.querySelector<HTMLSelectElement>("[data-new-role]")?.value;
-      const termEndsOn = row.querySelector<HTMLInputElement>("[data-new-term]")?.value ?? "";
-      if (!role) {
-        membersStatus.textContent = "Choose a role to give first.";
-        return;
-      }
-      if (await membersRequest({ action: "assign_role", userId, role, termEndsOn }, membersStatus)) location.reload();
-    });
-
-    row.querySelector<HTMLButtonElement>("[data-remove-member]")?.addEventListener("click", async () => {
-      const name = row.querySelector("strong")?.textContent ?? "this person";
-      if (!confirm(`Remove ${name} from the circle?`)) return;
-      if (await membersRequest({ action: "remove", userId }, membersStatus)) location.reload();
-    });
-  });
-
   const parentForm = document.querySelector<HTMLFormElement>("#parent-form");
   parentForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -544,29 +297,4 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     }
   });
 
-  const addMemberForm = document.querySelector<HTMLFormElement>("#add-member-form");
-  const addMemberStatus = document.querySelector<HTMLParagraphElement>("#add-member-status");
-  addMemberForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!addMemberStatus) return;
-    const data = new FormData(addMemberForm);
-    addMemberStatus.textContent = "Adding…";
-    const res = await fetch("/api/circles/members", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        slug,
-        action: "add",
-        userId: Number(data.get("userId")),
-        role: data.get("role") || undefined,
-        termEndsOn: data.get("termEndsOn") || "",
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      addMemberStatus.textContent = json.error ?? "Something went wrong.";
-      return;
-    }
-    location.reload();
-  });
 </script>

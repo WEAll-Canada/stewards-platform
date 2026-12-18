@@ -1,12 +1,12 @@
 ---
 import Base from "../../../../layouts/Base.astro";
-import { currentUser, hasRole } from "../../../../lib/auth";
+import { canUseEmail, currentUser, hasRole } from "../../../../lib/auth";
 import { getCampaign, listCampaignRecipients, listCircles } from "../../../../lib/db";
 import { describeSegment } from "../../../../lib/email-segments";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
-if (!hasRole(user, "admin") && !hasRole(user, "circle_lead")) {
+if (!(await canUseEmail(user))) {
   return Astro.redirect("/stewards/dashboard");
 }
 

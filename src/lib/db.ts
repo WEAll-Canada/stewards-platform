@@ -470,11 +470,29 @@ export async function listAdminPeople(filters: {
   return people;
 }
 
+/** Named circle roles per person, for the People page: "Leader of Policy", etc. */
+export async function listNamedRolesByUser(): Promise<Map<number, { circle_name: string; role: NamedRole }[]>> {
+  const { results } = await env.DB.prepare(
+    `SELECT ra.user_id, ra.role, c.name AS circle_name
+     FROM circle_role_assignments ra JOIN circles c ON c.id = ra.circle_id
+     ORDER BY c.name COLLATE NOCASE`,
+  ).all<{ user_id: number; role: NamedRole; circle_name: string }>();
+  const map = new Map<number, { circle_name: string; role: NamedRole }[]>();
+  for (const r of results) {
+    const list = map.get(r.user_id) ?? [];
+    list.push({ circle_name: r.circle_name, role: r.role });
+    map.set(r.user_id, list);
+  }
+  return map;
+}
+
 export async function updateAdminPerson(
   userId: number,
   input: {
     status?: StewardUser["status"];
     roles?: string[];
+    /** Turn only the Admin role on or off, keeping any older site roles as they are (Roadmap 2.7). */
+    isAdmin?: boolean;
     profile_type?: "steward" | "partner";
   },
   actorId: number,
@@ -523,12 +541,25 @@ export async function updateAdminPerson(
     }
   }
 
+  if (input.isAdmin !== undefined) {
+    if (userId === actorId && !input.isAdmin) {
+      return { ok: false, error: "You can’t remove your own admin role." };
+    }
+    await env.DB.prepare(
+      input.isAdmin
+        ? `INSERT OR IGNORE INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = 'admin'`
+        : `DELETE FROM user_roles WHERE user_id = ? AND role_id = (SELECT id FROM roles WHERE name = 'admin')`,
+    )
+      .bind(userId)
+      .run();
+  }
+
   await logActivity({
     actorId,
     action: "person.updated",
     subjectType: "user",
     subjectId: String(userId),
-    detail: `Updated ${target.display_name || target.email}${input.status ? ` · status ${input.status}` : ""}${input.roles ? ` · roles ${input.roles.join(", ")}` : ""}.`,
+    detail: `Updated ${target.display_name || target.email}${input.status ? ` · status ${input.status}` : ""}${input.roles ? ` · roles ${input.roles.join(", ")}` : ""}${input.isAdmin === undefined ? "" : input.isAdmin ? " · made admin" : " · admin removed"}.`,
   });
 
   return { ok: true };
@@ -1689,6 +1720,9 @@ export async function listSegmentRecipients(segment: {
     if (f.kind === "circle") {
       clauses.push(`AND EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = u.id AND cm.circle_id = ?)`);
       binds.push(Number(f.value));
+    } else if (f.kind === "role" && f.value === "circle_lead") {
+      // "Circle leads" = anyone holding a named role (Leader, Delegate, Facilitator, Secretary).
+      clauses.push(`AND EXISTS (SELECT 1 FROM circle_role_assignments ra WHERE ra.user_id = u.id)`);
     } else if (f.kind === "role") {
       clauses.push(
         `AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = ?)`,
@@ -3008,6 +3042,30 @@ export async function setCircleParent(input: {
     subjectType: "circle",
     subjectId: String(circle.id),
     detail: `${circle.name} is now part of ${parentName}.`,
+  });
+  return { ok: true };
+}
+
+/** Mark a circle active or dormant (admin Circles area). */
+export async function setCircleStatus(input: {
+  circleId: number;
+  status: "active" | "dormant";
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const circle = await env.DB.prepare(`SELECT id, name, status FROM circles WHERE id = ?`)
+    .bind(input.circleId)
+    .first<{ id: number; name: string; status: string }>();
+  if (!circle) return { ok: false, error: "Circle not found." };
+  if (circle.status === input.status) return { ok: true };
+  await env.DB.prepare(`UPDATE circles SET status = ?, updated_at = ? WHERE id = ?`)
+    .bind(input.status, new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), circle.id)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.status_changed",
+    subjectType: "circle",
+    subjectId: String(circle.id),
+    detail: `${circle.name} is now ${input.status === "active" ? "active" : "inactive (dormant)"}.`,
   });
   return { ok: true };
 }

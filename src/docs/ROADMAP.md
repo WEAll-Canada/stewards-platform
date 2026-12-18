@@ -56,7 +56,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | --- | --- | --- |
 | 0 | Cross-cutting decisions | ✅ done 2026-12-18 (no code; staging n/a) |
 | 1 | Quick fixes, welcome page, email default | ✅ done 2026-12-18, staging yes |
-| 2 | Circle roles, Central Circle, admin Circles tabs | 🔄 in progress: slice 2a (2.1–2.5) done 2026-12-18, staging yes; next 2.6 |
+| 2 | Circle roles, Central Circle, admin Circles tabs | ✅ done 2026-12-18, staging yes (2a and 2b) |
 | 3 | Circles list cards and circle page redesign | ☐ not started |
 | 4 | New-circle process and sociocratic elements menu | ☐ not started |
 | 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
@@ -135,15 +135,15 @@ Data-model work first; later phases build on it.
   - Built note (2a): the old `circle_members.role = 'lead'` flag now means "holds any named role here" (Q0.2), so existing permission checks keep working. New circles: the first steward picked becomes Leader, others join as Members. Central Circle read-only access for every steward (Q2.6) is left for Phase 6.2 (privacy levels).
   - Find Central Circle by slug `central`.
   - ❓Q2.6
-- [ ] **2.6 Admin "Circles" area with one tab per circle:** new `src/pages/stewards/admin/circles.astro` (and add it to `AdminSubnav` and the header Admin menu). A sub-tab for each circle (reuse the `tabs` pattern). In each tab:
+- [x] **2.6 Admin "Circles" area with one tab per circle:** new `src/pages/stewards/admin/circles.astro` (and add it to `AdminSubnav` and the header Admin menu). A sub-tab for each circle (reuse the `tabs` pattern). In each tab:
   - add a steward (autocomplete, reuse `StewardLeadPicker`)
   - remove a person
   - change their role and term end date
   - set the circle **active / inactive (dormant)**
   - (later) set the parent circle
   - Quick and keyboard-friendly. Server routes are admin-only.
-- [ ] **2.7 People page: admin role only.** In `admin/people.astro`, the roles checkboxes reduce to just **Admin**. Remove the "Steward" and "Circle lead" checkboxes: circle leadership is now set in the Circles area. Keep the old `user_roles` data so nothing breaks. Make sure email access for circle leads (header `canEmail`) now uses "holds Leader in any circle" (or named role per Q0.2).
-- [ ] **2.8 Admin role sections (Nov 13 note):** ❓Q2.7. If Rebecca wants distinct admin types (for example Email admin, People admin), design them now while touching roles. Otherwise park it.
+- [x] **2.7 People page: admin role only.** Built note (2b): the Admin checkbox only adds/removes Admin, so older "Steward"/"Circle lead" data stays; the email inbox and the email "Circle leads" audience now follow "holds a named role in any circle". In `admin/people.astro`, the roles checkboxes reduce to just **Admin**. Remove the "Steward" and "Circle lead" checkboxes: circle leadership is now set in the Circles area. Keep the old `user_roles` data so nothing breaks. Make sure email access for circle leads (header `canEmail`) now uses "holds Leader in any circle" (or named role per Q0.2).
+- [x] **2.8 Admin role sections (Nov 13 note):** Parked per Q2.7 (single Admin role for now). ❓Q2.7. If Rebecca wants distinct admin types (for example Email admin, People admin), design them now while touching roles. Otherwise park it.
 
 ❓ Checkpoints for Phase 2
 - **Q2.1** Can one person hold more than one named role in the same circle (for example Delegate **and** Secretary)?
