@@ -1,0 +1,168 @@
+import { expect, test } from "@playwright/test";
+
+// Roadmap Phase 2 (src/docs/ROADMAP.md): named circle roles with terms, parent circles,
+// Central Circle = all Leaders and Delegates.
+
+let visitor = 0;
+const asVisitor = () => ({ "cf-connecting-ip": `10.8.${process.pid % 250}.${++visitor}` });
+const TOKEN = "test-token";
+const json = (cookie: string) => ({ cookie, "Content-Type": "application/json", ...asVisitor() });
+
+async function login(request: any, email: string, password = "local-admin-pass") {
+  const res = await request.post("/api/login", {
+    headers: asVisitor(),
+    data: { email, password, turnstileToken: TOKEN },
+  });
+  expect(res.status()).toBe(200);
+  return res.headers()["set-cookie"]?.split(";")[0] ?? "";
+}
+
+const ALEX = 3;
+const MAYA = 100;
+const THEO = 116;
+const CIRCLE = "Phase Two Roles Circle";
+
+test.describe.configure({ mode: "serial" });
+
+let slug = "";
+let circleId = 0;
+
+test("2.1–2.3: roles, one holder each, several per person, terms and reminders, permissions", async ({ request }) => {
+  const admin = await login(request, "admin@weallcanada.local");
+  const created = await request.post("/api/circles/create", {
+    headers: json(admin),
+    data: { name: CIRCLE, description: "", colorToken: "magenta", leadUserIds: [ALEX, MAYA] },
+  });
+  expect(created.status()).toBe(200);
+  const made = await created.json();
+  slug = made.slug;
+  circleId = made.id;
+
+  // The first steward chosen is Leader; the second joins as a plain Member.
+  const alex = await login(request, "alex@weallcanada.local");
+  const page = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: alex } })).text();
+  expect(page).toContain("you are a Leader");
+
+  const members = (body: Record<string, unknown>, cookie: string) =>
+    request.post("/api/circles/members", { headers: json(cookie), data: { slug, ...body } });
+
+  // A non-admin can't remove the circle's only named role.
+  const lonely = await members({ action: "remove_role", userId: ALEX, role: "leader" }, alex);
+  expect(lonely.status()).toBe(400);
+
+  // The Leader gives Maya two roles (several roles per person), one with an ended term.
+  expect((await members({ action: "assign_role", userId: MAYA, role: "secretary", termEndsOn: "2020-01-31" }, alex)).status()).toBe(200);
+  expect((await members({ action: "assign_role", userId: MAYA, role: "facilitator", termEndsOn: "" }, alex)).status()).toBe(200);
+
+  // Each role has one holder: Secretary is taken, and a second Leader is refused.
+  expect((await members({ action: "add", userId: THEO }, alex)).status()).toBe(200);
+  const taken = await members({ action: "assign_role", userId: THEO, role: "secretary" }, alex);
+  expect(taken.status()).toBe(400);
+  expect((await taken.json()).error).toContain("already the Secretary");
+  expect((await members({ action: "assign_role", userId: THEO, role: "leader" }, admin)).status()).toBe(400);
+
+  // Bad dates are refused.
+  expect((await members({ action: "set_term", userId: MAYA, role: "facilitator", termEndsOn: "2027-02-31" }, alex)).status()).toBe(400);
+  expect((await members({ action: "set_term", userId: MAYA, role: "facilitator", termEndsOn: "2030-06-30" }, alex)).status()).toBe(200);
+
+  // Theo is a plain Member: he can't manage roles. Someone outside the circle can't either.
+  const theo = await login(request, "theo@demo.weall.local");
+  expect((await members({ action: "assign_role", userId: THEO, role: "delegate" }, theo)).status()).toBe(403);
+  const elena = await login(request, "elena@demo.weall.local");
+  expect((await members({ action: "add", userId: 102 }, elena)).status()).toBe(403);
+
+  // Maya now holds named roles, so she can manage the circle (same powers for every named role).
+  const maya = await login(request, "maya@demo.weall.local");
+  const mayaEdit = await request.get(`/stewards/circles/${slug}/edit`, { headers: { cookie: maya }, maxRedirects: 0 });
+  expect(mayaEdit.status()).toBe(200);
+
+  // The circle page lists roles with terms; the ended term is flagged and a reminder shows.
+  const view = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: alex } })).text();
+  expect(view).toContain("Secretary");
+  expect(view).toContain("term ended Jan 31, 2020");
+  expect(view).toContain("until Jun 30, 2030");
+  expect(view).toContain("Renew or change roles");
+  // Plain members don't see the reminder.
+  const theoView = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: theo } })).text();
+  expect(theoView).not.toContain("Renew or change roles");
+
+  // The dashboard reminds the circle's named roles and admins.
+  const dash = await (await request.get("/stewards/dashboard", { headers: { cookie: alex } })).text();
+  expect(dash).toContain("term as Secretary of");
+  const adminDash = await (await request.get("/stewards/dashboard", { headers: { cookie: admin } })).text();
+  expect(adminDash).toContain("term as Secretary of");
+
+  // Every change is recorded in the activity log.
+  const activity = await (await request.get("/stewards/admin/activity", { headers: { cookie: admin } })).text();
+  expect(activity).toContain(`is now Secretary of ${CIRCLE}`);
+});
+
+test("2.5: Leaders and Delegates are Central Circle members automatically", async ({ request }) => {
+  const admin = await login(request, "admin@weallcanada.local");
+  const alex = await login(request, "alex@weallcanada.local");
+  const assign = await request.post("/api/circles/members", {
+    headers: json(alex),
+    data: { slug, action: "assign_role", userId: THEO, role: "delegate" },
+  });
+  expect(assign.status()).toBe(200);
+
+  const central = await (await request.get("/stewards/circles/central", { headers: { cookie: admin } })).text();
+  expect(central).toContain(`via ${CIRCLE} · Delegate`);
+
+  // Theo isn't in Central Circle's own list, but he's a member there now.
+  const theo = await login(request, "theo@demo.weall.local");
+  const theoCentral = await (await request.get("/stewards/circles/central", { headers: { cookie: theo } })).text();
+  expect(theoCentral).toContain("you are a Member");
+
+  // Taking the Delegate role away removes him again.
+  const remove = await request.post("/api/circles/members", {
+    headers: json(alex),
+    data: { slug, action: "remove_role", userId: THEO, role: "delegate" },
+  });
+  expect(remove.status()).toBe(200);
+  const after = await (await request.get("/stewards/circles/central", { headers: { cookie: admin } })).text();
+  expect(after).not.toContain(`via ${CIRCLE} · Delegate`);
+});
+
+test("2.4: admins set parent circles; loops are refused; others can't change them", async ({ request }) => {
+  const admin = await login(request, "admin@weallcanada.local");
+  const alex = await login(request, "alex@weallcanada.local");
+  const setParent = (circleSlug: string, parentId: number | null, cookie: string) =>
+    request.post("/api/circles/members", {
+      headers: json(cookie),
+      data: { slug: circleSlug, action: "set_parent", parentId },
+    });
+
+  // With no parent set, a circle is part of Central Circle.
+  const before = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: admin } })).text();
+  expect(before).toMatch(/Part of: <a href="\/stewards\/circles\/central"/);
+
+  // Policy is circle 3 in the sample data.
+  expect((await setParent(slug, 3, alex)).status()).toBe(403);
+  expect((await setParent(slug, 3, admin)).status()).toBe(200);
+  const child = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: admin } })).text();
+  expect(child).toMatch(/Part of: <a href="\/stewards\/circles\/policy"/);
+  const parent = await (await request.get("/stewards/circles/policy", { headers: { cookie: admin } })).text();
+  expect(parent).toContain("Sub-circles:");
+  expect(parent).toContain(CIRCLE);
+
+  // Policy can't become a sub-circle of its own sub-circle.
+  const loop = await setParent("policy", circleId, admin);
+  expect(loop.status()).toBe(400);
+  expect((await loop.json()).error).toContain("can't be its parent");
+
+  // Back to the default.
+  expect((await setParent(slug, null, admin)).status()).toBe(200);
+});
+
+test("older 'make lead' request still works and gives the first free named role", async ({ request }) => {
+  const admin = await login(request, "admin@weallcanada.local");
+  const res = await request.post("/api/circles/members", {
+    headers: json(admin),
+    data: { slug, action: "set_role", userId: THEO, role: "lead" },
+  });
+  expect(res.status()).toBe(200);
+  const theo = await login(request, "theo@demo.weall.local");
+  const edit = await request.get(`/stewards/circles/${slug}/edit`, { headers: { cookie: theo }, maxRedirects: 0 });
+  expect(edit.status()).toBe(200);
+});

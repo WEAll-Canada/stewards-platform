@@ -4,8 +4,10 @@ import CircleResources from "../../../components/CircleResources.astro";
 import CirclesSubnav from "../../../components/CirclesSubnav.astro";
 import WeAllCircle from "../../../components/WeAllCircle.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
+import { NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../../../lib/circle-roles";
 import {
   getCircleBySlug,
+  getCircleFamily,
   listActiveStewardsSimple,
   listCircleDecisions,
   listCircleMembers,
@@ -27,6 +29,20 @@ const decisions = await listCircleDecisions(circle.id);
 const canContribute = !!circle.membership || hasRole(user, "admin");
 const canEdit = circle.membership === "lead" || hasRole(user, "admin");
 const memberIds = new Set(members.map((m) => m.user_id));
+const family = await getCircleFamily(circle.id);
+const myRoles = members.find((m) => m.user_id === user.id)?.roles ?? [];
+const myRoleText = myRoles.length
+  ? myRoles.map((r) => NAMED_ROLE_LABELS[r.role]).join(" & ")
+  : circle.membership
+    ? "Member"
+    : "";
+const endedTerms = canEdit
+  ? members.flatMap((m) =>
+      m.roles
+        .filter((r) => termHasEnded(r.term_ends_on))
+        .map((r) => ({ name: m.display_name, role: NAMED_ROLE_LABELS[r.role], ended: r.term_ends_on! })),
+    )
+  : [];
 const inviteCandidates = canContribute
   ? (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id))
   : [];
@@ -56,8 +72,27 @@ const variant = circle.color_token;
       <p class="meta">
         {circle.member_count} members
         {circle.status === "dormant" && " · dormant"}
-        {circle.membership && ` · you are a ${circle.membership}`}
+        {myRoleText && ` · you are ${/^[AEIOU]/.test(myRoleText) ? "an" : "a"} ${myRoleText}`}
       </p>
+      {(family.parent || family.children.length > 0) && (
+        <p class="family">
+          {family.parent && (
+            <span>Part of: <a href={`/stewards/circles/${family.parent.slug}`}>{family.parent.name}</a></span>
+          )}
+          {family.parent && family.children.length > 0 && <span aria-hidden="true"> · </span>}
+          {family.children.length > 0 && (
+            <span>
+              Sub-circles:{" "}
+              {family.children.map((c, i) => (
+                <>
+                  {i > 0 && ", "}
+                  <a href={`/stewards/circles/${c.slug}`}>{c.name}</a>
+                </>
+              ))}
+            </span>
+          )}
+        </p>
+      )}
     </div>
   </header>
 
@@ -67,6 +102,18 @@ const variant = circle.color_token;
         This circle hasn’t finished its initial setup yet.{" "}
         <a class="btn btn--primary" href={`/stewards/circles/${circle.slug}/setup`}>Complete circle setup →</a>
       </p>
+    </section>
+  )}
+
+  {endedTerms.length > 0 && (
+    <section class="circle-notice circle-notice--warn" aria-label="Role terms that have ended">
+      <p><strong>Reminder:</strong> {endedTerms.length === 1 ? "a role term has" : "some role terms have"} ended.</p>
+      <ul>
+        {endedTerms.map((t) => (
+          <li>{t.name}’s term as {t.role} ended {formatTermDate(t.ended)}.</li>
+        ))}
+      </ul>
+      <p><a href={`/stewards/circles/${circle.slug}/edit#members`}>Renew or change roles →</a></p>
     </section>
   )}
 
@@ -107,7 +154,28 @@ const variant = circle.color_token;
           {members.map((m) => (
             <li>
               <strong>{m.display_name}</strong>
-              <span class="meta">{m.role}</span>
+              <span class="meta">
+                {m.roles.length === 0 && m.via.length === 0 && "Member"}
+                {m.roles.map((r, i) => (
+                  <>
+                    {i > 0 && " · "}
+                    {NAMED_ROLE_LABELS[r.role]}
+                    {r.term_ends_on && (
+                      <span class:list={["term", { "term--ended": termHasEnded(r.term_ends_on) }]}>
+                        {termHasEnded(r.term_ends_on)
+                          ? ` (term ended ${formatTermDate(r.term_ends_on)})`
+                          : ` (until ${formatTermDate(r.term_ends_on)})`}
+                      </span>
+                    )}
+                  </>
+                ))}
+                {m.via.length > 0 && (
+                  <span class="via">
+                    {m.roles.length > 0 && " · "}
+                    {m.via.map((v) => `via ${v.circle_name} · ${NAMED_ROLE_LABELS[v.role]}`).join("; ")}
+                  </span>
+                )}
+              </span>
             </li>
           ))}
         </ul>
@@ -310,8 +378,32 @@ const variant = circle.color_token;
 
   .member-list li {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-3);
     align-items: baseline;
+  }
+
+  .member-list .meta {
+    text-transform: none;
+  }
+
+  .term--ended {
+    color: var(--color-danger, #b42318);
+    font-weight: 700;
+  }
+
+  .family {
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-sm);
+    color: var(--color-ink-soft);
+  }
+
+  .circle-notice.circle-notice--warn {
+    border-left-color: var(--color-danger, #b42318);
+  }
+
+  .circle-notice--warn ul {
+    margin: var(--space-2) 0;
   }
 
   .event-list li {

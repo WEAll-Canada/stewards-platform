@@ -28,6 +28,7 @@ export const POST: APIRoute = async ({ request }) => {
     description: String(body.description ?? ""),
     colorToken: String(body.colorToken ?? ""),
     leadUserIds,
+    actorId: user.id,
   });
 
   if (!result.ok) {
@@ -39,7 +40,7 @@ export const POST: APIRoute = async ({ request }) => {
     action: "circle.created",
     subjectType: "circle",
     subjectId: String(result.id),
-    detail: `Created circle “${result.name}” and assigned lead(s) for setup.`,
+    detail: `Created circle “${result.name}” and assigned its Leader for setup.`,
   });
 
   return Response.json({ ok: true, id: result.id, slug: result.slug, name: result.name });

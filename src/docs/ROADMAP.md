@@ -56,7 +56,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | --- | --- | --- |
 | 0 | Cross-cutting decisions | ✅ done 2026-12-18 (no code; staging n/a) |
 | 1 | Quick fixes, welcome page, email default | ✅ done 2026-12-18, staging yes |
-| 2 | Circle roles, Central Circle, admin Circles tabs | ☐ not started |
+| 2 | Circle roles, Central Circle, admin Circles tabs | 🔄 in progress: slice 2a (2.1–2.5) done 2026-12-18, staging yes; next 2.6 |
 | 3 | Circles list cards and circle page redesign | ☐ not started |
 | 4 | New-circle process and sociocratic elements menu | ☐ not started |
 | 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
@@ -121,17 +121,18 @@ Small, independent changes. Can ship as one.
 
 Data-model work first; later phases build on it.
 
-- [ ] **2.1 Named roles with terms.** Roles: **Leader, Delegate, Facilitator, Secretary, Member**. Every role except Member has a **term end date** (date field, may be empty).
+- [x] **2.1 Named roles with terms.** Roles: **Leader, Delegate, Facilitator, Secretary, Member**. Every role except Member has a **term end date** (date field, may be empty).
   - Storage: a **new** table `circle_role_assignments (circle_id, user_id, role, term_ends_on, assigned_by, created_at)`, indexed on `circle_id`, `user_id` and `role`. Keep `circle_members` as the membership list.
   - Keep `circle_members.role = 'lead'` in sync for anyone who is Leader (or per Q0.2), so existing permission checks keep working. Then move checks over to a single `circlePowers(user, circle)` helper.
   - Migration: copy existing leads to Leader.
   - ❓Q2.1, Q2.2
-- [ ] **2.2 Who assigns roles:** per ❓Q2.3. Record every change in `activity_log`.
-- [ ] **2.3 Term end behaviour:** per ❓Q2.4 (display only, reminder, or auto-expire).
-- [ ] **2.4 Parent circles and sub-circles:** add `circles.parent_circle_id` (new column, indexed). Show "Part of: X" and "Sub-circles: …" on circle pages, and let admins set it. ❓Q2.5. (This also drives who approves Aims & Domain in Phase 3.)
-- [ ] **2.5 Central Circle = all Leaders and Delegates, automatically.** Anyone holding Leader or Delegate in any circle is listed as a Central Circle member, for consent-based decisions.
+- [x] **2.2 Who assigns roles:** per ❓Q2.3. Record every change in `activity_log`.
+- [x] **2.3 Term end behaviour:** per ❓Q2.4 (display only, reminder, or auto-expire).
+- [x] **2.4 Parent circles and sub-circles:** add `circles.parent_circle_id` (new column, indexed). Show "Part of: X" and "Sub-circles: …" on circle pages, and let admins set it. ❓Q2.5. (This also drives who approves Aims & Domain in Phase 3.)
+- [x] **2.5 Central Circle = all Leaders and Delegates, automatically.** Anyone holding Leader or Delegate in any circle is listed as a Central Circle member, for consent-based decisions.
   - Compute this on read (a `db.ts` query that unions Central Circle's own members with all Leaders and Delegates), not by copying rows, so it never drifts.
   - Mark these members "via <circle> · Delegate".
+  - Built note (2a): the old `circle_members.role = 'lead'` flag now means "holds any named role here" (Q0.2), so existing permission checks keep working. New circles: the first steward picked becomes Leader, others join as Members. Central Circle read-only access for every steward (Q2.6) is left for Phase 6.2 (privacy levels).
   - Find Central Circle by slug `central`.
   - ❓Q2.6
 - [ ] **2.6 Admin "Circles" area with one tab per circle:** new `src/pages/stewards/admin/circles.astro` (and add it to `AdminSubnav` and the header Admin menu). A sub-tab for each circle (reuse the `tabs` pattern). In each tab:
@@ -448,3 +449,12 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q1.3 · "Apply to join" scrolls to the apply form lower on the same welcome page.
 - 2026-12-18 · Q1.4 · Welcome text approved as drafted: heading "Welcome to the WEAll Canada Stewards Platform"; para 1 "This is the home base for stewards of the Wellbeing Economy Alliance Canada: people and organizations working together to build economies that serve people and the planet."; para 2 "Here, stewards find each other, take part in circles that coordinate our work using sociocracy, share resources in the Knowledge Commons, join events, and keep up with alliance news."; then "New here? Apply to join. / Invited already? Activate your account. / Already a steward? Log in." and the three buttons.
 - 2026-12-18 · Q1.5 · Directory offers all four sorts: Name A–Z (default, shown first), Newest first, Region, Most shared interests; the steward can switch between them.
+- 2026-12-18 · Q2.1 · Yes: one person can hold several named roles in the same circle (for example Delegate and Secretary).
+- 2026-12-18 · Q2.2 · At most one Leader and at most one Delegate per circle.
+- 2026-12-18 · Q2.3 · Roles are assigned by site admins and by the circle's own named roles (Leader, Delegate, Facilitator, Secretary).
+- 2026-12-18 · Q2.4 · When a term ends: show "term ended" and remind the circle's named roles and admins; the role stays until someone changes it.
+- 2026-12-18 · Q2.8 · Facilitator and Secretary are also limited to one person each per circle (every named role: at most one holder per circle).
+- 2026-12-18 · Q2.9 · Circles that already have several leads keep all of them as Leader for now (until an admin tidies up); new assignments are limited to one Leader.
+- 2026-12-18 · Q2.5 · One parent per circle; circles without a parent count as under Central Circle.
+- 2026-12-18 · Q2.6 · Central Circle: every steward can see (not edit) Central Circle resources. Anyone who is a member of at least one circle can comment on / request edits to Central Circle resources (built with comments in Phase 6.6). Only Central Circle members (its own members plus all Leaders and Delegates, automatically) can edit Central Circle resources directly and consent to decisions; anyone attending meetings can give input.
+- 2026-12-18 · Q2.7 · Single Admin role for now; separate admin types parked.

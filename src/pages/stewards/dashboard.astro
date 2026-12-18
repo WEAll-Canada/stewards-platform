@@ -7,9 +7,11 @@ import {
   getDashboardBundle,
   listEventsForUser,
   listPendingCircleInvitationsForUser,
+  listEndedRoleTerms,
   listPendingCircleSetupsForUser,
   listUserCircles,
 } from "../../lib/db";
+import { NAMED_ROLE_LABELS, formatTermDate } from "../../lib/circle-roles";
 import { isToday, isUpcoming } from "../../lib/events";
 
 const user = await currentUser(Astro.request);
@@ -20,6 +22,7 @@ const isAdmin = hasRole(user, "admin");
 const circles = await listUserCircles(user.id);
 const pendingSetups = await listPendingCircleSetupsForUser(user.id);
 const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
+const endedTerms = await listEndedRoleTerms({ id: user.id, isAdmin });
 const allEvents = await listEventsForUser(user.id);
 const dash = await getDashboardBundle(user.id, isAdmin);
 const nowMs = Date.now();
@@ -102,7 +105,7 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
     </section>
   )}
 
-  {(pendingSetups.length > 0 || pendingInvites.length > 0) && (
+  {(pendingSetups.length > 0 || pendingInvites.length > 0 || endedTerms.length > 0) && (
     <section class="panel panel--attention" aria-label="Circle notifications">
       <h2>Circle notifications</h2>
       {pendingSetups.map((c) => (
@@ -115,6 +118,13 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
         <p>
           <strong>{inv.invited_by_name}</strong> invited you to join <strong>{inv.circle_name}</strong>.{" "}
           <a href="/stewards/circles#invitations">Review invitation →</a>
+        </p>
+      ))}
+      {endedTerms.map((t) => (
+        <p>
+          <strong>{t.display_name}</strong>’s term as {NAMED_ROLE_LABELS[t.role]} of <strong>{t.circle_name}</strong> ended{" "}
+          {formatTermDate(t.term_ends_on)}.{" "}
+          <a href={`/stewards/circles/${t.circle_slug}/edit#members`}>Renew or change →</a>
         </p>
       ))}
     </section>

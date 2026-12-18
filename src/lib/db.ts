@@ -2,6 +2,14 @@
 import { env } from "cloudflare:workers";
 import { CORE_RESOURCES } from "./commons";
 import {
+  CENTRAL_CIRCLE_SLUG,
+  NAMED_ROLE_LABELS,
+  NAMED_ROLES,
+  type NamedRole,
+  sortRoles,
+  todayIso,
+} from "./circle-roles";
+import {
   CIRCLE_COLOR_TOKENS,
   type CircleColorToken,
   getCircleColor,
@@ -895,7 +903,29 @@ export interface CircleRow {
   member_count: number;
   membership: string | null;
   pending_request: number;
+  parent_circle_id: number | null;
 }
+
+/**
+ * Member count for a circle. Central Circle also counts every active Leader and Delegate
+ * of other circles (computed on read, so it never drifts; Roadmap 2.5).
+ */
+const CIRCLE_MEMBER_COUNT_SQL = `((SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) +
+     CASE WHEN c.slug = '${CENTRAL_CIRCLE_SLUG}' THEN (
+       SELECT COUNT(DISTINCT ra.user_id) FROM circle_role_assignments ra
+       JOIN users ru ON ru.id = ra.user_id
+       WHERE ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id AND ru.status = 'active'
+         AND ra.user_id NOT IN (SELECT cm3.user_id FROM circle_members cm3 WHERE cm3.circle_id = c.id)
+     ) ELSE 0 END)`;
+
+/**
+ * The viewer's membership ('lead' | 'member' | NULL). Needs `cm` joined for the viewer and
+ * one extra bind of the viewer's id. Leaders and Delegates elsewhere are members of Central Circle.
+ */
+const CIRCLE_MEMBERSHIP_SQL = `COALESCE(cm.role, CASE WHEN c.slug = '${CENTRAL_CIRCLE_SLUG}' AND EXISTS (
+       SELECT 1 FROM circle_role_assignments ra
+       WHERE ra.user_id = ? AND ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id
+     ) THEN 'member' END)`;
 
 export const CIRCLE_MODULES = ["members", "events", "resources", "decisions"] as const;
 export type CircleModule = (typeof CIRCLE_MODULES)[number];
@@ -944,8 +974,9 @@ export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
             COALESCE(c.how_to_join, '') AS how_to_join,
             COALESCE(c.setup_completed, 1) AS setup_completed,
             COALESCE(NULLIF(c.enabled_modules, ''), 'members|events|resources|decisions') AS enabled_modules,
-            (SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) AS member_count,
-            cm.role AS membership,
+            ${CIRCLE_MEMBER_COUNT_SQL} AS member_count,
+            ${CIRCLE_MEMBERSHIP_SQL} AS membership,
+            c.parent_circle_id,
             CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
      FROM circles c
      LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
@@ -953,7 +984,7 @@ export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
        ON jr.circle_id = c.id AND jr.user_id = ? AND jr.status = 'pending'
      ORDER BY CASE c.status WHEN 'active' THEN 0 ELSE 1 END, c.name COLLATE NOCASE`,
   )
-    .bind(userId, userId)
+    .bind(userId, userId, userId)
     .all<CircleRow>();
   return results;
 }
@@ -2199,8 +2230,9 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
               COALESCE(c.how_to_join, '') AS how_to_join,
               COALESCE(c.setup_completed, 1) AS setup_completed,
               COALESCE(NULLIF(c.enabled_modules, ''), 'members|events|resources|decisions') AS enabled_modules,
-              (SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) AS member_count,
-              cm.role AS membership,
+              ${CIRCLE_MEMBER_COUNT_SQL} AS member_count,
+              ${CIRCLE_MEMBERSHIP_SQL} AS membership,
+              c.parent_circle_id,
               CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
        FROM circles c
        LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
@@ -2208,7 +2240,7 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
          ON jr.circle_id = c.id AND jr.user_id = ? AND jr.status = 'pending'
        WHERE c.slug = ?`,
     )
-      .bind(userId, userId, slug)
+      .bind(userId, userId, userId, slug)
       .first<CircleRow>()) ?? null
   );
 }
@@ -2300,6 +2332,7 @@ export async function createCircleByAdmin(input: {
   description: string;
   colorToken: string;
   leadUserIds: number[];
+  actorId?: number;
 }): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
   const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Circle name is required." };
@@ -2341,49 +2374,46 @@ export async function createCircleByAdmin(input: {
     .run();
   const circleId = Number(res.meta.last_row_id);
 
+  // The first steward chosen becomes Leader (one Leader per circle, Q2.2); any others join as
+  // Members and can be given roles from the circle's Edit page.
+  let leaderAssigned = false;
   for (const uid of uniqueLeads) {
     const user = await getUserById(uid);
     if (!user || user.status !== "active") continue;
     await env.DB.prepare(
-      `INSERT INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'lead')
-       ON CONFLICT(circle_id, user_id) DO UPDATE SET role = 'lead'`,
+      `INSERT OR IGNORE INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'member')`,
     )
       .bind(circleId, uid)
       .run();
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
-       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
-    )
-      .bind(uid)
-      .run();
+    if (!leaderAssigned) {
+      await env.DB.prepare(
+        `INSERT INTO circle_role_assignments (circle_id, user_id, role, assigned_by)
+         VALUES (?, ?, 'leader', ?)`,
+      )
+        .bind(circleId, uid, input.actorId ?? null)
+        .run();
+      await syncCircleLeadFlag(circleId, uid);
+      leaderAssigned = true;
+    }
   }
 
   return { ok: true, id: circleId, slug, name };
 }
 
+/** Add an active steward to a circle as a Member (keeps any roles they already hold there). */
 export async function addCircleMemberDirect(
   circleId: number,
   targetUserId: number,
-  role: "member" | "lead" = "member",
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const user = await getUserById(targetUserId);
   if (!user || user.status !== "active") {
     return { ok: false, error: "Active steward not found." };
   }
   await env.DB.prepare(
-    `INSERT INTO circle_members (circle_id, user_id, role) VALUES (?, ?, ?)
-     ON CONFLICT(circle_id, user_id) DO UPDATE SET role = excluded.role`,
+    `INSERT OR IGNORE INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'member')`,
   )
-    .bind(circleId, targetUserId, role)
+    .bind(circleId, targetUserId)
     .run();
-  if (role === "lead") {
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
-       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
-    )
-      .bind(targetUserId)
-      .run();
-  }
   return { ok: true };
 }
 
@@ -2530,87 +2560,466 @@ export async function respondCircleInvitation(input: {
     .run();
 
   if (input.decision === "accepted") {
-    await addCircleMemberDirect(invite.circle_id, input.userId, invite.role);
+    await addCircleMemberDirect(invite.circle_id, input.userId);
   }
   return { ok: true, circleSlug: invite.circle_slug };
 }
 
-export async function setCircleMemberRole(
-  circleId: number,
-  targetUserId: number,
-  role: "member" | "lead",
-  actorId: number,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const membership = await env.DB.prepare(
-    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+/** Keep the old circle_members.role flag in step: 'lead' while someone holds any named role there. */
+async function syncCircleLeadFlag(circleId: number, userId: number): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE circle_members
+     SET role = CASE WHEN EXISTS (
+       SELECT 1 FROM circle_role_assignments ra WHERE ra.circle_id = ? AND ra.user_id = ?
+     ) THEN 'lead' ELSE 'member' END
+     WHERE circle_id = ? AND user_id = ?`,
   )
-    .bind(circleId, targetUserId)
-    .first<{ role: string }>();
-  if (!membership) return { ok: false, error: "That person is not in this circle." };
-
-  if (membership.role === "lead" && role === "member") {
-    const leads = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM circle_members WHERE circle_id = ? AND role = 'lead'`,
+    .bind(circleId, userId, circleId, userId)
+    .run();
+  const holdsAny = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE user_id = ? LIMIT 1`,
+  )
+    .bind(userId)
+    .first();
+  if (holdsAny) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
     )
-      .bind(circleId)
-      .first<{ n: number }>();
-    if ((leads?.n ?? 0) <= 1) {
-      return { ok: false, error: "Keep at least one circle lead." };
-    }
-    if (targetUserId === actorId) {
-      // Allow self-demotion only when another lead remains (checked above).
-    }
+      .bind(userId)
+      .run();
+  }
+}
+
+/** Named roles a person holds in one circle, in standard order. */
+export async function getUserNamedRoles(circleId: number, userId: number): Promise<NamedRole[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT role FROM circle_role_assignments WHERE circle_id = ? AND user_id = ?`,
+  )
+    .bind(circleId, userId)
+    .all<{ role: NamedRole }>();
+  return sortRoles(results).map((r) => r.role);
+}
+
+/** True if the person holds any named role in any circle (used for email access and similar). */
+export async function userHoldsAnyNamedRole(userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE user_id = ? LIMIT 1`,
+  )
+    .bind(userId)
+    .first();
+  return !!row;
+}
+
+async function circleNameById(circleId: number): Promise<string> {
+  const row = await env.DB.prepare(`SELECT name FROM circles WHERE id = ?`)
+    .bind(circleId)
+    .first<{ name: string }>();
+  return row?.name ?? "circle";
+}
+
+async function personName(userId: number): Promise<string> {
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS name
+     FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = ?`,
+  )
+    .bind(userId)
+    .first<{ name: string }>();
+  return row?.name ?? "Someone";
+}
+
+/** Give a circle member a named role. Each role has one holder per circle (Q2.2, Q2.8). */
+export async function assignCircleRole(input: {
+  circleId: number;
+  userId: number;
+  role: NamedRole;
+  termEndsOn: string | null;
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const membership = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+  )
+    .bind(input.circleId, input.userId)
+    .first();
+  if (!membership) return { ok: false, error: "Add that person to the circle first." };
+
+  const holder = await env.DB.prepare(
+    `SELECT ra.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS name
+     FROM circle_role_assignments ra
+     JOIN users u ON u.id = ra.user_id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE ra.circle_id = ? AND ra.role = ?
+     LIMIT 1`,
+  )
+    .bind(input.circleId, input.role)
+    .first<{ user_id: number; name: string }>();
+  const label = NAMED_ROLE_LABELS[input.role];
+  if (holder?.user_id === input.userId) {
+    return { ok: false, error: `${holder.name} is already the ${label}.` };
+  }
+  if (holder) {
+    return {
+      ok: false,
+      error: `${holder.name} is already the ${label}. Take that role away from them first.`,
+    };
   }
 
   await env.DB.prepare(
-    `UPDATE circle_members SET role = ? WHERE circle_id = ? AND user_id = ?`,
+    `INSERT INTO circle_role_assignments (circle_id, user_id, role, term_ends_on, assigned_by)
+     VALUES (?, ?, ?, ?, ?)`,
   )
-    .bind(role, circleId, targetUserId)
+    .bind(input.circleId, input.userId, input.role, input.termEndsOn, input.actorId)
     .run();
+  await syncCircleLeadFlag(input.circleId, input.userId);
+
+  const [who, circleName] = await Promise.all([personName(input.userId), circleNameById(input.circleId)]);
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.role_assigned",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: `${who} is now ${label} of ${circleName}${input.termEndsOn ? ` (term ends ${input.termEndsOn})` : ""}.`,
+  });
+  return { ok: true };
+}
+
+/** Change (or clear) the term end date of a role someone holds. */
+export async function setCircleRoleTerm(input: {
+  circleId: number;
+  userId: number;
+  role: NamedRole;
+  termEndsOn: string | null;
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const res = await env.DB.prepare(
+    `UPDATE circle_role_assignments SET term_ends_on = ?
+     WHERE circle_id = ? AND user_id = ? AND role = ?`,
+  )
+    .bind(input.termEndsOn, input.circleId, input.userId, input.role)
+    .run();
+  if (!res.meta.changes) return { ok: false, error: "That person doesn't hold that role." };
+
+  const [who, circleName] = await Promise.all([personName(input.userId), circleNameById(input.circleId)]);
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.role_term_changed",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: `${who}'s term as ${NAMED_ROLE_LABELS[input.role]} of ${circleName} ${
+      input.termEndsOn ? `now ends ${input.termEndsOn}` : "no longer has an end date"
+    }.`,
+  });
+  return { ok: true };
+}
+
+/**
+ * Take a named role away. A circle keeps at least one named role unless an admin does this
+ * (so it's never left with nobody able to look after it).
+ */
+export async function removeCircleRole(input: {
+  circleId: number;
+  userId: number;
+  role: NamedRole;
+  actorId: number;
+  actorIsAdmin: boolean;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const held = await env.DB.prepare(
+    `SELECT id FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? AND role = ?`,
+  )
+    .bind(input.circleId, input.userId, input.role)
+    .first<{ id: number }>();
+  if (!held) return { ok: false, error: "That person doesn't hold that role." };
+
+  if (!input.actorIsAdmin) {
+    const count = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM circle_role_assignments WHERE circle_id = ?`,
+    )
+      .bind(input.circleId)
+      .first<{ n: number }>();
+    if ((count?.n ?? 0) <= 1) {
+      return { ok: false, error: "Give someone else a named role first, so the circle always has one." };
+    }
+  }
+
+  await env.DB.prepare(`DELETE FROM circle_role_assignments WHERE id = ?`).bind(held.id).run();
+  await syncCircleLeadFlag(input.circleId, input.userId);
+
+  const [who, circleName] = await Promise.all([personName(input.userId), circleNameById(input.circleId)]);
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.role_removed",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: `${who} is no longer ${NAMED_ROLE_LABELS[input.role]} of ${circleName}.`,
+  });
   return { ok: true };
 }
 
 export async function removeCircleMember(
   circleId: number,
   targetUserId: number,
+  actor: { id: number; isAdmin: boolean },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const membership = await env.DB.prepare(
-    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+    `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
   )
     .bind(circleId, targetUserId)
-    .first<{ role: string }>();
+    .first();
   if (!membership) return { ok: false, error: "That person is not in this circle." };
 
-  if (membership.role === "lead") {
-    const leads = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM circle_members WHERE circle_id = ? AND role = 'lead'`,
+  if (!actor.isAdmin) {
+    const others = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM circle_role_assignments WHERE circle_id = ? AND user_id <> ?`,
     )
-      .bind(circleId)
+      .bind(circleId, targetUserId)
       .first<{ n: number }>();
-    if ((leads?.n ?? 0) <= 1) {
-      return { ok: false, error: "Promote another lead before removing the last lead." };
+    const mine = await getUserNamedRoles(circleId, targetUserId);
+    if (mine.length > 0 && (others?.n ?? 0) === 0) {
+      return { ok: false, error: "Give someone else a named role before removing the last one." };
     }
   }
 
-  await env.DB.prepare(`DELETE FROM circle_members WHERE circle_id = ? AND user_id = ?`)
-    .bind(circleId, targetUserId)
-    .run();
+  const [who, circleName] = await Promise.all([personName(targetUserId), circleNameById(circleId)]);
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM circle_role_assignments WHERE circle_id = ? AND user_id = ?`).bind(
+      circleId,
+      targetUserId,
+    ),
+    env.DB.prepare(`DELETE FROM circle_members WHERE circle_id = ? AND user_id = ?`).bind(circleId, targetUserId),
+  ]);
+  await logActivity({
+    actorId: actor.id,
+    action: "circle.member_removed",
+    subjectType: "circle",
+    subjectId: String(circleId),
+    detail: `${who} was removed from ${circleName}.`,
+  });
   return { ok: true };
 }
 
-export async function listCircleMembers(
-  circleId: number,
-): Promise<{ user_id: number; display_name: string; role: string }[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT cm.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name, cm.role
+export type CircleMemberWithRoles = {
+  user_id: number;
+  display_name: string;
+  avatar_url: string;
+  /** Kept for older pages: 'lead' if they hold any named role here. */
+  role: "member" | "lead";
+  roles: { role: NamedRole; term_ends_on: string | null }[];
+  /** Central Circle only: the Leader/Delegate roles elsewhere that make them a member. */
+  via: { circle_name: string; circle_slug: string; role: NamedRole }[];
+  /** False for Central Circle members who are only there automatically (via another circle). */
+  direct: boolean;
+};
+
+/**
+ * Members of a circle with their named roles. For Central Circle this also includes every
+ * active Leader and Delegate of other circles, marked "via <circle> · <role>" (Roadmap 2.5).
+ */
+export async function listCircleMembers(circleId: number): Promise<CircleMemberWithRoles[]> {
+  const circle = await env.DB.prepare(`SELECT slug FROM circles WHERE id = ?`)
+    .bind(circleId)
+    .first<{ slug: string }>();
+  const isCentral = circle?.slug === CENTRAL_CIRCLE_SLUG;
+
+  const { results: direct } = await env.DB.prepare(
+    `SELECT cm.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name,
+            COALESCE(p.avatar_url, '') AS avatar_url, cm.role
      FROM circle_members cm
      JOIN users u ON u.id = cm.user_id
      LEFT JOIN profiles p ON p.user_id = u.id
-     WHERE cm.circle_id = ?
-     ORDER BY CASE cm.role WHEN 'lead' THEN 0 ELSE 1 END, display_name COLLATE NOCASE`,
+     WHERE cm.circle_id = ?`,
   )
     .bind(circleId)
-    .all<{ user_id: number; display_name: string; role: string }>();
+    .all<{ user_id: number; display_name: string; avatar_url: string; role: "member" | "lead" }>();
+
+  const { results: roleRows } = await env.DB.prepare(
+    `SELECT user_id, role, term_ends_on FROM circle_role_assignments WHERE circle_id = ?`,
+  )
+    .bind(circleId)
+    .all<{ user_id: number; role: NamedRole; term_ends_on: string | null }>();
+
+  const byUser = new Map<number, CircleMemberWithRoles>();
+  for (const m of direct) byUser.set(m.user_id, { ...m, roles: [], via: [], direct: true });
+  for (const r of roleRows) {
+    byUser.get(r.user_id)?.roles.push({ role: r.role, term_ends_on: r.term_ends_on });
+  }
+
+  if (isCentral) {
+    const { results: viaRows } = await env.DB.prepare(
+      `SELECT ra.user_id, ra.role, c.name AS circle_name, c.slug AS circle_slug,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name,
+              COALESCE(p.avatar_url, '') AS avatar_url
+       FROM circle_role_assignments ra
+       JOIN circles c ON c.id = ra.circle_id
+       JOIN users u ON u.id = ra.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE ra.role IN ('leader', 'delegate') AND ra.circle_id <> ? AND u.status = 'active'
+       ORDER BY c.name COLLATE NOCASE`,
+    )
+      .bind(circleId)
+      .all<{
+        user_id: number;
+        role: NamedRole;
+        circle_name: string;
+        circle_slug: string;
+        display_name: string;
+        avatar_url: string;
+      }>();
+    for (const v of viaRows) {
+      let m = byUser.get(v.user_id);
+      if (!m) {
+        m = {
+          user_id: v.user_id,
+          display_name: v.display_name,
+          avatar_url: v.avatar_url,
+          role: "member",
+          roles: [],
+          via: [],
+          direct: false,
+        };
+        byUser.set(v.user_id, m);
+      }
+      m.via.push({ circle_name: v.circle_name, circle_slug: v.circle_slug, role: v.role });
+    }
+  }
+
+  const members = [...byUser.values()];
+  for (const m of members) m.roles = sortRoles(m.roles);
+  const rank = (m: CircleMemberWithRoles) =>
+    m.roles.length ? NAMED_ROLES.indexOf(m.roles[0].role) : NAMED_ROLES.length;
+  members.sort(
+    (a, b) => rank(a) - rank(b) || a.display_name.localeCompare(b.display_name, undefined, { sensitivity: "base" }),
+  );
+  return members;
+}
+
+export type EndedTermRow = {
+  circle_id: number;
+  circle_slug: string;
+  circle_name: string;
+  user_id: number;
+  display_name: string;
+  role: NamedRole;
+  term_ends_on: string;
+};
+
+/**
+ * Named roles whose term end date has passed (Q2.4: shown as a reminder; the role stays).
+ * Admins see every circle; everyone else sees circles where they hold a named role.
+ */
+export async function listEndedRoleTerms(viewer: { id: number; isAdmin: boolean }): Promise<EndedTermRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ra.circle_id, c.slug AS circle_slug, c.name AS circle_name, ra.user_id,
+            COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name, ra.role, ra.term_ends_on
+     FROM circle_role_assignments ra
+     JOIN circles c ON c.id = ra.circle_id
+     JOIN users u ON u.id = ra.user_id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE ra.term_ends_on IS NOT NULL AND ra.term_ends_on < ?
+       AND (? = 1 OR ra.circle_id IN (SELECT circle_id FROM circle_role_assignments WHERE user_id = ?))
+     ORDER BY ra.term_ends_on ASC, c.name COLLATE NOCASE`,
+  )
+    .bind(todayIso(), viewer.isAdmin ? 1 : 0, viewer.id)
+    .all<EndedTermRow>();
+  return results;
+}
+
+export type CircleFamily = {
+  parent: { id: number; slug: string; name: string } | null;
+  /** True when no parent is set and the circle counts as under Central Circle by default. */
+  parentIsDefault: boolean;
+  children: { id: number; slug: string; name: string; color_token: string; status: string }[];
+};
+
+/** Parent and sub-circles. Circles without a parent count as under Central Circle (Q2.5). */
+export async function getCircleFamily(circleId: number): Promise<CircleFamily> {
+  const circle = await env.DB.prepare(`SELECT id, slug, parent_circle_id FROM circles WHERE id = ?`)
+    .bind(circleId)
+    .first<{ id: number; slug: string; parent_circle_id: number | null }>();
+  if (!circle) return { parent: null, parentIsDefault: false, children: [] };
+  const isCentral = circle.slug === CENTRAL_CIRCLE_SLUG;
+
+  let parent: CircleFamily["parent"] = null;
+  let parentIsDefault = false;
+  if (circle.parent_circle_id) {
+    parent =
+      (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+        .bind(circle.parent_circle_id)
+        .first<{ id: number; slug: string; name: string }>()) ?? null;
+  }
+  if (!parent && !isCentral) {
+    parent =
+      (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE slug = ?`)
+        .bind(CENTRAL_CIRCLE_SLUG)
+        .first<{ id: number; slug: string; name: string }>()) ?? null;
+    parentIsDefault = !!parent;
+  }
+
+  const { results: children } = await env.DB.prepare(
+    `SELECT id, slug, name, color_token, status FROM circles
+     WHERE id <> ? AND (parent_circle_id = ? OR (? = 1 AND parent_circle_id IS NULL))
+     ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, name COLLATE NOCASE`,
+  )
+    .bind(circleId, circleId, isCentral ? 1 : 0)
+    .all<CircleFamily["children"][number]>();
+  return { parent, parentIsDefault, children };
+}
+
+/** Set (or clear) a circle's parent. Admins only (checked in the API route). Refuses loops. */
+export async function setCircleParent(input: {
+  circleId: number;
+  parentId: number | null;
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const circle = await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+    .bind(input.circleId)
+    .first<{ id: number; slug: string; name: string }>();
+  if (!circle) return { ok: false, error: "Circle not found." };
+
+  let parentName = "Central Circle (default)";
+  if (input.parentId !== null) {
+    if (circle.slug === CENTRAL_CIRCLE_SLUG) return { ok: false, error: "Central Circle has no parent." };
+    if (input.parentId === circle.id) return { ok: false, error: "A circle can't be its own parent." };
+    const parent = await env.DB.prepare(`SELECT id, name, parent_circle_id FROM circles WHERE id = ?`)
+      .bind(input.parentId)
+      .first<{ id: number; name: string; parent_circle_id: number | null }>();
+    if (!parent) return { ok: false, error: "Parent circle not found." };
+    // Walk up from the new parent; if we reach this circle, it would make a loop.
+    let cursor: number | null = parent.parent_circle_id;
+    for (let i = 0; cursor !== null && i < 50; i++) {
+      if (cursor === circle.id) {
+        return { ok: false, error: `${parent.name} is already inside ${circle.name}, so it can't be its parent.` };
+      }
+      const up: { parent_circle_id: number | null } | null = await env.DB.prepare(
+        `SELECT parent_circle_id FROM circles WHERE id = ?`,
+      )
+        .bind(cursor)
+        .first<{ parent_circle_id: number | null }>();
+      cursor = up?.parent_circle_id ?? null;
+    }
+    parentName = parent.name;
+  }
+
+  await env.DB.prepare(`UPDATE circles SET parent_circle_id = ? WHERE id = ?`)
+    .bind(input.parentId, circle.id)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.parent_changed",
+    subjectType: "circle",
+    subjectId: String(circle.id),
+    detail: `${circle.name} is now part of ${parentName}.`,
+  });
+  return { ok: true };
+}
+
+/** All circles, for parent pickers. */
+export async function listAllCirclesSimple(): Promise<
+  { id: number; slug: string; name: string; status: string; parent_circle_id: number | null }[]
+> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, slug, name, status, parent_circle_id FROM circles
+     ORDER BY CASE slug WHEN 'central' THEN 0 ELSE 1 END, name COLLATE NOCASE`,
+  ).all<{ id: number; slug: string; name: string; status: string; parent_circle_id: number | null }>();
   return results;
 }
 
@@ -2656,12 +3065,7 @@ export async function addCircleDecision(input: {
 }
 
 export async function userIsCircleMember(circleId: number, userId: number): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
-  )
-    .bind(circleId, userId)
-    .first<{ ok: number }>();
-  return !!row;
+  return (await getCircleRole(circleId, userId)) !== null;
 }
 
 export type EventRow = {
@@ -3650,23 +4054,28 @@ const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summ
 /** Circles whose Commons the user can open: their own circles; admins see every active circle. */
 export async function listCommonsCircles(userId: number, isAdmin: boolean): Promise<CommonsCircle[]> {
   const { results } = await env.DB.prepare(
-    `SELECT c.id, c.slug, c.name, c.color_token, cm.role AS role
-     FROM circles c
-     LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
-     WHERE cm.user_id IS NOT NULL OR (? = 1 AND c.status = 'active')
-     ORDER BY CASE c.slug WHEN 'central' THEN 0 ELSE 1 END, c.name COLLATE NOCASE`,
+    `SELECT * FROM (
+       SELECT c.id, c.slug, c.name, c.color_token, c.status, ${CIRCLE_MEMBERSHIP_SQL} AS role
+       FROM circles c
+       LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
+     ) x
+     WHERE x.role IS NOT NULL OR (? = 1 AND x.status = 'active')
+     ORDER BY CASE x.slug WHEN 'central' THEN 0 ELSE 1 END, x.name COLLATE NOCASE`,
   )
-    .bind(userId, isAdmin ? 1 : 0)
-    .all<CommonsCircle>();
-  return results;
+    .bind(userId, userId, isAdmin ? 1 : 0)
+    .all<CommonsCircle & { status: string }>();
+  return results.map(({ status: _status, ...c }) => c);
 }
 
 export async function getCircleRole(circleId: number, userId: number): Promise<"member" | "lead" | null> {
   const row = await env.DB.prepare(
-    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+    `SELECT ${CIRCLE_MEMBERSHIP_SQL} AS role
+     FROM circles c
+     LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
+     WHERE c.id = ?`,
   )
-    .bind(circleId, userId)
-    .first<{ role: "member" | "lead" }>();
+    .bind(userId, userId, circleId)
+    .first<{ role: "member" | "lead" | null }>();
   return row?.role ?? null;
 }
 
