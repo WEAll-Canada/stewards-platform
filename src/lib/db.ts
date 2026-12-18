@@ -3103,6 +3103,253 @@ export async function getCircleFamily(circleId: number): Promise<CircleFamily> {
   return { parent, parentIsDefault, children };
 }
 
+// ---------------------------------------------------------------------------
+// Aims & Domain (Roadmap 3.4; decisions Q3.1, Q3.2, Q3.5, Q3.6, Q3.7)
+// ---------------------------------------------------------------------------
+
+export type AimsDomainVersion = {
+  id: number;
+  circle_id: number;
+  aims_html: string;
+  domain_html: string;
+  status: "pending" | "approved" | "declined" | "superseded";
+  proposed_by: number | null;
+  proposed_by_name: string;
+  proposed_at: string;
+  reviewed_by: number | null;
+  reviewed_by_name: string;
+  reviewed_at: string | null;
+  review_note: string;
+};
+
+export type AimsDomainState = {
+  /** The version shown to everyone (newest approved), or null if none yet. */
+  approved: AimsDomainVersion | null;
+  /** A proposed change waiting for approval. */
+  pending: AimsDomainVersion | null;
+  /** The newest declined proposal, when it is newer than the approved version. */
+  declined: AimsDomainVersion | null;
+};
+
+const AIMS_DOMAIN_SELECT = `
+  SELECT v.id, v.circle_id, v.aims_html, v.domain_html, v.status, v.proposed_by,
+         COALESCE(NULLIF(pp.display_name, ''), pu.email, '') AS proposed_by_name,
+         v.proposed_at, v.reviewed_by,
+         COALESCE(NULLIF(rp.display_name, ''), ru.email, '') AS reviewed_by_name,
+         v.reviewed_at, v.review_note
+  FROM circle_aims_domain v
+  LEFT JOIN users pu ON pu.id = v.proposed_by
+  LEFT JOIN profiles pp ON pp.user_id = v.proposed_by
+  LEFT JOIN users ru ON ru.id = v.reviewed_by
+  LEFT JOIN profiles rp ON rp.user_id = v.reviewed_by`;
+
+export async function getAimsDomain(circleId: number): Promise<AimsDomainState> {
+  try {
+    const latest = async (status: string) =>
+      (await env.DB.prepare(
+        `${AIMS_DOMAIN_SELECT}
+         WHERE v.circle_id = ? AND v.status = ?
+         ORDER BY COALESCE(v.reviewed_at, v.proposed_at) DESC, v.id DESC LIMIT 1`,
+      )
+        .bind(circleId, status)
+        .first<AimsDomainVersion>()) ?? null;
+    const [approved, pending, declined] = await Promise.all([
+      latest("approved"),
+      latest("pending"),
+      latest("declined"),
+    ]);
+    return {
+      approved,
+      pending,
+      declined: declined && (!approved || declined.id > approved.id) && !pending ? declined : null,
+    };
+  } catch {
+    // Before migration 0028 runs.
+    return { approved: null, pending: null, declined: null };
+  }
+}
+
+/**
+ * The circle whose named roles approve this circle's Aims & Domain (Q3.1, Q3.2):
+ * its parent; Central Circle for circles without one; Central Circle itself for Central Circle.
+ */
+async function aimsDomainApproverCircleId(circleId: number): Promise<number | null> {
+  const row = await env.DB.prepare(
+    `SELECT c.slug, c.parent_circle_id, (SELECT id FROM circles WHERE slug = ?) AS central_id
+     FROM circles c WHERE c.id = ?`,
+  )
+    .bind(CENTRAL_CIRCLE_SLUG, circleId)
+    .first<{ slug: string; parent_circle_id: number | null; central_id: number | null }>();
+  if (!row) return null;
+  if (row.slug === CENTRAL_CIRCLE_SLUG) return circleId;
+  return row.parent_circle_id ?? row.central_id;
+}
+
+/** True if this person may approve the circle's Aims & Domain: an admin, or a named role of the approving circle. */
+export async function canApproveAimsDomain(
+  circleId: number,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<boolean> {
+  if (viewer.isAdmin) return true;
+  const approverCircle = await aimsDomainApproverCircleId(circleId);
+  if (!approverCircle) return false;
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+  )
+    .bind(approverCircle, viewer.id)
+    .first();
+  return !!row;
+}
+
+/** Name of the circle that approves, for the "waiting for … to approve" note. */
+export async function aimsDomainApproverCircle(
+  circleId: number,
+): Promise<{ id: number; slug: string; name: string } | null> {
+  const id = await aimsDomainApproverCircleId(circleId);
+  if (!id) return null;
+  return (
+    (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+      .bind(id)
+      .first<{ id: number; slug: string; name: string }>()) ?? null
+  );
+}
+
+/**
+ * Save a proposed change. If the person could approve it themselves (Q3.6) it goes live straight
+ * away; otherwise it waits, replacing any older waiting proposal. Permission to propose (circle
+ * member or admin) is checked in the API route. Text must already be cleaned.
+ */
+export async function proposeAimsDomain(input: {
+  circleId: number;
+  aimsHtml: string;
+  domainHtml: string;
+  actor: { id: number; isAdmin: boolean };
+}): Promise<{ id: number; status: "approved" | "pending" }> {
+  const autoApprove = await canApproveAimsDomain(input.circleId, input.actor);
+  const now = nowIso();
+  const status = autoApprove ? "approved" : "pending";
+  await env.DB.prepare(
+    `UPDATE circle_aims_domain SET status = 'superseded' WHERE circle_id = ? AND status = 'pending'`,
+  )
+    .bind(input.circleId)
+    .run();
+  const row = await env.DB.prepare(
+    `INSERT INTO circle_aims_domain
+       (circle_id, aims_html, domain_html, status, proposed_by, proposed_at, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.aimsHtml,
+      input.domainHtml,
+      status,
+      input.actor.id,
+      now,
+      autoApprove ? input.actor.id : null,
+      autoApprove ? now : null,
+    )
+    .first<{ id: number }>();
+  const name = await circleNameById(input.circleId);
+  await logActivity({
+    actorId: input.actor.id,
+    action: autoApprove ? "circle.aims_domain_updated" : "circle.aims_domain_proposed",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: autoApprove
+      ? `Updated the Aims & Domain of ${name}.`
+      : `Proposed a change to the Aims & Domain of ${name} (waiting for approval).`,
+  });
+  return { id: row?.id ?? 0, status };
+}
+
+/** Approve or decline a waiting change. Permission is checked in the API route. */
+export async function reviewAimsDomain(input: {
+  versionId: number;
+  decision: "approved" | "declined";
+  note: string;
+  actorId: number;
+}): Promise<{ ok: true; circleId: number } | { ok: false; error: string }> {
+  const version = await env.DB.prepare(
+    `SELECT id, circle_id, status FROM circle_aims_domain WHERE id = ?`,
+  )
+    .bind(input.versionId)
+    .first<{ id: number; circle_id: number; status: string }>();
+  if (!version) return { ok: false, error: "That proposed change no longer exists." };
+  if (version.status !== "pending") {
+    return { ok: false, error: "That change has already been dealt with, or a newer one replaced it." };
+  }
+  await env.DB.prepare(
+    `UPDATE circle_aims_domain SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
+     WHERE id = ? AND status = 'pending'`,
+  )
+    .bind(input.decision, input.actorId, nowIso(), input.note.slice(0, 1000), input.versionId)
+    .run();
+  const name = await circleNameById(version.circle_id);
+  await logActivity({
+    actorId: input.actorId,
+    action: input.decision === "approved" ? "circle.aims_domain_approved" : "circle.aims_domain_declined",
+    subjectType: "circle",
+    subjectId: String(version.circle_id),
+    detail:
+      input.decision === "approved"
+        ? `Approved the proposed Aims & Domain of ${name}.`
+        : `Declined the proposed Aims & Domain of ${name}${input.note ? `: ${input.note}` : "."}`,
+  });
+  return { ok: true, circleId: version.circle_id };
+}
+
+/** The circle id a version belongs to (for permission checks). */
+export async function aimsDomainVersionCircle(versionId: number): Promise<number | null> {
+  const row = await env.DB.prepare(`SELECT circle_id FROM circle_aims_domain WHERE id = ?`)
+    .bind(versionId)
+    .first<{ circle_id: number }>();
+  return row?.circle_id ?? null;
+}
+
+export type PendingAimsDomainRow = {
+  id: number;
+  circle_id: number;
+  circle_slug: string;
+  circle_name: string;
+  proposed_by_name: string;
+  proposed_at: string;
+};
+
+/**
+ * Waiting Aims & Domain changes this person can approve (Q3.7: Dashboard and Admin overview).
+ * Admins see all of them.
+ */
+export async function listPendingAimsDomainFor(viewer: {
+  id: number;
+  isAdmin: boolean;
+}): Promise<PendingAimsDomainRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT v.id, c.id AS circle_id, c.slug AS circle_slug, c.name AS circle_name,
+              COALESCE(NULLIF(p.display_name, ''), u.email, '') AS proposed_by_name, v.proposed_at
+       FROM circle_aims_domain v
+       JOIN circles c ON c.id = v.circle_id
+       LEFT JOIN users u ON u.id = v.proposed_by
+       LEFT JOIN profiles p ON p.user_id = v.proposed_by
+       WHERE v.status = 'pending'
+         AND (? = 1 OR EXISTS (
+           SELECT 1 FROM circle_role_assignments ra
+           WHERE ra.user_id = ?
+             AND ra.circle_id = CASE
+               WHEN c.slug = ? THEN c.id
+               ELSE COALESCE(c.parent_circle_id, (SELECT id FROM circles WHERE slug = ?))
+             END
+         ))
+       ORDER BY v.proposed_at ASC`,
+    )
+      .bind(viewer.isAdmin ? 1 : 0, viewer.id, CENTRAL_CIRCLE_SLUG, CENTRAL_CIRCLE_SLUG)
+      .all<PendingAimsDomainRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 /** Set (or clear) a circle's parent. Admins only (checked in the API route). Refuses loops. */
 export async function setCircleParent(input: {
   circleId: number;

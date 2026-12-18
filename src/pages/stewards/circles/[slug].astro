@@ -3,11 +3,15 @@ import Base from "../../../layouts/Base.astro";
 import CircleResources from "../../../components/CircleResources.astro";
 import CirclesSubnav from "../../../components/CirclesSubnav.astro";
 import ProfilePopup from "../../../components/ProfilePopup.astro";
+import RichTextEditor from "../../../components/RichTextEditor.astro";
 import WeAllCircle from "../../../components/WeAllCircle.astro";
 import { resolveAvatarSrc } from "../../../lib/avatars";
 import { currentUser, hasRole } from "../../../lib/auth";
 import { NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../../../lib/circle-roles";
 import {
+  aimsDomainApproverCircle,
+  canApproveAimsDomain,
+  getAimsDomain,
   getCircleBySlug,
   getCircleFamily,
   getCoreResource,
@@ -19,6 +23,7 @@ import {
   listUserCircles,
 } from "../../../lib/db";
 import { profilePopupData, profilePopupJson, roleText } from "../../../lib/profile-popup";
+import { cleanRichText } from "../../../lib/rich-text";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -72,9 +77,24 @@ const memberRows = members.map((m) => {
 // which only circle members and admins can open.
 const tor = canContribute ? await getCoreResource(circle.id, "tor_decisions") : null;
 
+// Aims & Domain (Roadmap 3.4). Everyone sees the approved version; members and approvers also
+// see a change waiting for approval. Approvers: the parent circle's named roles, or admins (Q3.1, Q3.2).
+const aimsDomain = await getAimsDomain(circle.id);
+const canApproveAd = await canApproveAimsDomain(circle.id, { id: user.id, isAdmin: hasRole(user, "admin") });
+const adApprover = await aimsDomainApproverCircle(circle.id);
+const adApproverText = adApprover
+  ? adApprover.id === circle.id
+    ? `${adApprover.name}’s named roles or an admin`
+    : `a named role of ${adApprover.name} or an admin`
+  : "an admin";
+const showAdPending = !!aimsDomain.pending && (canContribute || canApproveAd);
+const adDraft = aimsDomain.pending ?? aimsDomain.approved;
+const shortDate = (iso: string | null) => (iso ? formatTermDate(iso.slice(0, 10)) : "");
+
 // "On this page" jump links (Roadmap 3.3), built from the sections that are switched on.
 const toc = [
   circle.welcome_note.trim() ? { id: "welcome", label: "Welcome" } : null,
+  { id: "aims-domain", label: "Aims & Domain" },
   enabledModules.has("events") ? { id: "events", label: "Events" } : null,
   enabledModules.has("resources") ? { id: "resources", label: "Resources" } : null,
   enabledModules.has("decisions") ? { id: "decisions", label: "Decision log" } : null,
@@ -265,6 +285,84 @@ const toc = [
         )
       )}
 
+      <section class="circle-section aims-domain" id="aims-domain" aria-labelledby="aims-domain-heading">
+        <div class="section-head">
+          <h2 id="aims-domain-heading">Aims &amp; Domain</h2>
+          {canContribute && (
+            <button class="btn btn--quiet" type="button" id="ad-edit-open">
+              {aimsDomain.approved || aimsDomain.pending ? "Propose a change" : "Add Aims & Domain"}
+            </button>
+          )}
+        </div>
+        {aimsDomain.approved ? (
+          <>
+            <div class="ad-grid" data-ad-approved>
+              <div>
+                <h3>Aims</h3>
+                <p class="ad-help">What do we want to accomplish?</p>
+                <div class="rich-text" set:html={cleanRichText(aimsDomain.approved.aims_html)} />
+              </div>
+              <div>
+                <h3>Domain</h3>
+                <p class="ad-help">What do we have responsibility for?</p>
+                <div class="rich-text" set:html={cleanRichText(aimsDomain.approved.domain_html)} />
+              </div>
+            </div>
+            <p class="meta">
+              Approved {shortDate(aimsDomain.approved.reviewed_at)}
+              {aimsDomain.approved.reviewed_by_name && ` by ${aimsDomain.approved.reviewed_by_name}`}
+            </p>
+          </>
+        ) : (
+          <p class="meta">No Aims &amp; Domain agreed yet.</p>
+        )}
+
+        {showAdPending && aimsDomain.pending && (
+          <div class="ad-pending" data-ad-pending>
+            <p>
+              <strong>Proposed change pending approval.</strong>{" "}
+              {aimsDomain.pending.proposed_by_name} proposed it on {shortDate(aimsDomain.pending.proposed_at)}.
+              It needs approval by {adApproverText}.
+            </p>
+            <details open={canApproveAd}>
+              <summary>{canApproveAd ? "Proposed text" : "See the proposed text"}</summary>
+              <div class="ad-grid">
+                <div>
+                  <h3>Aims (proposed)</h3>
+                  <div class="rich-text" set:html={cleanRichText(aimsDomain.pending.aims_html)} />
+                </div>
+                <div>
+                  <h3>Domain (proposed)</h3>
+                  <div class="rich-text" set:html={cleanRichText(aimsDomain.pending.domain_html)} />
+                </div>
+              </div>
+            </details>
+            {canApproveAd && (
+              <form class="ad-review" id="ad-review" data-version-id={aimsDomain.pending.id}>
+                <label>
+                  Note <span class="meta">(optional; shown to the circle if you decline)</span>
+                  <input name="note" maxlength="1000" />
+                </label>
+                <div class="dialog-actions">
+                  <button class="btn btn--primary" type="submit" value="approve">Approve</button>
+                  <button class="btn btn--quiet" type="submit" value="decline">Decline</button>
+                </div>
+                <p class="form-status" data-ad-review-status role="status"></p>
+              </form>
+            )}
+          </div>
+        )}
+
+        {aimsDomain.declined && canContribute && (
+          <p class="note ad-declined">
+            The last proposed change was declined
+            {aimsDomain.declined.reviewed_by_name && ` by ${aimsDomain.declined.reviewed_by_name}`} on{" "}
+            {shortDate(aimsDomain.declined.reviewed_at)}
+            {aimsDomain.declined.review_note ? `: “${aimsDomain.declined.review_note}”` : "."}
+          </p>
+        )}
+      </section>
+
       {enabledModules.has("events") && (
         <section class="circle-section" id="events" aria-labelledby="events-heading">
           <h2 id="events-heading">Upcoming in this circle</h2>
@@ -355,6 +453,37 @@ const toc = [
           <button class="btn btn--quiet" type="button" id="invite-close">Close</button>
         </div>
         <p class="form-status" data-invite-status role="status"></p>
+      </form>
+    </dialog>
+  )}
+
+  {canContribute && (
+    <dialog id="ad-dialog" class="circle-dialog popup popup--wide">
+      <form id="ad-form" class="inline-form inline-form--dialog" data-circle-id={circle.id}>
+        <h2>Aims &amp; Domain of {circle.name}</h2>
+        <RichTextEditor
+          name="aims"
+          label="Aims"
+          help="What do we want to accomplish?"
+          value={adDraft?.aims_html ?? ""}
+        />
+        <RichTextEditor
+          name="domain"
+          label="Domain"
+          help="What do we have responsibility for?"
+          value={adDraft?.domain_html ?? ""}
+        />
+        <p class="meta">
+          {canApproveAd
+            ? "You can approve this yourself, so your change goes live straight away."
+            : `Your change shows once ${adApproverText} approves it. Until then, the page keeps the last approved version.`}
+          {!canApproveAd && aimsDomain.pending && " This replaces the change already waiting."}
+        </p>
+        <div class="dialog-actions">
+          <button class="btn btn--primary" type="submit">{canApproveAd ? "Save" : "Propose change"}</button>
+          <button class="btn btn--quiet" type="button" id="ad-close">Cancel</button>
+        </div>
+        <p class="form-status" data-ad-status role="status"></p>
       </form>
     </dialog>
   )}
@@ -668,6 +797,78 @@ const toc = [
     flex-wrap: wrap;
     gap: var(--space-2);
   }
+
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: var(--space-3);
+  }
+
+  .section-head h2 {
+    margin: 0;
+  }
+
+  .ad-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--space-6);
+  }
+
+  .ad-grid h3 {
+    margin: 0;
+    font-size: var(--text-md);
+  }
+
+  .ad-help {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+    font-style: italic;
+  }
+
+  .rich-text {
+    line-height: 1.55;
+    max-width: 40rem;
+  }
+
+  .rich-text > :global(:first-child) {
+    margin-top: 0;
+  }
+
+  .rich-text :global(h3),
+  .rich-text :global(h4) {
+    font-size: var(--text-md);
+    margin: var(--space-3) 0 var(--space-1);
+  }
+
+  .ad-pending {
+    margin-top: var(--space-4);
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+    border-left: 4px solid var(--color-cyan);
+  }
+
+  .ad-pending > p {
+    margin: 0 0 var(--space-3);
+  }
+
+  .ad-pending summary {
+    cursor: pointer;
+    font-weight: 700;
+    margin-bottom: var(--space-3);
+  }
+
+  .ad-review {
+    margin-top: var(--space-4);
+  }
+
+  .ad-declined {
+    margin-top: var(--space-3);
+  }
 </style>
 
 <script>
@@ -732,6 +933,59 @@ const toc = [
       statusEl.textContent = json.error ?? "Something went wrong.";
       return;
     }
+    location.reload();
+  });
+  const adDialog = document.querySelector<HTMLDialogElement>("#ad-dialog");
+  document.querySelector("#ad-edit-open")?.addEventListener("click", () => adDialog?.showModal());
+  document.querySelector("#ad-close")?.addEventListener("click", () => adDialog?.close());
+
+  const adForm = document.querySelector<HTMLFormElement>("#ad-form");
+  adForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const statusEl = adForm.querySelector<HTMLParagraphElement>("[data-ad-status]");
+    const data = new FormData(adForm);
+    if (statusEl) statusEl.textContent = "Saving…";
+    const res = await fetch("/api/circles/aims-domain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "propose",
+        circleId: Number(adForm.dataset.circleId),
+        aims: data.get("aims"),
+        domain: data.get("domain"),
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = json.error ?? "Something went wrong.";
+      return;
+    }
+    location.hash = "aims-domain";
+    location.reload();
+  });
+
+  const adReview = document.querySelector<HTMLFormElement>("#ad-review");
+  adReview?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submitter = (event as SubmitEvent).submitter as HTMLButtonElement | null;
+    const action = submitter?.value === "decline" ? "decline" : "approve";
+    const statusEl = adReview.querySelector<HTMLParagraphElement>("[data-ad-review-status]");
+    if (statusEl) statusEl.textContent = action === "approve" ? "Approving…" : "Declining…";
+    const res = await fetch("/api/circles/aims-domain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        versionId: Number(adReview.dataset.versionId),
+        note: new FormData(adReview).get("note"),
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = json.error ?? "Something went wrong.";
+      return;
+    }
+    location.hash = "aims-domain";
     location.reload();
   });
 </script>

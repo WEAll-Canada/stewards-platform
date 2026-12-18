@@ -6,6 +6,7 @@ import { currentUser, hasRole } from "../../lib/auth";
 import {
   getDashboardBundle,
   listEventsForUser,
+  listPendingAimsDomainFor,
   listPendingCircleInvitationsForUser,
   listEndedRoleTerms,
   listPendingCircleSetupsForUser,
@@ -23,6 +24,7 @@ const circles = await listUserCircles(user.id);
 const pendingSetups = await listPendingCircleSetupsForUser(user.id);
 const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const endedTerms = await listEndedRoleTerms({ id: user.id, isAdmin });
+const aimsDomainChanges = await listPendingAimsDomainFor({ id: user.id, isAdmin });
 const allEvents = await listEventsForUser(user.id);
 const dash = await getDashboardBundle(user.id, isAdmin);
 const nowMs = Date.now();
@@ -105,7 +107,7 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
     </section>
   )}
 
-  {(pendingSetups.length > 0 || pendingInvites.length > 0 || endedTerms.length > 0) && (
+  {(pendingSetups.length > 0 || pendingInvites.length > 0 || endedTerms.length > 0 || aimsDomainChanges.length > 0) && (
     <section class="panel panel--attention" aria-label="Circle notifications">
       <h2>Circle notifications</h2>
       {pendingSetups.map((c) => (
@@ -118,6 +120,12 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
         <p>
           <strong>{inv.invited_by_name}</strong> invited you to join <strong>{inv.circle_name}</strong>.{" "}
           <a href="/stewards/circles#invitations">Review invitation →</a>
+        </p>
+      ))}
+      {aimsDomainChanges.map((c) => (
+        <p data-ad-waiting>
+          A change to the Aims &amp; Domain of <strong>{c.circle_name}</strong> is waiting for your approval.{" "}
+          <a href={`/stewards/circles/${c.circle_slug}#aims-domain`}>Review →</a>
         </p>
       ))}
       {endedTerms.map((t) => (
