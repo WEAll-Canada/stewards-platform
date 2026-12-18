@@ -58,7 +58,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 1 | Quick fixes, welcome page, email default | ✅ done 2026-12-18, staging yes |
 | 2 | Circle roles, Central Circle, admin Circles tabs | ✅ done 2026-12-18, staging yes (2a and 2b) |
 | 3 | Circles list cards and circle page redesign | ✅ done 2026-12-18: 3a staging yes (3.1–3.3, 3.6–3.8, one Leader per circle); 3b (3.4 Aims & Domain, 3.5 layout) staging yes |
-| 4 | New-circle process and sociocratic elements menu | ☐ not started |
+| 4 | New-circle process and sociocratic elements menu | 🔄 in progress: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes 2026-12-18; next 4b (4.3–4.6) |
 | 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
 | 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
 | 7 | Meeting notes generated from events | ☐ not started |
@@ -191,12 +191,12 @@ Data-model work first; later phases build on it.
 
 Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of sociocratic elements**.
 
-- [ ] **4.1 Side menu that is both navigation and picker:**
+- [x] **4.1 Side menu that is both navigation and picker:**
   - Elements already added are links that jump to that part of the form/page.
   - Elements not yet added appear in an "Add an element" list. Clicking one adds it.
   - **Aims** and **Domain** are **locked in**: always present, required, can't be removed.
   - Other elements can be added or removed. This replaces today's `enabled_modules` checkboxes (keep reading that column so existing circles are unaffected).
-- [ ] **4.2 Element list:** proposed list below. ❓Q4.1 to confirm or edit.
+- [x] **4.2 Element list:** proposed list below. ❓Q4.1 to confirm or edit. Built note (4a): replaced by the Q4.1/Q4.5 answers: standard elements are on every circle (Aims, Domain, Members & roles, Meeting schedule & events, Meeting notes, Agenda, Decision log, Resources, How to join, ToR, Parent circle; `enabled_modules` is no longer used to hide them); 15 optional add-ons live in `src/lib/circle-elements.ts` and the `circle_elements` table (migration 0029), edited on the Edit page's side menu through `/api/circles/elements`. Layout (Q4.7, migration 0030): the menu is one list in page order with ↑/↓ and a “Beside” box for add-ons; standard clusters are `aims_domain` (with the ToR link below), `meetings`, `agenda_decisions` and `resources` (`STANDARD_UNITS`); Parent circle, Members & roles and How to join stay in fixed places (`FIXED_ELEMENTS`). The circle page lays sections on a 6-column grid so side-by-side add-ons share a row.
   - Aims 🔒
   - Domain 🔒
   - Welcome statement
@@ -467,3 +467,11 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q3.5 · Aims and Domain are two separate text boxes, each with its helper text, proposed and approved together as one change.
 - 2026-12-18 · Q3.6 · If the person editing Aims & Domain could approve it themselves (site admin, or a named role of the parent circle; for Central Circle, its own named roles), the change goes live straight away. It is still written to the activity log.
 - 2026-12-18 · Q3.7 · Approvers find waiting Aims & Domain changes on the circle page (old vs new, with Approve / Decline), as a line on their Dashboard, and in a list on the Admin overview page.
+- 2026-12-18 · Q4.1 · List not right as proposed. Members & roles, Meeting schedule / events, Meeting notes (+ template), Agenda, Decision log, Resources, How to join, ToR and Parent circle are **standard (locked) on every circle**, alongside Aims and Domain. The optional add-ons should be **other sociocratic elements that define a circle** beyond Aims and Domain (for example Purpose). Agent to research examples and propose the add-on list for approval (pending).
+- 2026-12-18 · Q4.2 · Minimum to finish setup: name, Aims, Domain, a Leader, and a parent circle (Central Circle by default).
+- 2026-12-18 · Q4.3 · Yes: a new circle's first Aims & Domain go through the existing approval (parent circle's named roles or an admin; their own entries go live straight away). The circle shows as "Waiting for approval" until then.
+- 2026-12-18 · Q4.4 · Elements from later phases (Meeting notes, Agenda, Polls, Forum) show on the circle page as a "Coming soon" placeholder until built.
+- 2026-12-18 · Q4.1 (add-ons) · Approved all 12 proposed optional add-ons (from Sociocracy for All and Sociocracy 3.0 domain description / Delegation Canvas): Purpose / Driver, Vision & values, Current priorities, Success measures, Key responsibilities, Deliverables, Policies & agreements, Role descriptions, Constraints, Key resources & budget, Dependencies & links, Review date.
+- 2026-12-18 · Q4.5 · Welcome statement, Forum and Polls are all **optional** add-ons (Forum and Polls show "Coming soon" until Phases 8–9).
+- 2026-12-18 · Q4.6 · Optional add-ons are edited directly by the circle's named roles and admins, no approval; every change goes in the activity log. Only Aims & Domain need parent approval.
+- 2026-12-18 · Q4.7 (Rebecca, mid-build) · Layout: circles choose the **order** elements appear in (for example Welcome first). The menu is **one list** in page order (standard and added not separated). Add-ons can sit **side by side** instead of one under another. Standard elements come in fixed clusters, on the page and in the menu: **Aims and domain** side by side with a link to the fuller ToR just below (one menu entry, "Aims and domain"); **Meetings & events beside Meeting notes**; **Agenda beside Decision log**. **Parent circle always sits just below the circle name**, small and unobtrusive.

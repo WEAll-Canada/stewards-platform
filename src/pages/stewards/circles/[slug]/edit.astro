@@ -3,11 +3,15 @@ import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
 import CircleRolesManager from "../../../../components/CircleRolesManager.astro";
+import RichTextEditor from "../../../../components/RichTextEditor.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
+import { FIXED_ELEMENTS, OPTIONAL_ELEMENTS, formatElementDate, orderedUnits } from "../../../../lib/circle-elements";
 import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
 import {
-  CIRCLE_MODULES,
+  getAimsDomain,
   getCircleBySlug,
+  getCoreResource,
+  listCircleElements,
   getCircleFamily,
   listActiveStewardsSimple,
   listAllCirclesSimple,
@@ -34,15 +38,25 @@ const parentOptions = isAdmin
   ? (await listAllCirclesSimple()).filter((c) => c.id !== circle.id)
   : [];
 const isCentral = circle.slug === "central";
-const activeModules = new Set(
-  (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
-);
-const moduleLabels: Record<(typeof CIRCLE_MODULES)[number], string> = {
-  members: "Members",
-  events: "Upcoming events",
-  resources: "Resources",
-  decisions: "Decision log",
-};
+
+// Sociocratic elements side menu (Roadmap 4.1, Q4.7): one list in page order. Each entry links to
+// its part of this page and can be moved; add-ons can sit beside the one above. Elements not yet
+// added sit in "Add an element".
+const elements = await listCircleElements(circle.id);
+const added = OPTIONAL_ELEMENTS.filter((e) => elements.has(e.key));
+const notAdded = OPTIONAL_ELEMENTS.filter((e) => !elements.has(e.key));
+const units = orderedUnits(elements);
+const aimsDomain = await getAimsDomain(circle.id);
+const tor = await getCoreResource(circle.id, "tor_decisions");
+const unitAnchor = (key: string) =>
+  ({
+    aims_domain: "std-aims-domain",
+    meetings: "std-meetings",
+    agenda_decisions: "std-agenda-decisions",
+    resources: "std-resources",
+  })[key] ?? `el-${key}`;
+const fixedAnchor: Record<string, string> = { parent: "parent", members: "members", how_to_join: "std-how-to-join" };
+const circleUrl = `/stewards/circles/${circle.slug}`;
 const variant = normalizeCircleColorToken(circle.color_token);
 const usedColors = await listUsedCircleColorTokens(circle.id);
 const availableColors = getAvailableCircleColors(usedColors, circle.color_token);
@@ -50,7 +64,7 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
 <Base title={`Edit ${circle.name}`} active="circles" user={user}>
   <p class="crumb">
     <a href="/stewards/circles">Circles</a> /
-    <a href={`/stewards/circles/${circle.slug}`}>{circle.name}</a> /
+    <a href={circleUrl}>{circle.name}</a> /
     Edit
   </p>
 
@@ -58,85 +72,232 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     <WeAllCircle variant={variant} size={48} animate={true} dormant={circle.status === "dormant"} />
     <div>
       <h1>Edit circle page</h1>
-      <p class="lede">Update how this circle appears, then manage members and their roles.</p>
+      <p class="lede">
+        Every circle has the standard elements (🔒). Add any other sociocratic elements that help define
+        this circle from the menu.
+      </p>
     </div>
   </header>
 
-  <section class="edit-section">
-    <h2>Page details</h2>
-    <form id="circle-details" class="stack" data-slug={circle.slug}>
-      <label>Name <input name="name" required maxlength="120" value={circle.name} /></label>
-      <label>
-        One line purpose statement
-        <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?">{circle.description}</textarea>
-      </label>
-      <label>
-        Welcome note (shown under the title)
-        <textarea name="welcomeNote" rows="5" maxlength="4000">{circle.welcome_note}</textarea>
-      </label>
-      <label>
-        How to join (shown when stewards click “How to join”)
-        <textarea name="howToJoin" rows="4" maxlength="4000">{circle.how_to_join}</textarea>
-      </label>
-      <label>
-        Resources intro
-        <textarea name="resourcesBlurb" rows="2" maxlength="1000">{circle.resources_blurb}</textarea>
-      </label>
-      <fieldset class="module-fieldset">
-        <legend>Modules on circle page</legend>
-        <div class="module-checks">
-          {CIRCLE_MODULES.map((mod) => (
-            <label class="module-check">
-              <input type="checkbox" name="modules" value={mod} checked={activeModules.has(mod)} />
-              <span>{moduleLabels[mod]}</span>
-            </label>
-          ))}
+  <div class="edit-layout">
+    <nav class="element-menu" aria-label="Circle elements">
+      <h2>Circle elements</h2>
+      <p class="menu-help">In page order. Use the arrows to move an element; tick “Beside” to put an add-on next to the one above.</p>
+      <ol class="element-menu__list element-order" data-element-order>
+        {units.map((u, i) => (
+          <li class="order-item" data-unit={u.key} data-can-beside={u.canSitBeside ? "1" : "0"}>
+            <a href={`#${unitAnchor(u.key)}`} data-element-link={u.key}>
+              {u.locked && <span aria-hidden="true" class="lock">🔒</span>}
+              {u.label}
+              {u.locked && <span class="visually-hidden">(standard, can’t be removed)</span>}
+            </a>
+            <span class="order-controls">
+              <button type="button" class="order-btn" data-move="up" aria-label={`Move ${u.label} up`} title="Move up">↑</button>
+              <button type="button" class="order-btn" data-move="down" aria-label={`Move ${u.label} down`} title="Move down">↓</button>
+              {u.canSitBeside && (
+                <label class="beside-toggle" title="Show beside the element above instead of below it">
+                  <input type="checkbox" data-beside checked={u.beside} disabled={i === 0} />
+                  Beside
+                </label>
+              )}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p class="form-status" data-order-status role="status"></p>
+      <h3>Always in place</h3>
+      <ul class="element-menu__list">
+        {FIXED_ELEMENTS.map((f) => (
+          <li>
+            <a href={`#${fixedAnchor[f.key]}`} data-element-link={f.key} title={`Always ${f.where}`}>
+              <span aria-hidden="true" class="lock">🔒</span>
+              {f.label}
+              <span class="fixed-where">{f.where}</span>
+            </a>
+          </li>
+        ))}
+        <li><a href="#details">Name &amp; page details</a></li>
+      </ul>
+      {notAdded.length > 0 && (
+        <>
+          <h3>Add an element</h3>
+          <ul class="element-menu__list element-menu__add">
+            {notAdded.map((e) => (
+              <li>
+                <button type="button" class="add-element" data-add-element={e.key} title={e.help}>
+                  <span aria-hidden="true">+</span> {e.label}
+                  {e.kind === "soon" && <span class="soon-tag">coming soon</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <p class="form-status" data-menu-status role="status"></p>
+    </nav>
+
+    <div class="edit-main">
+      <section class="edit-section" id="details">
+        <h2>Page details</h2>
+        <form id="circle-details" class="stack" data-slug={circle.slug}>
+          <label>Name <input name="name" required maxlength="120" value={circle.name} /></label>
+          <label>
+            One line purpose statement
+            <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?">{circle.description}</textarea>
+          </label>
+          <label id="std-how-to-join">
+            <span><span aria-hidden="true">🔒</span> How to join (shown when stewards click “How to join”)</span>
+            <textarea name="howToJoin" rows="4" maxlength="4000">{circle.how_to_join}</textarea>
+          </label>
+          <label id="std-resources">
+            <span><span aria-hidden="true">🔒</span> Resources intro (shown above the circle’s resources)</span>
+            <textarea name="resourcesBlurb" rows="2" maxlength="1000">{circle.resources_blurb}</textarea>
+          </label>
+          <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
+          <label>
+            Status
+            <select name="status">
+              <option value="active" selected={circle.status === "active"}>Active (open to join requests)</option>
+              <option value="dormant" selected={circle.status === "dormant"}>Dormant (not open to join)</option>
+            </select>
+          </label>
+          <button class="btn btn--primary" type="submit">Save page details</button>
+          <p id="details-status" role="status"></p>
+        </form>
+      </section>
+
+      <section class="edit-section" id="std-aims-domain">
+        <h2><span aria-hidden="true">🔒</span> Aims and domain</h2>
+        {aimsDomain.approved ? (
+          <p class="meta">Agreed and approved. {aimsDomain.pending && "A change is waiting for approval."}</p>
+        ) : aimsDomain.pending ? (
+          <p class="meta">Written and waiting for approval.</p>
+        ) : (
+          <p class="meta">Not written yet. Every circle needs its Aims and Domain.</p>
+        )}
+        <p><a href={`${circleUrl}#aims-domain`}>Write or propose changes on the circle page →</a></p>
+        <p class="meta" id="std-tor">
+          On the circle page, Aims and Domain sit side by side with a link to the fuller Terms of Reference just below.
+          {tor && <> <a href={`/stewards/commons/${tor.id}`}>Open the Terms of Reference →</a></>}
+        </p>
+      </section>
+
+      <section class="edit-section" id="members">
+        <h2><span aria-hidden="true">🔒</span> Members &amp; roles</h2>
+        <p class="meta">Members & leads: add stewards, give named roles (Leader, Delegate, Facilitator, Secretary) and set term end dates.</p>
+        <CircleRolesManager
+          slug={circle.slug}
+          circleName={circle.name}
+          isCentral={isCentral}
+          members={allMembers}
+          stewards={stewards}
+        />
+      </section>
+
+      <section class="edit-section" id="std-meetings">
+        <h2><span aria-hidden="true">🔒</span> Meetings &amp; events · Meeting notes</h2>
+        <div class="pair">
+          <div>
+            <h3>Meetings &amp; events</h3>
+            <p class="meta">The circle’s upcoming events show on its page. Add a meeting from the Events page and pick this circle.</p>
+            <p><a href="/stewards/events">Go to Events →</a></p>
+          </div>
+          <div>
+            <h3>Meeting notes</h3>
+            <p class="soon">Coming soon: notes made for each meeting from a template (roadmap Phase 7).</p>
+          </div>
         </div>
-      </fieldset>
-      <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
-      <label>
-        Status
-        <select name="status">
-          <option value="active" selected={circle.status === "active"}>Active (open to join requests)</option>
-          <option value="dormant" selected={circle.status === "dormant"}>Dormant (not open to join)</option>
-        </select>
-      </label>
-      <button class="btn btn--primary" type="submit">Save page</button>
-      <p id="details-status" role="status"></p>
-    </form>
-  </section>
+      </section>
 
-  <section class="edit-section" id="members">
-    <h2>Members & leads</h2>
-    <CircleRolesManager
-      slug={circle.slug}
-      circleName={circle.name}
-      isCentral={isCentral}
-      members={allMembers}
-      stewards={stewards}
-    />
-  </section>
+      <section class="edit-section" id="std-agenda-decisions">
+        <h2><span aria-hidden="true">🔒</span> Agenda · Decision log</h2>
+        <div class="pair">
+          <div>
+            <h3>Agenda</h3>
+            <p class="soon">Coming soon: the circle’s agenda, sorted by importance and urgency (roadmap Phase 8).</p>
+          </div>
+          <div>
+            <h3>Decision log</h3>
+            <p class="meta">Members log decisions on the circle page.</p>
+            <p><a href={`${circleUrl}#decisions`}>Go to the Decision log →</a></p>
+          </div>
+        </div>
+      </section>
 
-  {isAdmin && !isCentral && (
-    <section class="edit-section" id="parent">
-      <h2>Parent circle</h2>
-      <p class="meta">Which circle this one is part of. Circles without one count as part of Central Circle. Only admins can change this.</p>
-      <form id="parent-form" class="parent-row">
-        <select name="parentId" aria-label="Parent circle">
-          <option value="" selected={family.parentIsDefault}>Central Circle (default)</option>
-          {parentOptions.filter((c) => c.slug !== "central").map((c) => (
-            <option value={c.id} selected={!family.parentIsDefault && family.parent?.id === c.id}>
-              {c.name}{c.status === "dormant" ? " (dormant)" : ""}
-            </option>
-          ))}
-        </select>
-        <button class="btn btn--quiet" type="submit">Save parent</button>
-      </form>
-      <p id="parent-status" role="status"></p>
-    </section>
-  )}
+      {isAdmin && !isCentral ? (
+        <section class="edit-section" id="parent">
+          <h2><span aria-hidden="true">🔒</span> Parent circle</h2>
+          <p class="meta">Shown small, just under the circle’s name. Which circle this one is part of. Circles without one count as part of Central Circle. Only admins can change this.</p>
+          <form id="parent-form" class="parent-row">
+            <select name="parentId" aria-label="Parent circle">
+              <option value="" selected={family.parentIsDefault}>Central Circle (default)</option>
+              {parentOptions.filter((c) => c.slug !== "central").map((c) => (
+                <option value={c.id} selected={!family.parentIsDefault && family.parent?.id === c.id}>
+                  {c.name}{c.status === "dormant" ? " (dormant)" : ""}
+                </option>
+              ))}
+            </select>
+            <button class="btn btn--quiet" type="submit">Save parent</button>
+          </form>
+          <p id="parent-status" role="status"></p>
+        </section>
+      ) : (
+        <section class="edit-section" id="parent">
+          <h2><span aria-hidden="true">🔒</span> Parent circle</h2>
+          <p class="meta">
+            {isCentral
+              ? "Central Circle is the top circle; it has no parent."
+              : `Part of ${family.parent?.name ?? "Central Circle"}. An admin can change this.`}
+          </p>
+        </section>
+      )}
 
-  <p><a class="btn btn--accent" href={`/stewards/circles/${circle.slug}`}>View circle page</a></p>
+      {added.length > 0 && <h2 class="added-heading">Added elements</h2>}
+      {added.map((e) => {
+        const row = elements.get(e.key)!;
+        return (
+          <section class="edit-section element-section" id={`el-${e.key}`}>
+            <div class="element-head">
+              <h2>{e.label}</h2>
+              <button type="button" class="btn btn--quiet" data-remove-element={e.key} data-label={e.label}>Remove</button>
+            </div>
+            {e.kind === "soon" ? (
+              <p class="soon">Coming soon (roadmap {e.comingIn}). It shows on the circle page as “Coming soon” until then.</p>
+            ) : (
+              <form class="stack element-form" data-element-form={e.key} data-kind={e.kind}>
+                {e.kind === "welcome" && (
+                  <label>
+                    Welcome note (shown under the title)
+                    <span class="meta">{e.help}</span>
+                    <textarea name="text" rows="4" maxlength="4000">{circle.welcome_note}</textarea>
+                  </label>
+                )}
+                {e.kind === "date" && (
+                  <label>
+                    <span class="meta">{e.help}</span>
+                    <input type="date" name="date" value={row.value_date ?? ""} />
+                    {row.value_date && <span class="meta">Currently {formatElementDate(row.value_date)}</span>}
+                  </label>
+                )}
+                {e.kind === "text" && (
+                  <RichTextEditor name="html" label={e.label} help={e.help} value={row.body_html} />
+                )}
+                <div class="element-actions">
+                  <button class="btn btn--primary" type="submit">Save {e.label}</button>
+                  {row.updated_by_name && (
+                    <span class="meta">Last saved by {row.updated_by_name} on {row.updated_at.slice(0, 10)}</span>
+                  )}
+                </div>
+                <p class="form-status" data-element-status role="status"></p>
+              </form>
+            )}
+          </section>
+        );
+      })}
+
+      <p><a class="btn btn--accent" href={circleUrl}>View circle page</a></p>
+    </div>
+  </div>
 </Base>
 
 <style>
@@ -213,6 +374,216 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     align-items: center;
   }
 
+  .edit-layout {
+    display: grid;
+    grid-template-columns: 15rem 1fr;
+    gap: var(--space-8);
+    align-items: start;
+  }
+
+  @media (max-width: 52rem) {
+    .edit-layout {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .element-menu {
+    position: sticky;
+    top: var(--space-4);
+    max-height: calc(100vh - 2 * var(--space-4));
+    overflow-y: auto;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-4);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 52rem) {
+    .element-menu {
+      position: static;
+      max-height: none;
+    }
+  }
+
+  .element-menu h2 {
+    font-size: var(--text-md);
+    margin: 0 0 var(--space-2);
+  }
+
+  .element-menu h3 {
+    font-size: var(--text-xs, 0.75rem);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--color-muted);
+    margin: var(--space-4) 0 var(--space-1);
+  }
+
+  .element-menu__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.15rem;
+  }
+
+  .element-menu__list a,
+  .add-element {
+    display: flex;
+    gap: var(--space-2);
+    align-items: baseline;
+    width: 100%;
+    text-align: left;
+    padding: 0.25rem var(--space-2);
+    border-radius: var(--radius-sm);
+    color: var(--color-ink-soft);
+    text-decoration: none;
+    font: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .element-menu__list a:hover,
+  .element-menu__list a:focus-visible,
+  .add-element:hover,
+  .add-element:focus-visible {
+    background: var(--color-surface-subtle);
+    color: var(--color-ink);
+  }
+
+  .menu-help {
+    color: var(--color-muted);
+    font-size: var(--text-xs, 0.75rem);
+    margin: 0 0 var(--space-2);
+  }
+
+  .order-item {
+    display: grid;
+    gap: 0.1rem;
+    padding-bottom: 0.25rem;
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .order-controls {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+    padding-left: var(--space-2);
+  }
+
+  .order-btn {
+    font: inherit;
+    font-size: 0.8rem;
+    line-height: 1;
+    padding: 0.15rem 0.4rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    background: none;
+    cursor: pointer;
+  }
+
+  .order-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .beside-toggle {
+    display: inline-flex;
+    gap: 0.25rem;
+    align-items: center;
+    font-size: 0.75rem;
+    color: var(--color-muted);
+    margin-left: auto;
+  }
+
+  .order-item.is-beside > a::before {
+    content: "↳ ";
+    color: var(--color-muted);
+  }
+
+  .fixed-where {
+    display: block;
+    width: 100%;
+    font-size: 0.7rem;
+    color: var(--color-muted);
+  }
+
+  .element-menu__list a .fixed-where {
+    margin-left: 1.1rem;
+  }
+
+  .element-menu__list li:has(.fixed-where) a {
+    flex-wrap: wrap;
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: var(--space-6);
+  }
+
+  .pair h3 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-md);
+  }
+
+  .lock {
+    font-size: 0.75em;
+  }
+
+  .add-element span[aria-hidden] {
+    font-weight: 700;
+  }
+
+  .soon-tag {
+    margin-left: auto;
+    font-size: 0.7rem;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+
+  .soon {
+    color: var(--color-muted);
+    font-style: italic;
+  }
+
+  .added-heading {
+    margin: 0 0 var(--space-4);
+  }
+
+  .element-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+
+  .element-head h2 {
+    margin: 0;
+  }
+
+  .element-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    align-items: center;
+  }
+
+  .edit-main section[id],
+  .edit-main label[id] {
+    scroll-margin-top: var(--space-6);
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
   .module-fieldset {
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
@@ -260,16 +631,133 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
         slug,
         name: data.get("name"),
         description: data.get("description"),
-        welcomeNote: data.get("welcomeNote"),
         howToJoin: data.get("howToJoin"),
         resourcesBlurb: data.get("resourcesBlurb"),
-        enabledModules: data.getAll("modules").map(String),
         colorToken: data.get("colorToken"),
         status: data.get("status"),
       }),
     });
     const json = await res.json();
     detailsStatus.textContent = res.ok ? "Saved." : (json.error ?? "Something went wrong.");
+  });
+
+  // Optional elements (Roadmap 4.1): add, remove, save.
+  async function elementRequest(payload: Record<string, unknown>) {
+    const res = await fetch("/api/circles/elements", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, ...payload }),
+    });
+    const json = await res.json().catch(() => ({}));
+    return { ok: res.ok, error: (json as { error?: string }).error ?? "Something went wrong." };
+  }
+
+  function reloadAt(anchor: string) {
+    sessionStorage.setItem("circle-edit-scroll", anchor);
+    window.location.hash = anchor;
+    window.location.reload();
+  }
+
+  // After adding or removing an element, jump to it (the browser keeps the old scroll on reload).
+  const scrollTo = sessionStorage.getItem("circle-edit-scroll");
+  if (scrollTo) {
+    sessionStorage.removeItem("circle-edit-scroll");
+    document.getElementById(scrollTo)?.scrollIntoView();
+  }
+
+  // Page order and side by side (Q4.7): move with the arrows, tick "Beside"; saves straight away.
+  const orderList = document.querySelector<HTMLOListElement>("[data-element-order]");
+  const orderStatus = document.querySelector<HTMLElement>("[data-order-status]");
+
+  function refreshOrderControls() {
+    if (!orderList) return;
+    const items = [...orderList.querySelectorAll<HTMLLIElement>(".order-item")];
+    items.forEach((li, i) => {
+      li.querySelector<HTMLButtonElement>('[data-move="up"]')!.disabled = i === 0;
+      li.querySelector<HTMLButtonElement>('[data-move="down"]')!.disabled = i === items.length - 1;
+      const beside = li.querySelector<HTMLInputElement>("[data-beside]");
+      if (beside) {
+        // An add-on can only sit beside another add-on (standard pairs keep their own row).
+        const above = items[i - 1];
+        const allowed = !!above && above.dataset.canBeside === "1";
+        beside.disabled = !allowed;
+        if (!allowed) beside.checked = false;
+      }
+      li.classList.toggle("is-beside", !!beside?.checked);
+    });
+  }
+
+  async function saveOrder() {
+    if (!orderList) return;
+    const order = [...orderList.querySelectorAll<HTMLLIElement>(".order-item")].map((li) => ({
+      key: li.dataset.unit,
+      beside: !!li.querySelector<HTMLInputElement>("[data-beside]")?.checked,
+    }));
+    if (orderStatus) orderStatus.textContent = "Saving order…";
+    const result = await elementRequest({ action: "order", order });
+    if (orderStatus) orderStatus.textContent = result.ok ? "Order saved. The circle page shows it." : result.error;
+  }
+
+  orderList?.addEventListener("click", (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-move]");
+    if (!btn) return;
+    const li = btn.closest<HTMLLIElement>(".order-item")!;
+    if (btn.dataset.move === "up" && li.previousElementSibling) {
+      li.parentElement!.insertBefore(li, li.previousElementSibling);
+    } else if (btn.dataset.move === "down" && li.nextElementSibling) {
+      li.parentElement!.insertBefore(li.nextElementSibling, li);
+    } else return;
+    refreshOrderControls();
+    btn.focus();
+    saveOrder();
+  });
+  orderList?.addEventListener("change", (event) => {
+    if (!(event.target as HTMLElement).matches("[data-beside]")) return;
+    refreshOrderControls();
+    saveOrder();
+  });
+  refreshOrderControls();
+
+  const menuStatus = document.querySelector<HTMLElement>("[data-menu-status]");
+  document.querySelectorAll<HTMLButtonElement>("[data-add-element]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.addElement!;
+      btn.disabled = true;
+      if (menuStatus) menuStatus.textContent = "Adding…";
+      const result = await elementRequest({ action: "add", key });
+      if (result.ok) return reloadAt(`el-${key}`);
+      btn.disabled = false;
+      if (menuStatus) menuStatus.textContent = result.error;
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-element]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.removeElement!;
+      if (!window.confirm(`Remove “${btn.dataset.label}” from the circle page? Its text is kept if you add it again later.`)) return;
+      btn.disabled = true;
+      const result = await elementRequest({ action: "remove", key });
+      if (result.ok) return reloadAt("details");
+      btn.disabled = false;
+      window.alert(result.error);
+    });
+  });
+
+  document.querySelectorAll<HTMLFormElement>("[data-element-form]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const statusEl = form.querySelector<HTMLElement>("[data-element-status]");
+      const data = new FormData(form);
+      if (statusEl) statusEl.textContent = "Saving…";
+      const result = await elementRequest({
+        action: "save",
+        key: form.dataset.elementForm,
+        html: data.get("html") ?? undefined,
+        text: data.get("text") ?? undefined,
+        date: data.get("date") ?? undefined,
+      });
+      if (statusEl) statusEl.textContent = result.ok ? "Saved. It shows on the circle page." : result.error;
+    });
   });
 
   async function membersRequest(payload: Record<string, unknown>, statusEl: HTMLElement | null) {

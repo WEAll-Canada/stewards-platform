@@ -7,6 +7,7 @@ import RichTextEditor from "../../../components/RichTextEditor.astro";
 import WeAllCircle from "../../../components/WeAllCircle.astro";
 import { resolveAvatarSrc } from "../../../lib/avatars";
 import { currentUser, hasRole } from "../../../lib/auth";
+import { formatElementDate, layoutRows, optionalElement, orderedUnits, reviewIsDue } from "../../../lib/circle-elements";
 import { NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../../../lib/circle-roles";
 import {
   aimsDomainApproverCircle,
@@ -17,6 +18,7 @@ import {
   getCoreResource,
   listActiveStewardsSimple,
   listCircleDecisions,
+  listCircleElements,
   listCircleMembers,
   listEventsForUser,
   listProfileCards,
@@ -56,9 +58,27 @@ const endedTerms = canEdit
 const inviteCandidates = canContribute
   ? (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id))
   : [];
-const enabledModules = new Set(
-  (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
-);
+// Sociocratic elements (Roadmap Phase 4, Q4.1, Q4.7). Standard clusters are on every circle:
+// Aims and domain (with the ToR link below), Meetings & events beside Meeting notes, Agenda beside
+// Decision log, and Resources. Optional add-ons show once added (Welcome included, Q4.5), in the
+// order the circle chose; add-ons can sit side by side. Parent circle sits under the name.
+const elements = await listCircleElements(circle.id);
+const showWelcome = elements.has("welcome") && circle.welcome_note.trim() !== "";
+const addOnVisible = (key: string) => {
+  const e = optionalElement(key);
+  const row = elements.get(key);
+  if (!e || !row) return false;
+  if (key === "welcome") return showWelcome || canEdit;
+  // Empty add-ons only show to people who can fill them in.
+  return canEdit || e.kind === "soon" || (e.kind === "date" ? !!row.value_date : row.body_html.trim() !== "");
+};
+const units = orderedUnits(elements).filter((u) => u.locked || addOnVisible(u.key));
+// Units sharing a row sit side by side: each gets a share of the 6-column grid (Q4.7).
+const spanOf = new Map(layoutRows(units).flatMap((row) => row.map((u) => [u.key, 6 / row.length] as const)));
+const span = (key: string) => spanOf.get(key) ?? 6;
+const unitId = (key: string) =>
+  ({ welcome: "welcome", aims_domain: "aims-domain", meetings: "meetings", agenda_decisions: "agenda-decisions", resources: "resources" })[key] ??
+  `el-${key}`;
 const relatedEvents = (await listEventsForUser(user.id))
   .filter((e) => e.circle_name === circle.name)
   .slice(0, 5);
@@ -91,14 +111,14 @@ const showAdPending = !!aimsDomain.pending && (canContribute || canApproveAd);
 const adDraft = aimsDomain.pending ?? aimsDomain.approved;
 const shortDate = (iso: string | null) => (iso ? formatTermDate(iso.slice(0, 10)) : "");
 
-// "On this page" jump links (Roadmap 3.3), built from the sections that are switched on.
-const toc = [
-  circle.welcome_note.trim() ? { id: "welcome", label: "Welcome" } : null,
-  { id: "aims-domain", label: "Aims & Domain" },
-  enabledModules.has("events") ? { id: "events", label: "Events" } : null,
-  enabledModules.has("resources") ? { id: "resources", label: "Resources" } : null,
-  enabledModules.has("decisions") ? { id: "decisions", label: "Decision log" } : null,
-].filter((t): t is { id: string; label: string } => t !== null);
+// "On this page" jump links (Roadmap 3.3), in page order.
+const toc = units
+  .filter((u) => u.key !== "welcome" || showWelcome)
+  .map((u) => ({
+    id: unitId(u.key),
+    label: u.key === "welcome" ? "Welcome" : u.key === "aims_domain" ? "Aims & Domain" : u.label,
+  }));
+const soonNote = (what: string) => `Coming soon: ${what}.`;
 ---
 <Base title={circle.name} active="circles" user={user}>
   <CirclesSubnav active={circle.slug} myCircles={myCircles} />
@@ -112,19 +132,18 @@ const toc = [
           <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit`}>Edit page</a>
         )}
       </div>
+      {family.parent && (
+        <p class="parent-line">Part of: <a href={`/stewards/circles/${family.parent.slug}`}>{family.parent.name}</a></p>
+      )}
       <p class="lede">{circle.description}</p>
       <p class="meta">
         {circle.member_count} members
         {circle.status === "dormant" && " · dormant"}
         {myRoleText && ` · you are ${/^[AEIOU]/.test(myRoleText) ? "an" : "a"} ${myRoleText}`}
       </p>
-      {(family.parent || family.children.length > 0) && (
+      {family.children.length > 0 && (
         <p class="family">
-          {family.parent && (
-            <span>Part of: <a href={`/stewards/circles/${family.parent.slug}`}>{family.parent.name}</a></span>
-          )}
-          {family.parent && family.children.length > 0 && <span aria-hidden="true"> · </span>}
-          {family.children.length > 0 && (
+          {(
             <span>
               Sub-circles:{" "}
               {family.children.map((c, i) => (
@@ -190,7 +209,7 @@ const toc = [
 
   <div class="circle-layout">
     <aside class="circle-side">
-      {enabledModules.has("members") && (
+      {(
         <section class="circle-section" id="members" aria-labelledby="members-heading">
           <h2 id="members-heading">Members</h2>
           {memberRows.length === 0 ? (
@@ -269,22 +288,24 @@ const toc = [
     </aside>
 
     <div class="circle-main">
-      {circle.welcome_note.trim() ? (
-        <section class="circle-section circle-welcome" id="welcome" aria-labelledby="welcome-heading">
-          <h2 id="welcome-heading">Welcome</h2>
-          <p class="welcome">{circle.welcome_note}</p>
-        </section>
-      ) : (
-        canEdit && (
-          <section class="circle-section circle-welcome circle-welcome--empty">
-            <p class="meta">
-              No welcome statement yet.{" "}
-              <a href={`/stewards/circles/${circle.slug}/edit`}>Add one</a> to greet visitors to this page.
-            </p>
-          </section>
-        )
-      )}
-
+      {units.map((u) =>
+            u.key === "welcome" ? (
+        <>
+          {showWelcome ? (
+            <section class="circle-section circle-welcome" id="welcome" aria-labelledby="welcome-heading" data-span={span(u.key)}>
+              <h2 id="welcome-heading">Welcome</h2>
+              <p class="welcome">{circle.welcome_note}</p>
+            </section>
+          ) : (
+            <section class="circle-section circle-welcome circle-welcome--empty" id="welcome" data-span={span(u.key)}>
+              <p class="meta">
+                No welcome statement yet.{" "}
+                <a href={`/stewards/circles/${circle.slug}/edit#el-welcome`}>Add one</a> to greet visitors to this page.
+              </p>
+            </section>
+          )}
+        </>
+            ) : u.key === "aims_domain" ? (
       <section class="circle-section aims-domain" id="aims-domain" aria-labelledby="aims-domain-heading">
         <div class="section-head">
           <h2 id="aims-domain-heading">Aims &amp; Domain</h2>
@@ -361,11 +382,16 @@ const toc = [
             {aimsDomain.declined.review_note ? `: “${aimsDomain.declined.review_note}”` : "."}
           </p>
         )}
+        {tor && (
+          <p class="tor-link tor-link--under-ad">
+            <a href={`/stewards/commons/${tor.id}`}>Read the full Terms of Reference →</a>
+          </p>
+        )}
       </section>
-
-      {enabledModules.has("events") && (
+            ) : u.key === "meetings" ? (
+              <div class="cluster" id="meetings" data-span="6">
         <section class="circle-section" id="events" aria-labelledby="events-heading">
-          <h2 id="events-heading">Upcoming in this circle</h2>
+          <h2 id="events-heading">Meetings &amp; events</h2>
           {relatedEvents.length === 0 ? (
             <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
           ) : (
@@ -382,23 +408,17 @@ const toc = [
             </ul>
           )}
         </section>
-      )}
-
-      {enabledModules.has("resources") && (
-        <section class="circle-section" id="resources" aria-label="Resources">
-          {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
-          {canContribute ? (
-            <CircleResources circle={circle} userId={user.id} canReview={canEdit} toolbar={true} />
-          ) : (
-            <>
-              <h2>Resources</h2>
-              <p class="note">This circle’s resources are shared with its members.</p>
-            </>
-          )}
-        </section>
-      )}
-
-      {enabledModules.has("decisions") && (
+      <section class="circle-section circle-soon" id="meeting-notes" aria-labelledby="meeting-notes-heading">
+        <h2 id="meeting-notes-heading">Meeting notes</h2>
+        <p class="meta">{soonNote("notes for each meeting, made from the circle’s template")}</p>
+      </section>
+              </div>
+            ) : u.key === "agenda_decisions" ? (
+              <div class="cluster" id="agenda-decisions" data-span="6">
+      <section class="circle-section circle-soon" id="agenda" aria-labelledby="agenda-heading">
+        <h2 id="agenda-heading">Agenda</h2>
+        <p class="meta">{soonNote("the circle’s agenda, sorted by importance and urgency")}</p>
+      </section>
         <section class="circle-section" id="decisions" aria-labelledby="decisions-heading">
           <h2 id="decisions-heading">Decision log</h2>
           {decisions.length === 0 ? (
@@ -427,6 +447,55 @@ const toc = [
             </form>
           )}
         </section>
+              </div>
+            ) : u.key === "resources" ? (
+        <section class="circle-section" id="resources" aria-label="Resources">
+          {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
+          {canContribute ? (
+            <CircleResources circle={circle} userId={user.id} canReview={canEdit} toolbar={true} />
+          ) : (
+            <>
+              <h2>Resources</h2>
+              <p class="note">This circle’s resources are shared with its members.</p>
+            </>
+          )}
+        </section>
+            ) : (
+        (() => {
+          const e = optionalElement(u.key)!;
+          const row = elements.get(u.key)!;
+          return e.kind === "soon" ? (
+            <section class="circle-section circle-soon" id={`el-${e.key}`} aria-labelledby={`el-${e.key}-heading`} data-span={span(u.key)}>
+              <h2 id={`el-${e.key}-heading`}>{e.label}</h2>
+              <p class="meta">{soonNote(e.help.replace(/\.$/, "").toLowerCase())}</p>
+            </section>
+          ) : (
+        <section class="circle-section circle-element" id={`el-${e.key}`} aria-labelledby={`el-${e.key}-heading`} data-span={span(u.key)}>
+          <div class="section-head">
+            <h2 id={`el-${e.key}-heading`}>{e.label}</h2>
+            {canEdit && (
+              <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit#el-${e.key}`}>Edit</a>
+            )}
+          </div>
+          <p class="ad-help">{e.help}</p>
+          {e.kind === "date" ? (
+            row.value_date ? (
+              <p class:list={["review-date", { "review-date--due": reviewIsDue(row.value_date) }]}>
+                {formatElementDate(row.value_date)}
+                {reviewIsDue(row.value_date) && " · review is due"}
+              </p>
+            ) : (
+              <p class="meta">No date set yet.</p>
+            )
+          ) : row.body_html.trim() ? (
+            <div class="rich-text" set:html={cleanRichText(row.body_html)} />
+          ) : (
+            <p class="meta">Not filled in yet.</p>
+          )}
+        </section>
+          );
+        })()
+            ),
       )}
     </div>
   </div>
@@ -827,6 +896,68 @@ const toc = [
     font-size: var(--text-sm);
     color: var(--color-muted);
     font-style: italic;
+  }
+
+  .parent-line {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-xs, 0.75rem);
+    color: var(--color-muted);
+  }
+
+  .parent-line a {
+    color: inherit;
+  }
+
+  /* Page sections in the order the circle chose; add-ons can share a row (Q4.7). */
+  .circle-main {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    column-gap: var(--space-6);
+    align-items: start;
+  }
+
+  .circle-main > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .circle-main > [data-span="3"] {
+    grid-column: span 3;
+  }
+
+  .circle-main > [data-span="2"] {
+    grid-column: span 2;
+  }
+
+  @media (max-width: 48rem) {
+    .circle-main > [data-span] {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .cluster {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    gap: var(--space-6);
+    align-items: start;
+  }
+
+  .tor-link--under-ad {
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-sm);
+  }
+
+  .review-date {
+    font-weight: 700;
+    margin: 0;
+  }
+
+  .review-date--due {
+    color: var(--color-warn, #9a5b00);
+  }
+
+  .circle-soon h2 {
+    color: var(--color-muted);
   }
 
   .rich-text {

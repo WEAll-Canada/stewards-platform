@@ -34,7 +34,7 @@ export const POST: APIRoute = async ({ request }) => {
   const result = await updateCircleDetails(circle.id, {
     name: String(body.name ?? ""),
     description: String(body.description ?? ""),
-    welcomeNote: String(body.welcomeNote ?? ""),
+    welcomeNote: body.welcomeNote !== undefined ? String(body.welcomeNote) : undefined,
     resourcesBlurb: String(body.resourcesBlurb ?? ""),
     howToJoin: body.howToJoin !== undefined ? String(body.howToJoin) : undefined,
     enabledModules,

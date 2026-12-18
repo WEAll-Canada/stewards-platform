@@ -2299,7 +2299,8 @@ export async function updateCircleDetails(
   input: {
     name: string;
     description: string;
-    welcomeNote: string;
+    /** Leave out to keep the current welcome note (it's edited as an element on the Edit page). */
+    welcomeNote?: string;
     resourcesBlurb: string;
     howToJoin?: string;
     enabledModules?: string[];
@@ -2335,7 +2336,7 @@ export async function updateCircleDetails(
 
   const result = await env.DB.prepare(
     `UPDATE circles
-     SET name = ?, description = ?, welcome_note = ?, resources_blurb = ?,
+     SET name = ?, description = ?, welcome_note = COALESCE(?, welcome_note), resources_blurb = ?,
          how_to_join = COALESCE(?, how_to_join),
          enabled_modules = COALESCE(?, enabled_modules),
          setup_completed = COALESCE(?, setup_completed),
@@ -2345,7 +2346,7 @@ export async function updateCircleDetails(
     .bind(
       name.slice(0, 120),
       input.description.trim().slice(0, 1000),
-      input.welcomeNote.trim().slice(0, 4000),
+      input.welcomeNote !== undefined ? input.welcomeNote.trim().slice(0, 4000) : null,
       input.resourcesBlurb.trim().slice(0, 1000),
       input.howToJoin !== undefined ? input.howToJoin.trim().slice(0, 4000) : null,
       modulesStr,
@@ -3348,6 +3349,131 @@ export async function listPendingAimsDomainFor(viewer: {
   } catch {
     return [];
   }
+}
+
+// ---------------------------------------------------------------------------
+// Optional circle elements (Roadmap Phase 4; Q4.1, Q4.5, Q4.6). The list of elements is in
+// src/lib/circle-elements.ts; callers check the key and permissions (named roles or admins).
+
+export type CircleElementRow = {
+  element_key: string;
+  body_html: string;
+  value_date: string | null;
+  updated_at: string;
+  updated_by_name: string | null;
+  position: number | null;
+  beside_previous: number;
+};
+
+/**
+ * The optional elements a circle has added (not removed), plus saved positions of its standard
+ * clusters (Q4.7), keyed by element key.
+ */
+export async function listCircleElements(circleId: number): Promise<Map<string, CircleElementRow>> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT e.element_key, e.body_html, e.value_date, e.updated_at, e.position, e.beside_previous,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS updated_by_name
+       FROM circle_elements e
+       LEFT JOIN users u ON u.id = e.updated_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE e.circle_id = ? AND e.removed_at IS NULL`,
+    )
+      .bind(circleId)
+      .all<CircleElementRow>();
+    return new Map(results.map((r) => [r.element_key, r]));
+  } catch {
+    // Before migration 0029: no optional elements yet.
+    return new Map();
+  }
+}
+
+/**
+ * Add an optional element (or bring back one that was removed, with its old text). If the circle
+ * has chosen an order, it goes at the end of the page; it can then be moved.
+ */
+export async function addCircleElement(circleId: number, key: string, actorId: number): Promise<void> {
+  const now = nowIso();
+  const last = await env.DB.prepare(
+    `SELECT MAX(position) AS pos FROM circle_elements WHERE circle_id = ? AND removed_at IS NULL`,
+  )
+    .bind(circleId)
+    .first<{ pos: number | null }>();
+  const position = last?.pos != null ? last.pos + 1 : null;
+  await env.DB.prepare(
+    `INSERT INTO circle_elements (circle_id, element_key, added_at, updated_by, updated_at, position)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (circle_id, element_key) DO UPDATE SET
+       removed_at = NULL, added_at = excluded.added_at, position = excluded.position, beside_previous = 0`,
+  )
+    .bind(circleId, key, now, actorId, now, position)
+    .run();
+}
+
+/**
+ * Save the order of a circle page's sections (Q4.7). `items` is every section in page order;
+ * callers check the keys. Standard clusters get a row the first time.
+ */
+export async function saveCircleLayout(
+  circleId: number,
+  items: { key: string; beside: boolean }[],
+  actorId: number,
+): Promise<void> {
+  const now = nowIso();
+  await env.DB.batch(
+    items.map((item, index) =>
+      env.DB.prepare(
+        `INSERT INTO circle_elements (circle_id, element_key, position, beside_previous, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (circle_id, element_key) DO UPDATE SET
+           position = excluded.position, beside_previous = excluded.beside_previous`,
+      ).bind(circleId, item.key, index + 1, item.beside ? 1 : 0, actorId, now),
+    ),
+  );
+}
+
+/** Remove an optional element from the circle page. Its text is kept in case it's added again. */
+export async function removeCircleElement(circleId: number, key: string): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `UPDATE circle_elements SET removed_at = ? WHERE circle_id = ? AND element_key = ? AND removed_at IS NULL`,
+  )
+    .bind(nowIso(), circleId, key)
+    .run();
+  return !!res.meta.changes;
+}
+
+/**
+ * Save an optional element's content (adds it if it wasn't added yet). `bodyHtml` must already be
+ * cleaned. The Welcome statement's text is saved in circles.welcome_note.
+ */
+export async function saveCircleElement(input: {
+  circleId: number;
+  key: string;
+  bodyHtml?: string;
+  valueDate?: string | null;
+  welcomeText?: string;
+  actorId: number;
+}): Promise<void> {
+  const now = nowIso();
+  const statements = [
+    env.DB.prepare(
+      `INSERT INTO circle_elements (circle_id, element_key, body_html, value_date, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (circle_id, element_key) DO UPDATE SET
+         body_html = excluded.body_html, value_date = excluded.value_date,
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at, removed_at = NULL`,
+    ).bind(input.circleId, input.key, input.bodyHtml ?? "", input.valueDate ?? null, input.actorId, now),
+  ];
+  if (input.welcomeText !== undefined) {
+    statements.push(
+      env.DB.prepare(`UPDATE circles SET welcome_note = ?, updated_at = ? WHERE id = ?`).bind(
+        input.welcomeText.trim().slice(0, 4000),
+        now,
+        input.circleId,
+      ),
+    );
+  }
+  await env.DB.batch(statements);
 }
 
 /** Set (or clear) a circle's parent. Admins only (checked in the API route). Refuses loops. */
