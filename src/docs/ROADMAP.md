@@ -59,7 +59,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 2 | Circle roles, Central Circle, admin Circles tabs | ✅ done 2026-12-18, staging yes (2a and 2b) |
 | 3 | Circles list cards and circle page redesign | ✅ done 2026-12-18: 3a staging yes (3.1–3.3, 3.6–3.8, one Leader per circle); 3b (3.4 Aims & Domain, 3.5 layout) staging yes |
 | 4 | New-circle process and sociocratic elements menu | ✅ done 2026-12-18: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes; 4b (4.3–4.6, meeting notes templates Q4.8–Q4.10) staging yes |
-| 5 | Events overhaul: types, approvals, pods, calendar | 🔄 in progress: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes 2026-12-18; 5b (5.4 pods, 5.8 pod filter) staging yes 2026-12-18; 5c next (5.7 subscribe, 5.10 reminders, event editing with "this one or all") |
+| 5 | Events overhaul: types, approvals, pods, calendar | ✅ done 2026-12-18: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes; 5b (5.4 pods, 5.8 pod filter) staging yes; 5c (5.7 subscribe, 5.10 reminders, editing with "this one or all", pause and cancel, Q5.9–Q5.12) staging yes |
 | 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
 | 7 | Meeting notes generated from events | ☐ not started |
 | 8 | Agenda, decision log and polls | ☐ not started |
@@ -234,12 +234,12 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
   - The events page gets a **Pods** tab: list of approved pods, each with its loose meetings, and "Start a pod".
   - New tables `pods` and `pod_members` (indexed).
   - ❓Q5.3, Q5.4, Q5.7, Q5.8 *(Built 2026-12-18 in 5b: Pods tab with Start a pod, Join / Leave, admin Approve / Decline and Turn into a circle; pod meetings approved by the starter or an admin.)*
-- [x] **5.5 Repeating events:** weekly / every 2 weeks / monthly, with an end date. Editing asks "this one or all". ❓Q5.5 *(Built 2026-12-18 in 5a at Rebecca's request. Events can't be edited yet at all, so "this one or all" comes when event editing is added.)*
+- [x] **5.5 Repeating events:** weekly / every 2 weeks / monthly, with an end date. Editing asks "this one or all". ❓Q5.5 *(Built 2026-12-18 in 5a at Rebecca's request. Events can't be edited yet at all, so "this one or all" comes when event editing is added.) Editing with "this one or all", plus Pause and Cancel (Q5.9–Q5.11), built 2026-12-18 in 5c.*
 - [x] **5.6 Add to Google Calendar** button on each event (a pre-filled Google link; the per-event .ics download for Apple/Outlook).
-- [ ] **5.7 Subscribe to the calendar:** a private per-person feed URL (`webcal://`) built from the existing `.ics` code (`src/lib/ics.ts`, `/api/events/calendar`), using a secret token per steward. It respects visibility.
+- [x] **5.7 Subscribe to the calendar:** a private per-person feed URL (`webcal://`) built from the existing `.ics` code (`src/lib/ics.ts`, `/api/events/calendar`), using a secret token per steward. It respects visibility. *(Built 2026-12-18 in 5c: "Subscribe to my calendar" on the Events page, with Copy, Apple/Outlook and Google buttons and "make a new link".)*
 - [x] **5.8 Filters** on the events page: by circle, type, pod, and "my RSVPs". *(5a: circle, type and my RSVPs; 5b: pod.)*
 - [x] **5.9 RSVP from the dashboard** events panel without leaving the page (existing TODO item; tick it off there too).
-- [ ] **5.10 Reminders / invites / follow-ups:** on-site notifications now. Emailed reminders once the email service is live (Phase 11). ❓Q5.6
+- [x] **5.10 Reminders / invites / follow-ups:** on-site notifications now. Emailed reminders once the email service is live (Phase 11). ❓Q5.6 *(Built 2026-12-18 in 5c: bell in the top menu and a Reminders panel on the Dashboard; 1 day and 1 hour before for "going", a follow-up after, and notices when an event changes, pauses or is cancelled. Emailed reminders wait for Phase 11.)*
 
 ❓ Checkpoints for Phase 5
 - **Q5.1** Do you want sub-labels within the three types (Presentation, Tea chat, External event…), or just the three types?
@@ -487,3 +487,7 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q5.6 · On-site reminders 1 day and 1 hour before for people who RSVP'd "going", plus a follow-up after the meeting (link to the notes once Phase 7 makes them).
 - 2026-12-18 · Q5.7 · Pod meetings are approved by the pod's starter or a site admin; their own pod meetings go up straight away (like a circle's Leader).
 - 2026-12-18 · Q5.8 (Rebecca, after seeing 5b) · Anyone can add meetings to a pod, not just its members; they still wait for the pod's starter or an admin to approve them (Q5.7).
+- 2026-12-18 · Q5.9 · Events can be edited by the person who added them plus anyone who could approve them (admins, the circle's named roles, the pod's starter).
+- 2026-12-18 · Q5.10 · When a regular steward edits their own approved event, the change goes up straight away (recorded in the activity log); no re-approval.
+- 2026-12-18 · Q5.11 · The same people can cancel an event (this one or all): it stays on the list marked "Cancelled" for a week after cancelling, then is deleted entirely. There is also a Pause for events that aren't cancelled but aren't currently scheduled: a paused event shows as "Paused", takes no RSVPs, sends no reminders, leaves the calendar feed, and can be resumed (this one or all).
+- 2026-12-18 · Q5.12 · Reminders and follow-ups show in a Reminders panel on the Dashboard and behind a bell with a count in the top menu. People who RSVP'd also get a notice when an event's time or place changes, or it is paused or cancelled.

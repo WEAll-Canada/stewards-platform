@@ -985,6 +985,7 @@ export async function listNextOpenEventByCircle(
      WHERE circle_id IS NOT NULL
        AND visibility IN ('stewards', 'public')
        AND status = 'approved'
+       AND paused_at IS NULL AND cancelled_at IS NULL
        AND starts_at >= ?
      ORDER BY starts_at ASC, id ASC`,
   )
@@ -3806,6 +3807,12 @@ export type EventRow = {
   pod_name: string | null;
   circle_name: string | null;
   circle_color_token: string | null;
+  /** Paused (Q5.11): on hold; no RSVPs, reminders or calendar feed. */
+  paused_at: string | null;
+  /** Cancelled (Q5.11): shown as "Cancelled" for a week, then deleted. */
+  cancelled_at: string | null;
+  /** 1 if the viewer may edit, pause or cancel it (Q5.9). */
+  can_manage: number;
   rsvp: string | null;
   going_count: number;
   interested_count: number;
@@ -3813,27 +3820,32 @@ export type EventRow = {
   going_names: string[];
 };
 
-export async function listEventsForUser(userId: number): Promise<EventRow[]> {
+export async function listEventsForUser(userId: number, isAdmin = false): Promise<EventRow[]> {
+  await purgeCancelledEvents();
   const { results } = await env.DB.prepare(
     `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
             e.event_type, e.sub_label, e.status, e.circle_id, e.created_by,
             e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
             c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
+            e.paused_at, e.cancelled_at,
+            (?3 = 1 OR e.created_by = ?1
+              OR e.circle_id IN (SELECT circle_id FROM circle_role_assignments WHERE user_id = ?1)
+              OR e.pod_id IN (SELECT id FROM pods WHERE created_by = ?1)) AS can_manage,
             (SELECT COUNT(*) FROM event_rsvps g WHERE g.event_id = e.id AND g.status = 'going') AS going_count,
             (SELECT COUNT(*) FROM event_rsvps i WHERE i.event_id = e.id AND i.status = 'interested') AS interested_count,
             (SELECT COUNT(*) FROM event_rsvps m WHERE m.event_id = e.id AND m.status = 'maybe') AS maybe_count
      FROM events e
      LEFT JOIN circles c ON c.id = e.circle_id
      LEFT JOIN pods pd ON pd.id = e.pod_id
-     LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.user_id = ?
+     LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.user_id = ?1
      WHERE e.status = 'approved'
        AND (e.visibility IN ('public', 'stewards')
         OR (e.visibility = 'circle' AND e.circle_id IN (
-              SELECT circle_id FROM circle_members WHERE user_id = ?
+              SELECT circle_id FROM circle_members WHERE user_id = ?2
             )))
      ORDER BY e.starts_at ASC`,
   )
-    .bind(userId, userId)
+    .bind(userId, userId, isAdmin ? 1 : 0)
     .all<Omit<EventRow, "going_names"> & { going_count: number; interested_count: number; maybe_count: number }>();
 
   const events: EventRow[] = [];
@@ -4000,6 +4012,8 @@ export type EventReviewRow = {
   repeat_until: string | null;
   pod_id: number | null;
   pod_name: string | null;
+  paused_at: string | null;
+  cancelled_at: string | null;
   /** Meetings in this series that share this status (1 for a one-off event). */
   series_count: number;
 };
@@ -4009,6 +4023,7 @@ const EVENT_REVIEW_SELECT = `
          e.event_type, e.sub_label, e.status, e.circle_id, c.name AS circle_name,
          e.created_by, COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name, e.created_at,
          e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
+         e.paused_at, e.cancelled_at,
          CASE WHEN e.series_id IS NULL THEN 1 ELSE
            (SELECT COUNT(*) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status) END AS series_count
   FROM events e
@@ -4027,7 +4042,7 @@ export async function getEventById(id: number): Promise<EventReviewRow | null> {
 export async function userCanSeeEvent(eventId: number, userId: number): Promise<boolean> {
   const row = await env.DB.prepare(
     `SELECT 1 AS ok FROM events e
-     WHERE e.id = ? AND e.status = 'approved'
+     WHERE e.id = ? AND e.status = 'approved' AND e.paused_at IS NULL AND e.cancelled_at IS NULL
        AND (e.visibility IN ('public', 'stewards')
          OR (e.visibility = 'circle' AND e.circle_id IN (
                SELECT circle_id FROM circle_members WHERE user_id = ?)))`,
@@ -4118,6 +4133,330 @@ export async function upsertRsvp(
   )
     .bind(eventId, userId, status)
     .run();
+}
+
+// ---------------------------------------------------------------------------
+// Roadmap Phase 5c: editing, pausing and cancelling events (5.5 "this one or all", Q5.9–Q5.11),
+// on-site reminders and notices (5.10, Q5.6, Q5.12) and the private calendar feed (5.7).
+
+/** Cancelled events stay on the list for this long, then are deleted (Q5.11). */
+export const CANCELLED_KEEP_DAYS = 7;
+
+/** Delete events cancelled more than a week ago (their RSVPs and notices go with them). */
+export async function purgeCancelledEvents(): Promise<void> {
+  try {
+    const cutoff = new Date(Date.now() - CANCELLED_KEEP_DAYS * 86400000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    await env.DB.prepare(`DELETE FROM events WHERE cancelled_at IS NOT NULL AND cancelled_at < ?`).bind(cutoff).run();
+  } catch {
+    // Before the 5c migration is applied there's nothing to purge.
+  }
+}
+
+/** Who may edit, pause or cancel an event (Q5.9): its creator, or anyone who could approve it. */
+export async function canManageEvent(
+  event: Pick<EventReviewRow, "created_by" | "circle_id" | "pod_id">,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<boolean> {
+  if (event.created_by === viewer.id) return true;
+  return canApproveEvent(event.circle_id, viewer, event.pod_id);
+}
+
+export type EventScope = "one" | "all";
+
+/**
+ * The meetings an action applies to: just this one, or ("all") this one plus every meeting of
+ * its series that hasn't ended yet. Past meetings are never changed.
+ */
+async function eventTargets(event: Pick<EventReviewRow, "id" | "series_id">, scope: EventScope): Promise<EventReviewRow[]> {
+  if (scope === "one" || !event.series_id) {
+    const one = await getEventById(event.id);
+    return one ? [one] : [];
+  }
+  const { results } = await env.DB.prepare(
+    `${EVENT_REVIEW_SELECT}
+     WHERE e.series_id = ?1 AND (e.id = ?2 OR COALESCE(e.ends_at, e.starts_at) >= ?3)
+     ORDER BY e.starts_at ASC`,
+  )
+    .bind(event.series_id, event.id, nowIso())
+    .all<EventReviewRow>();
+  return results;
+}
+
+/** People who RSVP'd (going, interested or maybe) to any of these events, minus one person. */
+async function eventAttendeeIds(eventIds: number[], exceptUserId: number): Promise<number[]> {
+  if (eventIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT user_id FROM event_rsvps
+     WHERE event_id IN (SELECT value FROM json_each(?1)) AND status != 'cancelled' AND user_id != ?2`,
+  )
+    .bind(JSON.stringify(eventIds), exceptUserId)
+    .all<{ user_id: number }>();
+  return results.map((r) => r.user_id);
+}
+
+async function addNotifications(
+  userIds: number[],
+  n: { kind: string; eventId: number | null; message: string; href: string },
+): Promise<void> {
+  if (userIds.length === 0) return;
+  await env.DB.batch(
+    userIds.map((uid) =>
+      env.DB.prepare(
+        `INSERT INTO notifications (user_id, kind, event_id, message, href) VALUES (?, ?, ?, ?, ?)`,
+      ).bind(uid, n.kind, n.eventId, n.message.slice(0, 300), n.href),
+    ),
+  );
+}
+
+function shortWhen(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+/**
+ * Edit an event (Q5.9, Q5.10). "all" applies to this and every later meeting of its series:
+ * text fields are copied, and the times move by the same amount as this meeting's did.
+ * Permission is checked in the API route. If the circle changes to one the editor can't approve
+ * for, the meetings go back to waiting for approval.
+ */
+export async function updateEvent(input: {
+  event: EventReviewRow;
+  scope: EventScope;
+  title: string;
+  description: string;
+  startsAt: string;
+  endsAt: string | null;
+  location: string;
+  visibility: "public" | "stewards" | "circle";
+  eventType: "internal" | "external" | "loose";
+  subLabel: string;
+  circleId: number | null;
+  actor: { id: number; isAdmin: boolean };
+}): Promise<{ count: number; status: string }> {
+  const { event } = input;
+  const targets = await eventTargets(event, input.scope);
+  const shift = Date.parse(input.startsAt) - Date.parse(event.starts_at);
+  const length = input.endsAt ? Date.parse(input.endsAt) - Date.parse(input.startsAt) : null;
+  const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const backToWaiting =
+    input.circleId !== event.circle_id && !(await canApproveEvent(input.circleId, input.actor, event.pod_id));
+  const statusOf = (t: EventReviewRow) => (backToWaiting && t.status === "approved" ? "pending" : t.status);
+  const now = nowIso();
+  await env.DB.batch(
+    targets.map((t) => {
+      const start = t.id === event.id ? Date.parse(input.startsAt) : Date.parse(t.starts_at) + shift;
+      return env.DB.prepare(
+        `UPDATE events SET title = ?, description = ?, starts_at = ?, ends_at = ?, location = ?, visibility = ?,
+                           event_type = ?, sub_label = ?, circle_id = ?, status = ?, updated_at = ?
+         WHERE id = ?`,
+      ).bind(
+        input.title,
+        input.description,
+        iso(start),
+        length === null ? null : iso(start + length),
+        input.location,
+        input.visibility,
+        input.eventType,
+        input.subLabel,
+        input.circleId,
+        statusOf(t),
+        now,
+        t.id,
+      );
+    }),
+  );
+  // Tell people who RSVP'd when the time or place changed (Q5.12).
+  const moved = shift !== 0 || (input.endsAt ?? "") !== (event.ends_at ?? "") || input.location !== event.location;
+  if (moved && event.status === "approved") {
+    const who = await eventAttendeeIds(targets.map((t) => t.id), input.actor.id);
+    const many = targets.length > 1 ? " (all upcoming meetings)" : "";
+    await addNotifications(who, {
+      kind: "event_changed",
+      eventId: event.id,
+      message: `${input.title}${many} changed: now ${shortWhen(input.startsAt)}${input.location ? ` · ${input.location}` : ""}.`,
+      href: `/stewards/events#event-${event.id}`,
+    });
+  }
+  await logActivity({
+    actorId: input.actor.id,
+    action: "event_edited",
+    subjectType: "event",
+    subjectId: String(event.id),
+    detail: targets.length > 1 ? `${input.title} (${targets.length} meetings)` : input.title,
+  });
+  return { count: targets.length, status: backToWaiting && event.status === "approved" ? "pending" : event.status };
+}
+
+/**
+ * Pause / resume or cancel / restore an event (Q5.11), this one or all upcoming in its series.
+ * Permission is checked in the API route. People who RSVP'd get a notice when it's paused or cancelled.
+ */
+export async function setEventState(input: {
+  event: EventReviewRow;
+  scope: EventScope;
+  action: "pause" | "resume" | "cancel" | "restore";
+  actor: { id: number; isAdmin: boolean };
+}): Promise<number> {
+  const targets = await eventTargets(input.event, input.scope);
+  const ids = targets.map((t) => t.id);
+  if (ids.length === 0) return 0;
+  const now = nowIso();
+  const column = input.action === "pause" || input.action === "resume" ? "paused_at" : "cancelled_at";
+  const value = input.action === "pause" || input.action === "cancel" ? now : null;
+  await env.DB.prepare(
+    `UPDATE events SET ${column} = ?1, updated_at = ?2 WHERE id IN (SELECT value FROM json_each(?3))`,
+  )
+    .bind(value, now, JSON.stringify(ids))
+    .run();
+
+  if ((input.action === "pause" || input.action === "cancel") && input.event.status === "approved") {
+    const who = await eventAttendeeIds(ids, input.actor.id);
+    const many = ids.length > 1 ? " (all upcoming meetings)" : "";
+    const what = input.action === "pause" ? "is paused for now" : "was cancelled";
+    await addNotifications(who, {
+      kind: input.action === "pause" ? "event_paused" : "event_cancelled",
+      eventId: input.event.id,
+      message: `${input.event.title}${many} ${what} (was ${shortWhen(input.event.starts_at)}).`,
+      href: `/stewards/events#event-${input.event.id}`,
+    });
+  }
+  await logActivity({
+    actorId: input.actor.id,
+    action: `event_${input.action === "pause" ? "paused" : input.action === "resume" ? "resumed" : input.action === "cancel" ? "cancelled" : "restored"}`,
+    subjectType: "event",
+    subjectId: String(input.event.id),
+    detail: ids.length > 1 ? `${input.event.title} (${ids.length} meetings)` : input.event.title,
+  });
+  return ids.length;
+}
+
+export type NotificationRow = {
+  id: number;
+  kind: string;
+  event_id: number | null;
+  message: string;
+  href: string;
+  created_at: string;
+  read_at: string | null;
+};
+
+/**
+ * Add any reminders that are now due for this person (Q5.6): 1 day and 1 hour before events they
+ * RSVP'd "going" to, and a follow-up in the 3 days after one ends. Each is added once (dedupe_key).
+ */
+export async function syncEventReminders(userId: number, now = new Date()): Promise<void> {
+  const at = (ms: number) => new Date(now.getTime() + ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const nowS = at(0);
+  const in1h = at(3600000);
+  const in24h = at(86400000);
+  const ago3d = at(-3 * 86400000);
+  const going = `FROM event_rsvps r JOIN events e ON e.id = r.event_id
+                 LEFT JOIN circles c ON c.id = e.circle_id
+                 WHERE r.user_id = ?1 AND r.status = 'going' AND e.status = 'approved'
+                   AND e.paused_at IS NULL AND e.cancelled_at IS NULL`;
+  const when = `substr(e.starts_at, 1, 10) || ' ' || substr(e.starts_at, 12, 5) || ' UTC'`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+       SELECT ?1, 'reminder_day', e.id, 'Tomorrow: ' || e.title || ' · ' || ${when}, '/stewards/events#event-' || e.id,
+              'reminder_day:' || e.id
+       ${going} AND e.starts_at > ?3 AND e.starts_at <= ?4`,
+    ).bind(userId, nowS, in1h, in24h),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+       SELECT ?1, 'reminder_hour', e.id, 'Starting within the hour: ' || e.title || ' · ' || ${when},
+              '/stewards/events#event-' || e.id, 'reminder_hour:' || e.id
+       ${going} AND e.starts_at > ?2 AND e.starts_at <= ?3`,
+    ).bind(userId, nowS, in1h),
+    // Follow-up after the meeting. Meeting notes made from events (Phase 7) will be linked here.
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+       SELECT ?1, 'follow_up', e.id,
+              'How did ' || e.title || ' go? ' || CASE WHEN c.slug IS NOT NULL
+                THEN 'Find its notes on the ' || c.name || ' page.' ELSE 'See what''s coming next.' END,
+              CASE WHEN c.slug IS NOT NULL THEN '/stewards/circles/' || c.slug ELSE '/stewards/events' END,
+              'follow_up:' || e.id
+       ${going} AND COALESCE(e.ends_at, e.starts_at) <= ?2 AND COALESCE(e.ends_at, e.starts_at) > ?5`,
+    ).bind(userId, nowS, in1h, in24h, ago3d),
+  ]);
+}
+
+/** Recent notifications for the bell and the Dashboard (adds any reminders now due first). */
+export async function getNotificationSummary(
+  userId: number,
+  limit = 8,
+): Promise<{ unread: number; items: NotificationRow[] }> {
+  try {
+    await syncEventReminders(userId);
+    const { results } = await env.DB.prepare(
+      `SELECT id, kind, event_id, message, href, created_at, read_at
+       FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+    )
+      .bind(userId, limit)
+      .all<NotificationRow>();
+    const unread =
+      (
+        await env.DB.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL`)
+          .bind(userId)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    return { unread, items: results };
+  } catch {
+    return { unread: 0, items: [] };
+  }
+}
+
+/** Mark one notification (or, with no id, all of them) as read for this person. */
+export async function markNotificationsRead(userId: number, id: number | null): Promise<void> {
+  if (id === null) {
+    await env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL`)
+      .bind(nowIso(), userId)
+      .run();
+    return;
+  }
+  await env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL`)
+    .bind(nowIso(), id, userId)
+    .run();
+}
+
+function newFeedToken(): string {
+  return `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+}
+
+/** This person's private calendar feed token (5.7), made the first time it's asked for. */
+export async function getOrCreateCalendarToken(userId: number): Promise<string> {
+  await env.DB.prepare(`INSERT OR IGNORE INTO calendar_feed_tokens (user_id, token) VALUES (?, ?)`)
+    .bind(userId, newFeedToken())
+    .run();
+  const row = await env.DB.prepare(`SELECT token FROM calendar_feed_tokens WHERE user_id = ?`)
+    .bind(userId)
+    .first<{ token: string }>();
+  if (!row) throw new Error("Could not make a calendar link");
+  return row.token;
+}
+
+/** Replace the token, so the old feed link stops working. */
+export async function resetCalendarToken(userId: number): Promise<string> {
+  const token = newFeedToken();
+  await env.DB.prepare(
+    `INSERT INTO calendar_feed_tokens (user_id, token, created_at) VALUES (?1, ?2, ?3)
+     ON CONFLICT(user_id) DO UPDATE SET token = ?2, created_at = ?3`,
+  )
+    .bind(userId, token, nowIso())
+    .run();
+  await logActivity({ actorId: userId, action: "calendar_link_reset", subjectType: "user", subjectId: String(userId) });
+  return token;
+}
+
+/** The active steward a feed token belongs to, if any. */
+export async function getUserIdByCalendarToken(token: string): Promise<number | null> {
+  if (!/^[a-f0-9]{64}$/.test(token)) return null;
+  const row = await env.DB.prepare(
+    `SELECT u.id FROM calendar_feed_tokens t JOIN users u ON u.id = t.user_id
+     WHERE t.token = ? AND u.status = 'active'`,
+  )
+    .bind(token)
+    .first<{ id: number }>();
+  return row?.id ?? null;
 }
 
 // ---------------------------------------------------------------------------

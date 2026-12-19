@@ -7,6 +7,7 @@ import {
   getDashboardBundle,
   listEventApprovalQueue,
   countPendingPods,
+  getNotificationSummary,
   listEventsForUser,
   listPendingAimsDomainFor,
   listPendingCircleInvitationsForUser,
@@ -34,7 +35,10 @@ const pendingPods = isAdmin ? await countPendingPods() : 0;
 const dash = await getDashboardBundle(user.id, isAdmin);
 const nowMs = Date.now();
 const nowDate = new Date();
-const allUpcoming = allEvents.filter((e) => isUpcoming(e, nowMs));
+// Paused and cancelled events (Q5.11) stay on the Events page but not in the quick list here.
+const allUpcoming = allEvents.filter((e) => isUpcoming(e, nowMs) && !e.paused_at && !e.cancelled_at);
+// 5.10 / Q5.12: reminders, follow-ups and event notices.
+const reminders = await getNotificationSummary(user.id, 12);
 const showEventsMore = allUpcoming.length > 5;
 const upcomingEvents = allUpcoming.slice(0, 5);
 const attentionCount = dash.pendingApplications + dash.pendingCircleJoins;
@@ -366,6 +370,34 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
     </section>
 
     <aside class="events-rail" aria-labelledby="events-heading">
+      <section class="reminders" id="reminders" aria-labelledby="reminders-heading" data-reminders>
+        <div class="events-rail__head">
+          <h2 id="reminders-heading">Reminders</h2>
+          {reminders.unread > 0 && (
+            <button class="reminders__mark" type="button" data-bell-read-all>Mark all read</button>
+          )}
+        </div>
+        {reminders.items.length === 0 ? (
+          <p class="feed-empty">
+            Nothing yet. RSVP “Going” to an event and you’ll get a reminder a day and an hour before.
+          </p>
+        ) : (
+          <ul class="reminders__list">
+            {reminders.items.map((n) => (
+              <li>
+                <a
+                  href={n.href || "/stewards/events"}
+                  class:list={["reminders__item", `reminders__item--${n.kind}`, { "is-unread": !n.read_at }]}
+                  data-notification-id={n.id}
+                >
+                  {n.message}
+                  <span class="reminders__when">{n.created_at.slice(0, 10)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <div class="events-rail__head">
         <h2 id="events-heading">Events</h2>
       </div>
@@ -434,6 +466,53 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
 </Base>
 
 <style>
+  .reminders {
+    margin-bottom: var(--space-6);
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .reminders__mark {
+    border: 0;
+    background: none;
+    color: var(--color-highlight);
+    font: inherit;
+    font-size: var(--text-xs);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .reminders__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .reminders__item {
+    display: block;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-subtle);
+    font-size: var(--text-sm);
+    color: var(--color-ink-soft);
+    text-decoration: none;
+  }
+
+  .reminders__item.is-unread {
+    color: var(--color-ink);
+    font-weight: 700;
+    border-left: 3px solid var(--color-hot);
+  }
+
+  .reminders__when {
+    display: block;
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--color-muted);
+  }
+
   .dash-intro {
     margin-bottom: var(--space-6);
     max-width: 42rem;

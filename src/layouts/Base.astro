@@ -1,6 +1,6 @@
 ---
 import type { StewardUser } from "../lib/db";
-import { listUserCircles, recordPageView } from "../lib/db";
+import { getNotificationSummary, listUserCircles, recordPageView } from "../lib/db";
 import "../styles/tokens.css";
 import "../styles/popup.css";
 import SiteHeader from "../components/SiteHeader.astro";
@@ -16,6 +16,8 @@ const { title, active, showHeader = true, user = null } = Astro.props;
 const fullTitle = title.includes("WeAll") ? title : `${title} · WeAll Canada Stewards`;
 const userCircles =
   user?.status === "active" ? await listUserCircles(user.id) : [];
+// 5.10: the bell's notices (adds reminders that are now due).
+const notifications = user?.status === "active" ? await getNotificationSummary(user.id) : null;
 
 // Festival-style page views: steward routes only; admin traffic excluded inside recordPageView.
 if (user?.status === "active") {
@@ -43,7 +45,7 @@ if (user?.status === "active") {
     <title>{fullTitle}</title>
   </head>
   <body>
-    {showHeader && <SiteHeader active={active} user={user} userCircles={userCircles} />}
+    {showHeader && <SiteHeader active={active} user={user} userCircles={userCircles} notifications={notifications} />}
     <main>
       <slot />
     </main>

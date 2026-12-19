@@ -34,7 +34,7 @@ if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
 
 const isAdmin = hasRole(user, "admin");
-const events = await listEventsForUser(user.id);
+const events = await listEventsForUser(user.id, isAdmin);
 const allCircles = await listCirclesForUser(user.id);
 // Stewards add events to circles they belong to; admins to any circle.
 const circles = isAdmin ? allCircles : allCircles.filter((c) => c.membership);
@@ -108,6 +108,7 @@ for (const e of events) {
       <h1>Events</h1>
       <p class="lede">What’s on now, what’s coming, and a month view for planning.</p>
       <p class="subscribe">
+        <button class="btn btn--accent" type="button" data-subscribe>Subscribe to my calendar</button>
         <a class="btn btn--quiet" href="/api/events/calendar">Download calendar (.ics)</a>
         <span class="meta">Each event also has its own “Add to Google Calendar” link.</span>
       </p>
@@ -393,6 +394,107 @@ for (const e of events) {
     )}
   </div>
 
+  <dialog id="subscribe-dialog" class="popup">
+    <div class="stack">
+      <h2>Subscribe to my calendar</h2>
+      <p class="meta">
+        Add this private link to your calendar app once, and the events you can see here keep showing up there,
+        including changes and cancellations. Calendar apps usually check for updates every few hours.
+      </p>
+      <label>
+        Your private calendar link
+        <input type="text" readonly data-feed-url value="Making your link…" />
+      </label>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="button" data-copy-feed>Copy link</button>
+        <a class="btn btn--accent" href="#" data-feed-webcal>Open in Apple / Outlook</a>
+        <a class="btn btn--accent" href="#" target="_blank" rel="noopener noreferrer" data-feed-google>Add to Google Calendar</a>
+      </div>
+      <p class="meta">
+        Keep this link to yourself: anyone with it can see your events. If it gets shared by mistake,{" "}
+        <button class="link-btn" type="button" data-reset-feed>make a new link</button>{" "}and the old one stops working.
+      </p>
+      <p role="status" data-feed-status></p>
+      <div class="dir-actions">
+        <button class="btn btn--quiet" type="button" data-close-dialog>Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="edit-event-dialog" class="popup">
+    <form id="edit-event-form" class="stack">
+      <h2>Edit event</h2>
+      <input type="hidden" name="eventId" />
+      <fieldset class="choice-group" data-scope-group hidden>
+        <legend>This is a repeating event. Change…</legend>
+        <label class="choice"><input type="radio" name="scope" value="one" checked /> <span>Only this meeting</span></label>
+        <label class="choice"><input type="radio" name="scope" value="all" /> <span>This and all upcoming meetings <span class="meta">(times move by the same amount)</span></span></label>
+      </fieldset>
+      <label>Title <input name="title" required maxlength="200" /></label>
+      <fieldset class="choice-group" data-edit-types>
+        <legend>Type of meeting</legend>
+        {EVENT_TYPES.map((t) => (
+          <label class="choice">
+            <input type="radio" name="eventType" value={t.value} required />
+            <span><strong>{t.label}</strong></span>
+          </label>
+        ))}
+      </fieldset>
+      <label>
+        Label (optional)
+        <select name="subLabel">
+          <option value="">None</option>
+          {EVENT_SUB_LABELS.map((t) => <option value={t.value}>{t.label}</option>)}
+        </select>
+      </label>
+      <fieldset class="choice-group">
+        <legend>Who can see it?</legend>
+        {EVENT_AUDIENCES.map((a) => (
+          <label class="choice">
+            <input type="radio" name="visibility" value={a.value} required />
+            <span>{a.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <label>
+        Circle
+        <select name="circleId">
+          <option value="">No circle (whole alliance)</option>
+          {circles.map((c) => <option value={c.id}>{c.name}</option>)}
+        </select>
+      </label>
+      <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
+      <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
+      <label>Location <input name="location" maxlength="200" /></label>
+      <label>Description <textarea name="description" rows="3" maxlength="4000"></textarea></label>
+      <p class="meta">People who RSVP’d get a notice if the time or place changes.</p>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="submit">Save changes</button>
+        <button class="btn btn--quiet" type="button" data-close-dialog>Cancel</button>
+      </div>
+      <p id="edit-event-status" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="event-action-dialog" class="popup">
+    <form id="event-action-form" class="stack">
+      <h2 data-action-title>Pause event</h2>
+      <p data-action-text></p>
+      <input type="hidden" name="eventId" />
+      <input type="hidden" name="action" />
+      <fieldset class="choice-group" data-scope-group hidden>
+        <legend>This is a repeating event. Apply to…</legend>
+        <label class="choice"><input type="radio" name="scope" value="one" checked /> <span>Only this meeting</span></label>
+        <label class="choice"><input type="radio" name="scope" value="all" /> <span>This and all upcoming meetings</span></label>
+      </fieldset>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="submit" data-action-confirm>Pause</button>
+        <button class="btn btn--quiet" type="button" data-close-dialog>Keep as is</button>
+      </div>
+      <p id="event-action-status" role="status"></p>
+    </form>
+  </dialog>
+
   <dialog id="start-pod-dialog" class="popup">
     <form id="start-pod-form" class="stack">
       <h2>Start a pod</h2>
@@ -542,6 +644,22 @@ for (const e of events) {
 </Base>
 
 <style>
+  .link-btn {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--color-highlight);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  [data-feed-url] {
+    width: 100%;
+    font-family: var(--font-mono, monospace);
+    font-size: var(--text-xs);
+  }
+
   .review-panel {
     margin-bottom: var(--space-8);
     padding: var(--space-5, 1.25rem);
@@ -1251,5 +1369,179 @@ for (const e of events) {
       return;
     }
     if (convertStatus) convertStatus.textContent = data.error ?? "Something went wrong.";
+  });
+  // Phase 5c (Q5.9–Q5.11): edit, pause / resume, cancel / restore, for one meeting or the whole series.
+  const editDialog = document.querySelector<HTMLDialogElement>("#edit-event-dialog");
+  const editForm = document.querySelector<HTMLFormElement>("#edit-event-form");
+  const editStatus = document.querySelector<HTMLParagraphElement>("#edit-event-status");
+  const actionDialog = document.querySelector<HTMLDialogElement>("#event-action-dialog");
+  const actionForm = document.querySelector<HTMLFormElement>("#event-action-form");
+  const actionStatus = document.querySelector<HTMLParagraphElement>("#event-action-status");
+  const toLocal = (iso: string | null) => (iso ? iso.slice(0, 16) : "");
+  const ACTION_TEXT: Record<string, { title: string; text: string; confirm: string }> = {
+    pause: {
+      title: "Pause this event?",
+      text: "It stays on the list marked “Paused”, with RSVPs and reminders off, until you resume it. People who RSVP’d get a notice.",
+      confirm: "Pause",
+    },
+    resume: { title: "Resume this event?", text: "It goes back to normal, with RSVPs and reminders on.", confirm: "Resume" },
+    cancel: {
+      title: "Cancel this event?",
+      text: "It shows as “Cancelled” for a week, then is deleted. People who RSVP’d get a notice. You can restore it during that week.",
+      confirm: "Cancel event",
+    },
+    restore: { title: "Restore this event?", text: "It goes back on the list as before.", confirm: "Restore" },
+  };
+  const setScope = (formEl: HTMLFormElement, series: boolean) => {
+    const group = formEl.querySelector<HTMLElement>("[data-scope-group]");
+    if (group) group.hidden = !series;
+    const one = formEl.querySelector<HTMLInputElement>('input[name="scope"][value="one"]');
+    if (one) one.checked = true;
+  };
+  const postManage = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/events/manage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  document.querySelectorAll<HTMLElement>(".event-item[data-event]").forEach((row) => {
+    const data = JSON.parse(row.dataset.event ?? "{}");
+    row.querySelectorAll<HTMLButtonElement>(".manage-btn").forEach((button) => {
+      button.addEventListener("click", () => {
+        const action = button.dataset.manageAction ?? "";
+        if (action === "edit") {
+          if (!editForm || !editDialog) return;
+          const el = (name: string) => editForm.elements.namedItem(name) as HTMLInputElement;
+          el("eventId").value = String(data.id);
+          el("title").value = data.title ?? "";
+          el("location").value = data.location ?? "";
+          (editForm.elements.namedItem("description") as HTMLTextAreaElement).value = data.description ?? "";
+          el("startsAt").value = toLocal(data.startsAt);
+          el("endsAt").value = toLocal(data.endsAt);
+          (editForm.elements.namedItem("subLabel") as HTMLSelectElement).value = data.subLabel ?? "";
+          const circle = editForm.elements.namedItem("circleId") as HTMLSelectElement;
+          if (data.circleId && ![...circle.options].some((o) => o.value === String(data.circleId))) {
+            circle.add(new Option(data.circleName ?? "This circle", String(data.circleId)));
+          }
+          circle.value = data.circleId ? String(data.circleId) : "";
+          editForm.querySelectorAll<HTMLInputElement>('input[name="eventType"]').forEach((r) => {
+            r.checked = r.value === data.eventType;
+            r.disabled = Boolean(data.podId) && r.value !== "loose";
+          });
+          editForm.querySelectorAll<HTMLInputElement>('input[name="visibility"]').forEach((r) => {
+            r.checked = r.value === data.visibility;
+          });
+          setScope(editForm, data.series);
+          if (editStatus) editStatus.textContent = "";
+          editDialog.showModal();
+          return;
+        }
+        if (!actionForm || !actionDialog) return;
+        const words = ACTION_TEXT[action];
+        (actionForm.elements.namedItem("eventId") as HTMLInputElement).value = String(data.id);
+        (actionForm.elements.namedItem("action") as HTMLInputElement).value = action;
+        actionForm.querySelector("[data-action-title]")!.textContent = words.title;
+        actionForm.querySelector("[data-action-text]")!.textContent = `${data.title}: ${words.text}`;
+        actionForm.querySelector("[data-action-confirm]")!.textContent = words.confirm;
+        setScope(actionForm, data.series);
+        if (actionStatus) actionStatus.textContent = "";
+        actionDialog.showModal();
+      });
+    });
+  });
+
+  editForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (editStatus) editStatus.textContent = "Saving…";
+    const f = new FormData(editForm);
+    const { res, data } = await postManage({
+      action: "edit",
+      eventId: Number(f.get("eventId")),
+      scope: f.get("scope") ?? "one",
+      title: f.get("title"),
+      startsAt: toIso(String(f.get("startsAt") ?? "")),
+      endsAt: toIso(String(f.get("endsAt") ?? "")) || null,
+      location: f.get("location"),
+      description: f.get("description"),
+      visibility: f.get("visibility"),
+      eventType: f.get("eventType") ?? "loose",
+      subLabel: f.get("subLabel") ?? "",
+      circleId: f.get("circleId") || null,
+    });
+    if (res.ok) {
+      if (data.status === "pending" && editStatus) {
+        editStatus.textContent = "Saved. Because it moved to another circle, it’s waiting for approval again.";
+        setTimeout(() => location.reload(), 1500);
+        return;
+      }
+      location.reload();
+      return;
+    }
+    if (editStatus) editStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  actionForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (actionStatus) actionStatus.textContent = "Saving…";
+    const f = new FormData(actionForm);
+    const { res, data } = await postManage({
+      action: f.get("action"),
+      eventId: Number(f.get("eventId")),
+      scope: f.get("scope") ?? "one",
+    });
+    if (res.ok) {
+      location.reload();
+      return;
+    }
+    if (actionStatus) actionStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  // 5.7: private calendar subscription link.
+  const subDialog = document.querySelector<HTMLDialogElement>("#subscribe-dialog");
+  const feedInput = subDialog?.querySelector<HTMLInputElement>("[data-feed-url]");
+  const feedStatus = subDialog?.querySelector<HTMLElement>("[data-feed-status]");
+  const showFeed = (d: { url: string; webcal: string }) => {
+    if (feedInput) feedInput.value = d.webcal;
+    subDialog?.querySelector<HTMLAnchorElement>("[data-feed-webcal]")?.setAttribute("href", d.webcal);
+    subDialog
+      ?.querySelector<HTMLAnchorElement>("[data-feed-google]")
+      ?.setAttribute("href", `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(d.webcal)}`);
+  };
+  const loadFeed = async (reset: boolean) => {
+    const res = await fetch("/api/events/feed-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reset }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (feedStatus) feedStatus.textContent = data.error ?? "Something went wrong.";
+      return;
+    }
+    showFeed(data);
+    if (feedStatus) feedStatus.textContent = reset ? "New link made. The old one no longer works." : "";
+  };
+  document.querySelector<HTMLButtonElement>("[data-subscribe]")?.addEventListener("click", () => {
+    subDialog?.showModal();
+    void loadFeed(false);
+  });
+  subDialog?.querySelector<HTMLButtonElement>("[data-copy-feed]")?.addEventListener("click", async () => {
+    if (!feedInput) return;
+    try {
+      await navigator.clipboard.writeText(feedInput.value);
+      if (feedStatus) feedStatus.textContent = "Copied.";
+    } catch {
+      feedInput.select();
+      if (feedStatus) feedStatus.textContent = "Select the link and copy it.";
+    }
+  });
+  subDialog?.querySelector<HTMLButtonElement>("[data-reset-feed]")?.addEventListener("click", () => {
+    if (confirm("Make a new link? Calendars using the old link will stop updating until you add the new one.")) {
+      void loadFeed(true);
+    }
   });
 </script>

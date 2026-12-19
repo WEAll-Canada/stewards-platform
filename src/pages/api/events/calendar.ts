@@ -11,7 +11,7 @@ export const GET: APIRoute = async ({ request, url }) => {
   }
 
   const onlyId = url.searchParams.get("id");
-  let events = await listEventsForUser(user.id);
+  let events = (await listEventsForUser(user.id)).filter((e) => !e.paused_at);
   if (onlyId) {
     events = events.filter((e) => String(e.id) === onlyId);
     if (events.length === 0) return new Response("Event not found.", { status: 404 });
@@ -24,6 +24,7 @@ export const GET: APIRoute = async ({ request, url }) => {
       starts_at: e.starts_at,
       ends_at: e.ends_at,
       location: e.location,
+      cancelled: Boolean(e.cancelled_at),
     })),
   );
 

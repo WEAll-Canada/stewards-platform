@@ -1,15 +1,17 @@
 ---
 import { canUseEmail } from "../lib/auth";
-import type { StewardUser } from "../lib/db";
+import type { NotificationRow, StewardUser } from "../lib/db";
 import WeAllCircle from "./WeAllCircle.astro";
+import NotificationBell from "./NotificationBell.astro";
 
 interface Props {
   active?: string;
   user?: StewardUser | null;
   userCircles?: { id: number; slug: string; name: string; color_token: string; role: string }[];
+  notifications?: { unread: number; items: NotificationRow[] } | null;
 }
 
-const { active, user = null, userCircles = [] } = Astro.props;
+const { active, user = null, userCircles = [], notifications = null } = Astro.props;
 const isAdmin = user?.roles.includes("admin");
 const canEmail = isAdmin || (await canUseEmail(user ?? null));
 const brandHref = user?.status === "active" ? "/stewards/dashboard" : "/stewards";
@@ -95,6 +97,7 @@ const accountLabel = user?.display_name || user?.email || "Account";
       <nav class="site-header__nav" aria-label="Primary"></nav>
     )}
     <div class="site-header__actions">
+      {notifications && <NotificationBell unread={notifications.unread} items={notifications.items} />}
       {user ? (
         <div class="account-menu" data-account-menu>
           <button

@@ -86,7 +86,7 @@ const unitId = (key: string) =>
   ({ welcome: "welcome", aims_domain: "aims-domain", meetings: "meetings", agenda_decisions: "agenda-decisions", resources: "resources" })[key] ??
   `el-${key}`;
 const relatedEvents = (await listEventsForUser(user.id))
-  .filter((e) => e.circle_name === circle.name)
+  .filter((e) => e.circle_name === circle.name && !e.cancelled_at)
   .slice(0, 5);
 
 const variant = circle.color_token;
