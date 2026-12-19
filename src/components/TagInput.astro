@@ -1,7 +1,7 @@
 ---
 // Tag picker: type a tag and press Enter (or a comma) to add it as a chip.
 // Existing tags are offered as one-click suggestions. The chosen tags are sent
-// as a comma-separated hidden field (default name "tags").
+// as a comma-separated hidden field (default name "tags"). No limit on how many (Q6.5).
 interface Props {
   id: string;
   name?: string;
@@ -71,7 +71,6 @@ const offered = suggestions.filter((t) => !chosen.has(t.toLowerCase())).slice(0,
       const tag = raw.trim().replace(/\s+/g, " ").slice(0, 40);
       if (!tag) return;
       if (current().some((t) => t.toLowerCase() === tag.toLowerCase())) return;
-      if (current().length >= 12) return;
       const li = document.createElement("li");
       li.className = "tag-chip";
       li.dataset.tag = tag;

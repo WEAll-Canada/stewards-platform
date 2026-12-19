@@ -1,24 +1,24 @@
 import type { APIRoute } from "astro";
-import { circleAccess, notFound, signedInUser } from "../../../../lib/commons-access";
+import { canSeeResource, circleAccess, notFound, signedInUser } from "../../../../lib/commons-access";
 import { uploadTypeFor } from "../../../../lib/commons";
 import { getCommonsFile, getCommonsResource } from "../../../../lib/db";
 
 /**
- * Download an uploaded Commons file (circle members and admins only).
- * Only PDFs, plain text and common images open in the browser; everything else
+ * Download an uploaded Commons file. Circle members and admins can open the circle's files;
+ * any steward can open files shared with all stewards; anyone can open Public ones (Q6.3).
+ * PDFs, plain text, common images, audio and video open in the browser; everything else
  * downloads. Files are sandboxed so an uploaded file can't run code on this site.
  */
 export const GET: APIRoute = async ({ request, params, url }) => {
-  const user = await signedInUser(request);
-  if (user instanceof Response) return user;
-
   const row = await getCommonsResource(Number(params.id));
+  const isPublic = !!row && row.visibility === "public" && row.status === "approved";
+  if (!isPublic) {
+    const user = await signedInUser(request);
+    if (user instanceof Response) return user;
+    if (!row || !row.file_name) return notFound();
+    if (!canSeeResource(row, await circleAccess(user, row.circle_id))) return notFound();
+  }
   if (!row || !row.file_name) return notFound();
-  const access = await circleAccess(user, row.circle_id);
-  const visible =
-    access.canView &&
-    (row.status === "approved" || (row.status === "pending" && (access.canReview || row.created_by === user.id)));
-  if (!visible) return notFound();
 
   const file = await getCommonsFile(row.id);
   if (!file) return notFound();
@@ -30,7 +30,7 @@ export const GET: APIRoute = async ({ request, params, url }) => {
     "Content-Length": String(file.bytes.length),
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${file.fileName.replace(/"/g, "")}"`,
     "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "private, no-cache",
+    "Cache-Control": isPublic ? "public, max-age=300" : "private, no-cache",
   });
   // PDFs need the browser's own viewer; everything else is fully sandboxed.
   if (!file.fileName.toLowerCase().endsWith(".pdf")) {

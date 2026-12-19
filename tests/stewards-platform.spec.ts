@@ -1039,7 +1039,9 @@ test("commons shows circle tabs, built-in resources and the knowledge graph data
   expect(res.status()).toBe(200);
   const html = await res.text();
   expect(html).toContain("Resource Repository");
-  expect(html).toContain("ToR &amp; Decision Log");
+  // Q6.4: "ToR & Decision Log" is now a separate ToR and Decision Log; Meeting Notes is a folder.
+  expect(html).toContain("ToR");
+  expect(html).toContain("Decision Log");
   expect(html).toContain("Meeting Notes");
   expect(html).toContain('href="https://weallcanada.org/resources"');
   expect(html).toContain('id="commons-data"');

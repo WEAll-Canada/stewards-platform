@@ -1,6 +1,7 @@
 # Commons: resource repository
 
 Dec 15, 2026 · Covers the Commons rebuild (Commons page, circle-page resources, uploads, approvals, knowledge graph)
+Updated Dec 18, 2026 · Roadmap Phase 6a: folders, privacy levels, standard documents, pinning and sorting, types and icons read automatically, unlimited topic tags
 
 This document explains everything the Commons does, who can do what, how it looks and why, and how it is built. The first half is for everyone (stewards, circle leads, admins). The second half (from **How it's built**) is for whoever maintains the site.
 
@@ -14,6 +15,23 @@ The Commons is where each sociocracy circle keeps its shared resources: document
 
 ---
 
+## What's new in Phase 6a (Dec 18, 2026)
+
+- **Folders.** A circle's Commons holds **folders** and **single items** (a document written here, an uploaded file, or a link). Folders can sit inside folders. Opening a folder shows its contents with a breadcrumb trail (**All resources › Reading & references › Podcasts**); click any part of the trail to go back up. **New folder** sits next to **Add resource**. Members' new folders wait for approval like anything else they add; named roles' and admins' appear straight away. A folder's own page (**Folder details**) lists what's inside and lets you rename it, move it into another folder, or delete it (only once it's empty). Any item can be moved with the **Folder** choice in its Edit section.
+- **Privacy on every item** (chosen when adding, changeable in Edit):
+  - **Circle members only** (what everything was before, and still the default).
+  - **All stewards:** any steward can open it. It shows in the circle's own tab and also in **Central Circle's tab** under **Shared by other circles**, tagged with the circle's name. On the circle's page, stewards who aren't members see these items (and only these).
+  - **Public:** anyone with the link can read it without signing in, at `/commons/<id>`. The item's page shows the public link with a **Copy link** button. The public website can list them later from `/api/commons/public` (a JSON list).
+  - Folders have no privacy setting: they organise the circle's own view. Shared items appear to other stewards without folders.
+  - Only named roles and admins can change the privacy of a standard document.
+- **Central Circle's tab for everyone.** Every steward now has Central Circle's tab. Stewards outside Central see only Central's shared items plus what other circles share; Central's circle-only items stay with its members (decision Q6.6).
+- **Standard documents** (can be renamed, never deleted): **ToR**, **Agenda**, **Decision Log**, **Meeting Notes** (a folder), **Glossary & Contacts**, **Outputs Archive**. "ToR & Decision Log" became **ToR** (keeping its text) plus a separate **Decision Log**. Notes already written in Meeting Notes moved into a document called **Earlier meeting notes** inside the folder. The **Meeting notes templates** card now lives inside the Meeting Notes folder, and any document in that folder is treated as meeting notes ("Save these notes as a template", and "From meeting notes" reads them all).
+- **Pin and sort.** Named roles and admins can pin an item to the top of its folder (the pin button on the card, or **Pin to the top** on its page). Pinned items always come first. **Sort** offers Suggested (standard documents, then folders, then newest), Newest first, Name (A–Z) and Type; the choice is remembered on that computer.
+- **Types and icons are automatic** (decision Q6.5). Nobody picks a type: the site reads it from the file's extension or where a link points, and shows the matching icon in the card's corner and on the item's page. It recognises Google Docs, Sheets, Slides and Drive files; videos (YouTube, Vimeo and others); podcasts (Spotify episodes, Apple Podcasts and others); books (Open Library, Goodreads and others); PDFs; Word, spreadsheet and presentation files; images; audio; video; e-books; contact cards; archives; meeting notes; and folders. Anything else is a plain link or file.
+- **Any document or media file can be uploaded** (up to 10 MB). Programs, scripts and web pages are still refused because opening them could run code. Audio, video and images play or show right on the item's page.
+- **Topic tags have no limit.**
+- **Searching** looks through every folder at once; each match shows which folder it's in.
+
 ## Where to find it
 
 | Place | Address | What you see |
@@ -21,7 +39,9 @@ The Commons is where each sociocracy circle keeps its shared resources: document
 | Commons page | `/stewards/commons` | One tab per circle you belong to (admins see every active circle). |
 | A specific circle's tab | `/stewards/commons?circle=<slug>` (for example `?circle=policy`) | That circle's resources. |
 | A circle's own page | `/stewards/circles/<slug>` | The same resources view, under the circle's members and events. |
-| A single resource | `/stewards/commons/<id>` | Read, open/download, edit, rename, delete, approve or decline. |
+| A folder | `/stewards/commons?circle=<slug>&folder=<id>` (or `/stewards/circles/<slug>?folder=<id>#resources`) | What's in the folder, with a breadcrumb trail. |
+| A single resource | `/stewards/commons/<id>` | Read, open/download, edit, move, change privacy, pin, rename, delete, approve or decline. |
+| A Public resource | `/commons/<id>` | Anyone can read it, signed in or not. |
 
 The page heading is **Commons**, with **Resource Repository** as the subheading. The site's usual logo and menu sit above it, as on every page.
 
@@ -77,13 +97,14 @@ Each card shows a short preview, the title, who added it and when, and up to thr
 
 | Mark on the card | Meaning |
 | --- | --- |
-| 🔒 lock before the title | **Built-in resource.** Every circle gets it automatically. It can be renamed, but never deleted. |
-| ↗ arrow in the corner | **Hosted elsewhere** (for example Google Docs). Clicking opens it in a new tab. |
-| 📎 paperclip in the corner | **Uploaded file.** Hovering shows the type and size, for example "PDF · 1.2 MB". |
-| No corner mark | A document written on the site. |
+| 🔒 lock before the title | **Standard resource.** Every circle gets it automatically. It can be renamed, but never deleted. |
+| 📌 pin before the title | **Pinned** to the top by a named role or admin. |
+| Icon in the corner | **The item's type**, read automatically (folder, document, Google Doc, PDF, video, podcast, book…). Hovering says the type, and for files the size, for example "PDF — PDF · 1.2 MB". Links open in a new tab. |
+| "All stewards" or "Public" pill | Who else can see it. No pill means circle members only. |
+| Circle name with a coloured bar (Central's tab) | Shared by that circle. |
 | Dashed card outline | Pending (only in Pending approval). |
 
-The last tile, **Add resource**, has a dashed outline and a large +.
+The last tiles, **Add resource** and **New folder**, have a dashed outline.
 
 ### 5. Knowledge graph
 
@@ -93,13 +114,15 @@ See [Knowledge graph](#knowledge-graph).
 
 ## Built-in resources
 
-Every circle automatically gets these four, created the first time anyone opens the circle's Commons (existing circles got them when the change was installed):
+Every circle automatically gets these six standard resources, created the first time anyone opens the circle's Commons (existing circles got them when each change was installed):
 
 | Resource | Purpose |
 | --- | --- |
-| **ToR & Decision Log** | The circle's terms of reference, plus a running list of decisions. |
+| **ToR** | The circle's terms of reference. (Was "ToR & Decision Log" until Phase 6.) |
+| **Agenda** | Topics waiting for the next meetings. Filled in properly by Roadmap Phase 8. |
+| **Decision Log** | Decisions the circle has made. "Decision:" lines from meeting notes are suggested here. Phase 8 links it to the Agenda. |
+| **Meeting Notes** (folder) | Notes from each meeting (documents inside it), plus the circle's meeting notes templates. This is what "From meeting notes" reads. |
 | **Glossary & Contacts** | Shared terms, and the people and organizations the circle works with. |
-| **Meeting Notes** | Notes from circle meetings, newest first. This is what "From meeting notes" reads. |
 | **Outputs Archive** | Finished work the circle has produced. |
 
 Any member can edit their text. Only leads and admins can rename them. Nobody can delete them; the site refuses even if asked directly.
@@ -114,9 +137,12 @@ Click **Add resource**. The form asks:
 2. **How are you adding it?**
    - **Create it here.** Write the document on the site (up to 20,000 characters).
    - **Upload a file from your computer.** See [Uploaded files](#uploaded-files).
-   - **Link to a document elsewhere** (for example Google Docs). The address must start with `http://` or `https://`.
+   - **Link to something elsewhere** (Google Docs, a video, a podcast, a book…). The address must start with `http://` or `https://`.
 3. **Short description** (optional; shown as the card's preview)
-4. **Tags.** See [Tags](#tags).
+4. **Who can see it?** Circle members only (default), All stewards, or Public.
+5. **Tags.** See [Tags](#tags).
+
+It goes into the folder that's open (the form says where). The type and icon are worked out automatically.
 
 Members see a note that a circle lead will review their resource, and the button reads **Submit for review**. Leads and admins see **Add resource**, and their resource appears right away.
 
@@ -128,7 +154,7 @@ Members see a note that a circle lead will review their resource, and the button
 - Tags the circle already uses appear under the box as **+ tag** buttons. One click adds that tag. A suggestion disappears once it has been added.
 - The browser's own suggestion list also offers existing tags as you type.
 - Anything still typed in the box when you save is added as a tag too.
-- Up to 12 tags per resource, each up to 40 characters. Tags are matched without regard to capitals, so "AI" and "ai" count as the same tag.
+- No limit on how many topic tags a resource has; each can be up to 40 characters. Tags are matched without regard to capitals, so "AI" and "ai" count as the same tag.
 - Tags appear as blue outlined pills with a small ◆ diamond on cards and resource pages. On a resource page, clicking a tag shows the circle's resources with that tag.
 - Tags can be changed later in the resource's **Edit** section.
 
@@ -136,12 +162,12 @@ Members see a note that a circle lead will review their resource, and the button
 
 ## Uploaded files
 
-- **Allowed types:** PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), PowerPoint (`.ppt`, `.pptx`), OpenDocument (`.odt`, `.ods`, `.odp`), text (`.txt`, `.md`), CSV, and images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`). The type is judged by the file's extension, not by what the browser claims.
+- **Allowed types:** any document or media file (Phase 6a). Known types (PDF, Word, Excel, PowerPoint, OpenDocument, Pages/Numbers/Keynote, text, CSV, images, audio, video, e-books, contact cards, zip archives and more) get their own icon and label; anything else is offered as a plain download. **Programs, scripts and web pages** (`.exe`, `.sh`, `.js`, `.html` and similar) are refused. The type is judged by the file's extension, not by what the browser claims.
 - **Size limit:** 10 MB per file. Bigger files get a plain message suggesting a link to a copy elsewhere. The check happens in the browser first and again on the site.
-- **Opening vs downloading:** PDFs, text files and images can open in the browser (**Open file**). Every file has a **Download** button.
+- **Opening vs downloading:** PDFs, text files, common images, audio and video can open in the browser (**Open file**), and audio, video and images play or show on the item's page. Every file has a **Download** button.
 - **Search:** the words inside text and CSV files are kept so search can find them. The insides of PDFs and Office files are not searched (their title, description and tags are).
 - **Replacing a file:** not possible yet. Add a new resource and delete the old one.
-- **Safety:** only circle members (and admins) can download a circle's files. Files are sent with settings that stop browsers from running anything inside them, and web-page files (`.html`, `.svg`, scripts) can't be uploaded at all.
+- **Safety:** circle members (and admins) can download a circle's files; any steward can download files shared with all stewards; anyone can download Public files. Files are sent with settings that stop browsers from running anything inside them, SVG images only download (never open), and web pages and programs can't be uploaded at all.
 - **Where files are kept:** for now, in the site's own database, split into pieces under 1 MB each (a database row can hold about 2 MB). This is why the limit is 10 MB. See [Known limitations](#known-limitations-and-follow-ups).
 
 ---
@@ -325,6 +351,16 @@ Two new migrations. They run automatically on staging and production when the ch
 - `commons_files`: one row per uploaded file (`resource_id`, `file_name`, `content_type`, `size_bytes`, `chunk_count`).
 - `commons_file_chunks`: file bytes in pieces of at most 900,000 bytes (`resource_id`, `seq`, `data`).
 - Copies `knowledge_items` into the Central Circle, and `circle_resources` into their circles, as approved resources.
+
+**`migrations/0037_commons_structure.sql`** (Roadmap Phase 6a)
+
+- Adds to `commons_resources`: `parent_id` (the folder it sits in; NULL = top level), `is_folder` (1 for folders; the old `kind` CHECK can't take a new value), `visibility` (`circle` | `stewards` | `public`, default `circle`), `pinned_at` / `pinned_by`.
+- Indexes: `parent_id`, `(visibility, status)`, `(circle_id, is_folder)`.
+- Renames "ToR & Decision Log" to "ToR" (only where it still had that name), adds `decision_log` and `agenda` standard documents for every circle, moves any text in Meeting Notes into an "Earlier meeting notes" document inside it, and turns Meeting Notes into a folder.
+- Sample data: `seed/0030_commons_structure.sql` repeats that conversion for the preview's circles and adds a "Reading & references" folder with a "Podcasts" folder inside, an all-stewards item, a Public item (Policy's budget submission) and a pinned item.
+- New routes: `POST /api/commons/pin` (pin/unpin; named roles and admins), `GET /api/commons/public` (Public items as JSON, no sign-in), page `/commons/<id>` (Public items, no sign-in). `POST`/`PATCH /api/commons/resources` take `parentId`, `visibility` and `kind: "folder"`; `DELETE` refuses a folder that isn't empty.
+- Who can open an item is decided in one place: `canSeeResource` in `src/lib/commons-access.ts`. Types and icons: `resourceType` in `src/lib/commons.ts`.
+- Tests: `tests/roadmap-phase6a.spec.ts`.
 
 **Old tables:** `knowledge_items` and `circle_resources` are no longer read or written by the site. They were kept, not deleted, so nothing is lost. Retiring them is an operator decision (see TODO.md).
 

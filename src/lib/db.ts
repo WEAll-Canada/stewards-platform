@@ -5539,20 +5539,35 @@ export type CommonsResourceRow = {
   file_name: string | null;
   file_type: string | null;
   file_size: number | null;
+  /** Roadmap Phase 6: folders, privacy and pinning. */
+  parent_id: number | null;
+  is_folder: number;
+  visibility: "circle" | "stewards" | "public";
+  pinned_at: string | null;
+  circle_name: string;
+  circle_slug: string;
+  circle_color: string;
 };
 
 const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summary, r.body, r.tags,
          r.core_key, r.status, r.update_of_id, t.title AS update_of_title, r.source,
          r.created_by, COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
          r.created_at, r.updated_at,
-         f.file_name, f.content_type AS file_type, f.size_bytes AS file_size
+         f.file_name, f.content_type AS file_type, f.size_bytes AS file_size,
+         r.parent_id, r.is_folder, r.visibility, r.pinned_at,
+         rc.name AS circle_name, rc.slug AS circle_slug, rc.color_token AS circle_color
   FROM commons_resources r
+  JOIN circles rc ON rc.id = r.circle_id
   LEFT JOIN commons_files f ON f.resource_id = r.id
   LEFT JOIN commons_resources t ON t.id = r.update_of_id
   LEFT JOIN users u ON u.id = r.created_by
   LEFT JOIN profiles p ON p.user_id = u.id`;
 
-/** Circles whose Commons the user can open: their own circles; admins see every active circle. */
+/**
+ * Circles whose Commons the user can open: their own circles; admins see every active circle.
+ * Every steward also gets Central Circle's tab (Q6.6): outside Central they see only its shared
+ * items and those other circles share with all stewards (role is NULL for them).
+ */
 export async function listCommonsCircles(userId: number, isAdmin: boolean): Promise<CommonsCircle[]> {
   const { results } = await env.DB.prepare(
     `SELECT * FROM (
@@ -5560,7 +5575,7 @@ export async function listCommonsCircles(userId: number, isAdmin: boolean): Prom
        FROM circles c
        LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
      ) x
-     WHERE x.role IS NOT NULL OR (? = 1 AND x.status = 'active')
+     WHERE x.role IS NOT NULL OR (? = 1 AND x.status = 'active') OR x.slug = '${CENTRAL_CIRCLE_SLUG}'
      ORDER BY CASE x.slug WHEN 'central' THEN 0 ELSE 1 END, x.name COLLATE NOCASE`,
   )
     .bind(userId, userId, isAdmin ? 1 : 0)
@@ -5585,9 +5600,9 @@ export async function ensureCoreResources(circleId: number): Promise<void> {
   await env.DB.batch(
     CORE_RESOURCES.map((core) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary)
-         VALUES (?, ?, 'document', ?, 'system', ?)`,
-      ).bind(circleId, core.title, core.key, core.summary),
+        `INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary, is_folder)
+         VALUES (?, ?, 'document', ?, 'system', ?, ?)`,
+      ).bind(circleId, core.title, core.key, core.summary, core.folder ? 1 : 0),
     ),
   );
 }
@@ -5595,22 +5610,72 @@ export async function ensureCoreResources(circleId: number): Promise<void> {
 /**
  * Resources for one circle: everything approved, plus pending items —
  * all of them for reviewers, only the viewer's own for everyone else.
+ * Viewers outside the circle (memberView false) see only its approved items shared with all
+ * stewards or the public, never its folders (Roadmap 6.2).
  */
 export async function listCommonsResources(
   circleId: number,
   viewerId: number,
   canReview: boolean,
+  memberView = true,
 ): Promise<CommonsResourceRow[]> {
   const { results } = await env.DB.prepare(
     `${COMMONS_SELECT}
      WHERE r.circle_id = ?
+       AND (? = 1 OR (r.status = 'approved' AND r.visibility IN ('stewards', 'public') AND r.is_folder = 0))
        AND (r.status = 'approved' OR (r.status = 'pending' AND (? = 1 OR r.created_by = ?)))
      ORDER BY CASE WHEN r.core_key IS NULL THEN 1 ELSE 0 END,
               r.id ASC`,
   )
-    .bind(circleId, canReview ? 1 : 0, viewerId)
+    .bind(circleId, memberView ? 1 : 0, canReview ? 1 : 0, viewerId)
     .all<CommonsResourceRow>();
   return results;
+}
+
+/**
+ * Approved items other circles share with all stewards (or the public), shown in Central
+ * Circle's tab with the owning circle's tag (Roadmap 6.2). Folders aren't shared.
+ */
+export async function listSharedCommonsResources(exceptCircleId: number): Promise<CommonsResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT}
+     WHERE r.visibility IN ('stewards', 'public') AND r.status = 'approved'
+       AND r.is_folder = 0 AND r.circle_id <> ? AND rc.status = 'active'
+     ORDER BY r.created_at DESC
+     LIMIT 300`,
+  )
+    .bind(exceptCircleId)
+    .all<CommonsResourceRow>();
+  return results;
+}
+
+/**
+ * Public resources, newest first: the hook for the public website (Q6.3), served as JSON at
+ * /api/commons/public.
+ */
+export async function listPublicCommonsResources(): Promise<CommonsResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT}
+     WHERE r.visibility = 'public' AND r.status = 'approved' AND r.is_folder = 0 AND rc.status = 'active'
+     ORDER BY r.created_at DESC
+     LIMIT 500`,
+  ).all<CommonsResourceRow>();
+  return results;
+}
+
+/** How many items sit directly inside a folder (any status). */
+export async function countCommonsChildren(folderId: number): Promise<number> {
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM commons_resources WHERE parent_id = ?`)
+    .bind(folderId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Pin an item to the top of its folder, or unpin it (userId null). */
+export async function setCommonsPinned(id: number, userId: number | null): Promise<void> {
+  await env.DB.prepare(`UPDATE commons_resources SET pinned_at = ?, pinned_by = ? WHERE id = ?`)
+    .bind(userId ? nowIso() : null, userId, id)
+    .run();
 }
 
 export async function getCommonsResource(id: number): Promise<CommonsResourceRow | null> {
@@ -5637,11 +5702,15 @@ export async function addCommonsResource(input: {
   updateOfId?: number | null;
   source?: "member" | "meeting_notes";
   createdBy: number;
+  parentId?: number | null;
+  isFolder?: boolean;
+  visibility?: "circle" | "stewards" | "public";
 }): Promise<number> {
   const row = await env.DB.prepare(
     `INSERT INTO commons_resources
-       (circle_id, title, kind, url, summary, body, tags, status, update_of_id, source, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (circle_id, title, kind, url, summary, body, tags, status, update_of_id, source, created_by,
+        parent_id, is_folder, visibility)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
     .bind(
@@ -5656,6 +5725,9 @@ export async function addCommonsResource(input: {
       input.updateOfId ?? null,
       input.source ?? "member",
       input.createdBy,
+      input.parentId ?? null,
+      input.isFolder ? 1 : 0,
+      input.isFolder ? "circle" : (input.visibility ?? "circle"),
     )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not add resource");
@@ -5664,14 +5736,23 @@ export async function addCommonsResource(input: {
 
 export async function updateCommonsResource(
   id: number,
-  input: { title: string; url: string; summary: string; body: string; tags: string },
+  input: {
+    title: string;
+    url: string;
+    summary: string;
+    body: string;
+    tags: string;
+    parentId: number | null;
+    visibility: "circle" | "stewards" | "public";
+  },
 ): Promise<void> {
   await env.DB.prepare(
     `UPDATE commons_resources
-     SET title = ?, url = ?, summary = ?, body = ?, tags = ?, updated_at = ?
+     SET title = ?, url = ?, summary = ?, body = ?, tags = ?, parent_id = ?,
+         visibility = CASE WHEN is_folder = 1 THEN 'circle' ELSE ? END, updated_at = ?
      WHERE id = ?`,
   )
-    .bind(input.title, input.url, input.summary, input.body, input.tags, nowIso(), id)
+    .bind(input.title, input.url, input.summary, input.body, input.tags, input.parentId, input.visibility, nowIso(), id)
     .run();
 }
 

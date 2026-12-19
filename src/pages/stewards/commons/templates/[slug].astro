@@ -20,12 +20,16 @@ if (user.status !== "active") return Astro.redirect("/stewards/pending");
 const isAdmin = hasRole(user, "admin");
 const slug = Astro.params.slug ?? "";
 const circle = (await listCommonsCircles(user.id, isAdmin)).find((c) => c.slug === slug);
-if (!circle) return new Response("Not found", { status: 404 });
+// Central Circle's tab is open to every steward (Q6.6), but its templates are for its members.
+if (!circle || (!circle.role && !isAdmin)) return new Response("Not found", { status: 404 });
 
 const canEdit = circle.role === "lead" || isAdmin;
 const templates = circleTemplates(await listMeetingTemplates(circle.id));
 const notesResource = await getCoreResource(circle.id, "meeting_notes");
-const back = `/stewards/commons?circle=${circle.slug}`;
+// Templates live in the circle's Meeting Notes folder (Q6.4).
+const back = notesResource
+  ? `/stewards/commons?circle=${circle.slug}&folder=${notesResource.id}`
+  : `/stewards/commons?circle=${circle.slug}`;
 const anchor = (t: { kind: string; id: number | null }) => (t.kind === "custom" ? `template-${t.id}` : `template-${t.kind}`);
 const helpFor = (kind: string) => MEETING_TYPES.find((m) => m.kind === kind)?.help ?? "A template this circle made.";
 const fmt = (iso: string | null) =>
@@ -33,7 +37,7 @@ const fmt = (iso: string | null) =>
 ---
 <Base title={`Meeting notes templates · ${circle.name}`} active="commons" user={user}>
   <article class="resource-page templates-page" data-slug={circle.slug}>
-    <a class="resource-page__back" href={back}>← {circle.name} Commons</a>
+    <a class="resource-page__back" href={back}>← {circle.name} · {notesResource?.title ?? "Commons"}</a>
     <h1>Meeting notes templates</h1>
     <div class="resource-page__meta">
       <span class="badge"><CommonsIcon name="lock" size={14} /> Built-in: every circle has these</span>
@@ -43,7 +47,7 @@ const fmt = (iso: string | null) =>
       When a scheduled meeting starts, its notes will be made from the template for that kind of meeting
       (this arrives with meeting notes in a later update). Internal, External and Loose meetings each have one;
       the circle can add its own too.
-      {notesResource && <> Past notes are in <a href={`/stewards/commons/${notesResource.id}`}>{notesResource.title}</a>.</>}
+      {notesResource && <> Past notes are in the <a href={back}>{notesResource.title}</a> folder.</>}
     </p>
 
     <nav class="templates-toc" aria-label="Templates">

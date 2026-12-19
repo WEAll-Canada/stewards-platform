@@ -11,7 +11,7 @@ test("meeting-notes scanner picks up tagged lines and ignores the rest", () => {
     Decision: Meet monthly
   `);
   expect(found).toEqual([
-    { type: "update", target: "tor_decisions", title: "Decision: Meet monthly", body: "Decision: Meet monthly" },
+    { type: "update", target: "decision_log", title: "Decision: Meet monthly", body: "Decision: Meet monthly" },
     { type: "update", target: "glossary_contacts", title: "Term: Consent — no reasoned objection", body: "Term: Consent — no reasoned objection" },
     { type: "update", target: "outputs_archive", title: "Output: Onboarding guide v2", body: "Output: Onboarding guide v2" },
     { type: "new", title: "Doughnut primer", body: "Doughnut primer https://example.com/doughnut", url: "https://example.com/doughnut" },

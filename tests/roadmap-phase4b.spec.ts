@@ -150,8 +150,12 @@ test("4.4: templates live in the Commons and show on the circle page; named role
   expect(notes).toContain("Internal meeting");
   expect(notes).toContain("Loose meeting");
   expect(notes).toContain("See or change the templates");
-  expect(circlePage).toContain("data-templates-card");
-  const commons = await (await request.get(`/stewards/commons?circle=${slug}`, { headers: { cookie: theo } })).text();
+  // Q6.4: the templates card sits in the circle's Meeting Notes folder, on the circle page and in the Commons.
+  const notesFolder = circlePage.match(/folder=(\d+)#resources"[^>]*>\s*Meeting Notes/);
+  expect(notesFolder).toBeTruthy();
+  const inFolder = await (await request.get(`/stewards/circles/${slug}?folder=${notesFolder![1]}`, { headers: { cookie: theo } })).text();
+  expect(inFolder).toContain("data-templates-card");
+  const commons = await (await request.get(`/stewards/commons?circle=${slug}&folder=${notesFolder![1]}`, { headers: { cookie: theo } })).text();
   expect(commons).toContain(templatesUrl);
 
   // Theo (the Leader) changes the External template; unsafe text is cleaned.
@@ -196,15 +200,21 @@ test("4.4: templates live in the Commons and show on the circle page; named role
 test("Q4.8: the circle's Meeting Notes in the Commons can be saved as a template", async ({ request }) => {
   const admin = await login(request, "admin@weallcanada.local");
   const commons = await (await request.get("/stewards/commons?circle=knowledge-building", { headers: { cookie: admin } })).text();
-  // Find the built-in Meeting Notes resource and give it some text.
-  const ids = [...commons.matchAll(/href="\/stewards\/commons\/(\d+)"[^>]*>\s*Meeting Notes/g)].map((m) => Number(m[1]));
-  expect(ids.length).toBeGreaterThan(0);
-  const id = ids[0];
-  const patched = await request.patch("/api/commons/resources", {
+  // Meeting Notes is a folder (Q6.4): notes are documents inside it.
+  const folder = commons.match(/folder=(\d+)"[^>]*>\s*Meeting Notes/);
+  expect(folder).toBeTruthy();
+  const created = await request.post("/api/commons/resources", {
     headers: json(admin),
-    data: { id, summary: "", body: "Check-in\n\nWhat moved since last time", tags: "" },
+    data: {
+      circleId: KNOWLEDGE_BUILDING,
+      kind: "document",
+      title: "Planning call notes",
+      body: "Check-in\n\nWhat moved since last time",
+      parentId: Number(folder![1]),
+    },
   });
-  expect(patched.status()).toBe(200);
+  expect(created.status()).toBe(200);
+  const id = (await created.json()).id;
   const notesPage = await (await request.get(`/stewards/commons/${id}`, { headers: { cookie: admin } })).text();
   expect(notesPage).toContain("Save these notes as a template");
   expect(notesPage).toContain("/stewards/commons/templates/knowledge-building");

@@ -478,14 +478,17 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
             ) : u.key === "resources" ? (
         <section class="circle-section" id="resources" aria-label="Resources">
           {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
-          {canContribute ? (
-            <CircleResources circle={circle} userId={user.id} canReview={canEdit} toolbar={true} />
-          ) : (
-            <>
-              <h2>Resources</h2>
-              <p class="note">This circle’s resources are shared with its members.</p>
-            </>
-          )}
+          {/* Members see everything; other stewards see what the circle shares with all stewards (Roadmap 6.2). */}
+          <CircleResources
+            circle={circle}
+            userId={user.id}
+            canReview={canEdit}
+            toolbar={true}
+            memberView={canContribute}
+            folderId={Number(Astro.url.searchParams.get("folder")) || null}
+            rootHref={`/stewards/circles/${circle.slug}`}
+            anchor="#resources"
+          />
         </section>
             ) : (
         (() => {

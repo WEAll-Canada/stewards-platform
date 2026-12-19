@@ -60,7 +60,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 3 | Circles list cards and circle page redesign | ✅ done 2026-12-18: 3a staging yes (3.1–3.3, 3.6–3.8, one Leader per circle); 3b (3.4 Aims & Domain, 3.5 layout) staging yes |
 | 4 | New-circle process and sociocratic elements menu | ✅ done 2026-12-18: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes; 4b (4.3–4.6, meeting notes templates Q4.8–Q4.10) staging yes |
 | 5 | Events overhaul: types, approvals, pods, calendar | ✅ done 2026-12-18: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes; 5b (5.4 pods, 5.8 pod filter) staging yes; 5c (5.7 subscribe, 5.10 reminders, editing with "this one or all", pause and cancel, Q5.9–Q5.12) staging yes |
-| 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
+| 6 | Commons structure: folders, privacy levels, standard documents | 🔄 in progress: 6a (6.1–6.5, 6.8 so far, Q6.1–Q6.6) staging yes 2026-12-18; next 6b (6.6 comments with @mentions, 6.7 forum link placeholder) |
 | 7 | Meeting notes generated from events | ☐ not started |
 | 8 | Agenda, decision log and polls | ☐ not started |
 | 9 | Forums and messaging upgrades | ☐ not started |
@@ -253,23 +253,23 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
 
 ### Phase 6: Commons structure: folders, privacy levels, standard documents
 
-- [ ] **6.1 Folders and documents, labelled by icon** (Google Drive as inspiration). Items in a circle's Commons are either a **folder** (holding several documents) or a **single document/file/link**, each with a clear icon. Folder view shows its contents with a breadcrumb. New column `commons_resources.parent_id` + `kind` value for folders (new column, not changing the old CHECK: use a separate `is_folder` or `item_type` column). ❓Q6.1, Q6.2
-- [ ] **6.2 Privacy level on every resource**, chosen when adding:
+- [x] **6.1 Folders and documents, labelled by icon** (Google Drive as inspiration). Items in a circle's Commons are either a **folder** (holding several documents) or a **single document/file/link**, each with a clear icon. Folder view shows its contents with a breadcrumb. New column `commons_resources.parent_id` + `kind` value for folders (new column, not changing the old CHECK: use a separate `is_folder` or `item_type` column). ❓Q6.1, Q6.2
+- [x] **6.2 Privacy level on every resource**, chosen when adding:
   - **Circle members only** (today's behaviour)
   - **All stewards:** shows in the circle's own tab (members) **and** in **Central Circle's tab**, with a tag naming the owning circle
   - **Public:** for outputs. Later connects to the public website (separate site; leave a hook and a TODO line)
   - Every resource still belongs to a circle. Add a new column `visibility` (indexed). Existing resources default to Circle members only.
   - ❓Q6.3
-- [ ] **6.3 Standard documents in every circle**, which can't be removed:
+- [x] **6.3 Standard documents in every circle**, which can't be removed:
   - **Meeting notes** folder (where Phase 7 stores notes)
   - **Agenda** document (Phase 8)
   - **Decision log** document (Phase 8)
   - Today's core resources are "ToR & Decision Log", "Glossary & Contacts", "Meeting Notes" and "Outputs Archive" (`src/lib/commons.ts`). Plan: turn Meeting Notes into a folder, split the Decision log out from ToR, and add Agenda. ❓Q6.4
-- [ ] **6.4 Pinning and sorting** in each tab (pin to top; sort by newest, name, type).
-- [ ] **6.5 More resource types** (as tags or types): meeting notes, Google Docs links, other links, PDFs, external contacts, books, podcasts. ❓Q6.5
+- [x] **6.4 Pinning and sorting** in each tab (pin to top; sort by newest, name, type).
+- [x] **6.5 More resource types** (as tags or types): meeting notes, Google Docs links, other links, PDFs, external contacts, books, podcasts. ❓Q6.5
 - [ ] **6.6 Comments on resources, with @mentions** of stewards (notifies the mentioned person; Phase 9's notifications).
 - [ ] **6.7 Forum link on resources:** placeholder for Phase 9 (a resource can be connected to a discussion board, and its card and open view show a "Discussion" button).
-- [ ] **6.8 Update `src/docs/COMMONS.md`** to describe folders, privacy levels and standard documents.
+- [x] **6.8 Update `src/docs/COMMONS.md`** to describe folders, privacy levels and standard documents.
 
 ❓ Checkpoints for Phase 6
 - **Q6.1** Can folders contain folders (nesting), or just one level?
@@ -491,3 +491,9 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q5.10 · When a regular steward edits their own approved event, the change goes up straight away (recorded in the activity log); no re-approval.
 - 2026-12-18 · Q5.11 · The same people can cancel an event (this one or all): it stays on the list marked "Cancelled" for a week after cancelling, then is deleted entirely. There is also a Pause for events that aren't cancelled but aren't currently scheduled: a paused event shows as "Paused", takes no RSVPs, sends no reminders, leaves the calendar feed, and can be resumed (this one or all).
 - 2026-12-18 · Q5.12 · Reminders and follow-ups show in a Reminders panel on the Dashboard and behind a bell with a count in the top menu. People who RSVP'd also get a notice when an event's time or place changes, or it is paused or cancelled.
+- 2026-12-18 · Q6.1 · Folders can contain folders (nesting, no fixed limit), with a breadcrumb trail.
+- 2026-12-18 · Q6.2 · Any circle member can create folders; plain members' folders wait for approval like other resources, named roles and admins add straight away.
+- 2026-12-18 · Q6.3 · Yes: Public resources get a public link anyone can read without logging in, before the public website connection exists.
+- 2026-12-18 · Q6.4 · Yes: "ToR & Decision Log" splits into "ToR" (keeps the existing text) and a new "Decision log"; add an "Agenda" document; "Meeting Notes" becomes a folder that also holds the circle's meeting notes templates.
+- 2026-12-18 · Q6.5 · No type list to pick from. Stewards upload or link any kind of document or media; the site reads the type (from the file or link) and shows the matching icon automatically. The only tags people add are content/topic tags, with no limit on how many.
+- 2026-12-18 · Q6.6 · Every steward gets Central Circle's Commons tab. Stewards outside Central see only Central's "All stewards" and "Public" items plus items other circles shared with all stewards; Central items marked "Circle members only" stay with Central members (this narrows Q2.6 now that each resource has its own privacy).

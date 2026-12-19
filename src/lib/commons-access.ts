@@ -1,7 +1,7 @@
 // Shared access checks for the Commons API routes (no SQL here).
 import { currentUser, hasRole } from "./auth";
 import { getCircleRole } from "./db";
-import type { StewardUser } from "./db";
+import type { CommonsResourceRow, StewardUser } from "./db";
 
 export type CommonsAccess = {
   user: StewardUser;
@@ -29,6 +29,21 @@ export async function circleAccess(user: StewardUser, circleId: number): Promise
     canView: !!role || isAdmin,
     canReview: role === "lead" || isAdmin,
   };
+}
+
+/**
+ * Can this person open this item? Circle members and admins see the circle's approved items
+ * (and pending ones they added, or all pending ones if they review). Any other steward sees
+ * approved items shared with all stewards or the public, but never folders (Roadmap 6.2).
+ */
+export function canSeeResource(
+  row: Pick<CommonsResourceRow, "status" | "visibility" | "is_folder" | "created_by">,
+  access: CommonsAccess,
+): boolean {
+  if (row.status === "pending") return access.canView && (access.canReview || row.created_by === access.user.id);
+  if (row.status !== "approved" && row.status !== "merged") return false;
+  if (access.canView) return true;
+  return row.status === "approved" && !row.is_folder && (row.visibility === "stewards" || row.visibility === "public");
 }
 
 export async function readJson(request: Request): Promise<Record<string, unknown> | Response> {

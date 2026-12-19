@@ -3,8 +3,19 @@ import Base from "../../../layouts/Base.astro";
 import CommonsIcon from "../../../components/CommonsIcon.astro";
 import TagInput from "../../../components/TagInput.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
-import { formatBytes, parseTags, uploadTypeFor } from "../../../lib/commons";
-import { getCommonsResource, listCommonsCircles, listCommonsResources } from "../../../lib/db";
+import {
+  VISIBILITIES,
+  folderOptions,
+  folderTrail,
+  formatBytes,
+  insideFolder,
+  parseTags,
+  resourceType,
+  uploadTypeFor,
+  visibilityLabel,
+} from "../../../lib/commons";
+import { canSeeResource, circleAccess } from "../../../lib/commons-access";
+import { getCommonsResource, getCoreResource, listCommonsResources } from "../../../lib/db";
 import { MEETING_TYPES } from "../../../lib/meeting-notes";
 import "../../../styles/commons.css";
 
@@ -15,46 +26,76 @@ if (user.status !== "active") return Astro.redirect("/stewards/pending");
 const id = Number(Astro.params.id);
 const r = Number.isInteger(id) && id > 0 ? await getCommonsResource(id) : null;
 const isAdmin = hasRole(user, "admin");
-const circles = await listCommonsCircles(user.id, isAdmin);
-const circle = r ? circles.find((c) => c.id === r.circle_id) : undefined;
-const visible =
-  r && circle && (r.status === "approved" || r.status === "merged" || (r.status === "pending" && (circle.role === "lead" || isAdmin || r.created_by === user.id)));
-
-if (!r || !circle || !visible) {
+const access = r ? await circleAccess(user, r.circle_id) : null;
+// Members and admins see the circle's items; other stewards see items shared with them (Roadmap 6.2).
+if (!r || !access || !canSeeResource(r, access)) {
   return new Response("Not found", { status: 404 });
 }
+const isMember = access.canView;
+const circle = { id: r.circle_id, slug: r.circle_slug, name: r.circle_name };
 
-const canReview = circle.role === "lead" || isAdmin;
+const canReview = access.canReview;
 const isCore = !!r.core_key;
+const isFolder = !!r.is_folder;
 const isOwner = r.created_by === user.id;
-const canEdit = r.status !== "merged" && (isCore || isOwner || canReview);
+const canEdit = isMember && r.status !== "merged" && (isCore || isOwner || canReview);
 const canRename = !isCore || canReview;
 const canDelete = !isCore && (isOwner || canReview);
+const canChangePrivacy = !isFolder && (!isCore || canReview);
 const tags = parseTags(r.tags);
 const fmt = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
-const back = `/stewards/commons?circle=${circle.slug}`;
+const top = `/stewards/commons?circle=${circle.slug}`;
+const folderHref = (id: number) => `${top}&folder=${id}`;
 const fileType = r.file_name ? uploadTypeFor(r.file_name) : null;
 const fileHref = `/api/commons/file/${r.id}`;
-// The circle's Meeting Notes: link to its templates, and let named roles save these notes as one (Q4.8).
-const isMeetingNotes = r.core_key === "meeting_notes";
+const isAudio = /^audio\//.test(fileType?.type ?? "") && !!fileType?.inline;
+const isVideo = /^video\//.test(fileType?.type ?? "") && !!fileType?.inline;
+const isImage = /^image\//.test(fileType?.type ?? "") && !!fileType?.inline;
+
+// Folders and where this item sits (members only; others see shared items without folders).
+const rows = isMember ? await listCommonsResources(circle.id, user.id, canReview) : [];
+const trail = isMember ? folderTrail(rows, r.parent_id) : [];
+const back = trail.length ? folderHref(trail[trail.length - 1].id) : isMember ? top : `/stewards/commons?circle=central`;
+const backLabel = trail.length ? trail[trail.length - 1].title : isMember ? `${circle.name} Commons` : "Commons";
+const inside = isFolder ? rows.filter((x) => x.parent_id === r.id) : [];
+const moveTargets = isFolder
+  ? folderOptions(rows).filter((f) => f.id !== r.id && !insideFolder(rows, r.id).has(f.id))
+  : folderOptions(rows);
+
+// Meeting notes are the documents in the Meeting Notes folder: link to the templates, and let named
+// roles save notes as a template (Q4.8, Q6.4).
+const notesFolder = isMember ? await getCoreResource(circle.id, "meeting_notes") : null;
+const isMeetingNotes = !!notesFolder && !isFolder && r.kind === "document" && !r.file_name && insideFolder(rows, notesFolder.id).has(r.id);
+const type = resourceType({ ...r, in_meeting_notes: isMeetingNotes });
 const templatesHref = `/stewards/commons/templates/${circle.slug}`;
+const publicHref = `/commons/${r.id}`;
 // Tags already used in this circle, offered as suggestions when editing.
 const circleTags = canEdit
-  ? [...new Map(
-      (await listCommonsResources(circle.id, user.id, canReview))
-        .flatMap((x) => parseTags(x.tags))
-        .map((t) => [t.toLowerCase(), t] as [string, string]),
-    ).values()].sort((a, b) => a.localeCompare(b))
+  ? [...new Map(rows.flatMap((x) => parseTags(x.tags)).map((t) => [t.toLowerCase(), t] as [string, string])).values()].sort((a, b) =>
+      a.localeCompare(b),
+    )
   : [];
 ---
 <Base title={r.title} active="commons" user={user}>
   <article class="resource-page">
-    <a class="resource-page__back" href={back}>← {circle.name} Commons</a>
-    <h1>{r.title}</h1>
+    <a class="resource-page__back" href={back}>← {backLabel}</a>
+    {trail.length > 0 && (
+      <p class="resource-page__trail">
+        <CommonsIcon name="folder" size={14} /> In {circle.name}: {trail.map((f) => f.title).join(" / ")}
+      </p>
+    )}
+    <h1><span class="resource-page__type" aria-hidden="true"><CommonsIcon name={type.icon} size={26} /></span> {r.title}</h1>
     <div class="resource-page__meta">
-      {isCore && <span class="badge"><CommonsIcon name="lock" size={14} /> Built-in: can be renamed, not deleted</span>}
-      {r.kind === "link" && <span class="badge"><CommonsIcon name="external" size={14} /> Hosted elsewhere</span>}
-      {r.file_name && <span class="badge"><CommonsIcon name="file" size={14} /> Uploaded file</span>}
+      <span class="badge"><CommonsIcon name={type.icon} size={14} /> {type.label}</span>
+      {isCore && <span class="badge"><CommonsIcon name="lock" size={14} /> Standard: can be renamed, not deleted</span>}
+      {!isFolder && (
+        <span class:list={["badge", `badge--${r.visibility}`]}>
+          <CommonsIcon name={r.visibility === "public" ? "globe" : r.visibility === "stewards" ? "people" : "lock"} size={14} />
+          {visibilityLabel(r.visibility)}{!isMember && ` · from ${circle.name}`}
+        </span>
+      )}
+      {r.pinned_at && <span class="badge"><CommonsIcon name="pin" size={14} /> Pinned</span>}
+      {r.kind === "link" && !isFolder && <span class="badge"><CommonsIcon name="external" size={14} /> Hosted elsewhere</span>}
       {r.status === "pending" && <span class="badge badge--pending"><CommonsIcon name="clock" size={14} /> Waiting for review</span>}
       {r.status === "merged" && <span class="badge">Added to {r.update_of_title}</span>}
       {!isCore && r.created_by_name && <span>{r.source === "meeting_notes" ? "Suggested from meeting notes by" : "Added by"} {r.created_by_name} · {fmt(r.created_at)}</span>}
@@ -66,6 +107,39 @@ const circleTags = canEdit
     )}
 
     {r.summary && <p class="lede">{r.summary}</p>}
+
+    {r.visibility === "public" && r.status === "approved" && !isFolder && (
+      <p class="public-link">
+        <CommonsIcon name="globe" size={16} /> Anyone can read this at its public link:
+        <a href={publicHref}>{Astro.url.origin}{publicHref}</a>
+        <button type="button" class="link-btn" data-copy-link={`${Astro.url.origin}${publicHref}`}>Copy link</button>
+      </p>
+    )}
+
+    {isFolder && (
+      <section class="folder-contents" aria-labelledby="folder-contents-h">
+        <h2 id="folder-contents-h">In this folder</h2>
+        {inside.length === 0 ? (
+          <p class="note">This folder is empty.</p>
+        ) : (
+          <ul>
+            {inside.map((x) => {
+              const t = resourceType(x);
+              return (
+                <li>
+                  <CommonsIcon name={t.icon} size={16} />{" "}
+                  <a href={x.is_folder ? folderHref(x.id) : `/stewards/commons/${x.id}`}>{x.title}</a>
+                  <span class="hint"> · {t.label}{x.status === "pending" ? " · waiting for review" : ""}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p class="resource-page__actions">
+          <a class="btn btn--primary" href={folderHref(r.id)}><CommonsIcon name="folder" size={16} /> Open folder</a>
+        </p>
+      </section>
+    )}
 
     {r.kind === "link" && (
       <p class="resource-page__actions">
@@ -91,7 +165,11 @@ const circleTags = canEdit
       </div>
     )}
 
-    {r.body && !r.file_name ? (
+    {isAudio && <audio class="resource-page__media" controls preload="metadata" src={fileHref}></audio>}
+    {isVideo && <video class="resource-page__media" controls preload="metadata" src={fileHref}></video>}
+    {isImage && <img class="resource-page__media" src={fileHref} alt={r.summary || r.title} loading="lazy" />}
+
+    {isFolder ? null : r.body && !r.file_name ? (
       <div class="resource-page__body">{r.body}</div>
     ) : (
       r.kind === "document" && !r.file_name && <p class="note">Nothing written here yet.{canEdit && " Use “Edit” below to add the first notes."}</p>
@@ -145,19 +223,47 @@ const circleTags = canEdit
       </p>
     )}
 
+    {canReview && r.status === "approved" && (
+      <p class="resource-page__actions">
+        <button type="button" class="btn btn--quiet" data-pin={r.pinned_at ? "0" : "1"}>
+          <CommonsIcon name="pin" size={16} /> {r.pinned_at ? "Unpin" : "Pin to the top"}
+        </button>
+      </p>
+    )}
+
     {canEdit && (
       <details>
-        <summary>Edit{canRename ? "" : " text"}</summary>
+        <summary>{isFolder ? "Rename, move or delete folder" : `Edit${canRename ? "" : " text"}`}</summary>
         <form data-edit-form>
           {canRename ? (
-            <label>Title <input name="title" required maxlength="200" value={r.title} /></label>
+            <label>{isFolder ? "Folder name" : "Title"} <input name="title" required maxlength="200" value={r.title} /></label>
           ) : (
-            <p class="hint"><CommonsIcon name="lock" size={14} /> Only circle leads can rename built-in resources.</p>
+            <p class="hint"><CommonsIcon name="lock" size={14} /> Only circle leads can rename standard resources.</p>
           )}
-          {r.kind === "link" && <label>Link <input name="url" type="url" required maxlength="500" value={r.url} /></label>}
+          {r.kind === "link" && !isFolder && <label>Link <input name="url" type="url" required maxlength="500" value={r.url} /></label>}
           <label>Short description <input name="summary" maxlength="500" value={r.summary} /></label>
-          {r.kind === "document" && !r.file_name && <label>Text <textarea name="body" rows="14" maxlength="20000">{r.body}</textarea></label>}
-          <TagInput id="edit-tags" value={tags} suggestions={circleTags} />
+          {r.kind === "document" && !r.file_name && !isFolder && <label>Text <textarea name="body" rows="14" maxlength="20000">{r.body}</textarea></label>}
+          {!isCore && (
+            <label>
+              Folder
+              <select name="parentId">
+                <option value="" selected={!r.parent_id}>Top level (no folder)</option>
+                {moveTargets.map((f) => <option value={f.id} selected={f.id === r.parent_id}>{f.label}</option>)}
+              </select>
+            </label>
+          )}
+          {canChangePrivacy && (
+            <fieldset class="visibility-choice">
+              <legend>Who can see it?</legend>
+              {VISIBILITIES.map((v) => (
+                <label class="radio">
+                  <input type="radio" name="visibility" value={v.value} checked={r.visibility === v.value} />
+                  <span><strong>{v.label}</strong><span class="hint">{v.help}</span></span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {!isFolder && <TagInput id="edit-tags" value={tags} suggestions={circleTags} />}
           <p role="alert" class="form-error" data-edit-error></p>
           <div class="modal__actions">
             {canDelete && <button type="button" class="btn btn-outline-danger" data-delete>Delete…</button>}
@@ -189,7 +295,7 @@ const circleTags = canEdit
       const copy = {
         approved: ["Approve this resource?", `“${resourceTitle}” will be added for everyone in the circle.`, "✓ Approve", "btn-decision--approve"],
         declined: ["Decline this resource?", `“${resourceTitle}” won’t be added. The person who suggested it can submit it again later.`, "✕ Decline", "btn-decision--decline"],
-        delete: ["Delete this resource?", `“${resourceTitle}” will be removed for everyone in the circle. This can’t be undone.`, "Delete", "btn-decision--decline"],
+        delete: ["Delete this?", `“${resourceTitle}” will be removed for everyone in the circle. This can’t be undone.`, "Delete", "btn-decision--decline"],
       }[kind];
       document.querySelector("[data-confirm-title]").textContent = copy[0];
       document.querySelector("[data-confirm-text]").textContent = copy[1];
@@ -236,7 +342,29 @@ const circleTags = canEdit
       document.querySelector("[data-edit-error]").textContent = json.error || "Something went wrong.";
     });
 
-    // Save the Meeting Notes text as a template (Roadmap 4.4, Q4.8).
+    document.querySelector("[data-pin]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const res = await fetch("/api/commons/pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: resourceId, pinned: btn.dataset.pin === "1" }),
+      });
+      if (res.ok) return location.reload();
+      btn.disabled = false;
+    });
+
+    document.querySelector("[data-copy-link]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copyLink);
+        btn.textContent = "Copied";
+      } catch {
+        btn.textContent = "Select the link to copy it";
+      }
+    });
+
+    // Save meeting notes as a template (Roadmap 4.4, Q4.8).
     const saveTemplate = document.querySelector("[data-save-template]");
     const targetSelect = document.querySelector("[data-template-target]");
     const nameField = document.querySelector("[data-template-name]");

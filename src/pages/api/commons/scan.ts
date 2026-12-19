@@ -1,16 +1,17 @@
 import type { APIRoute } from "astro";
-import { CORE_RESOURCES, scanMeetingNotes } from "../../../lib/commons";
+import { CORE_RESOURCES, insideFolder, scanMeetingNotes } from "../../../lib/commons";
 import {
   addCommonsResource,
   commonsSuggestionExists,
   ensureCoreResources,
   getCoreResource,
+  listCommonsResources,
 } from "../../../lib/db";
 import { circleAccess, notFound, readJson, signedInUser } from "../../../lib/commons-access";
 
 /**
- * Read this circle's Meeting Notes and add suggestions to Pending Approval:
- * updates to built-in resources, and proposed new resources.
+ * Read this circle's meeting notes (every document in its Meeting Notes folder, at any depth)
+ * and add suggestions to Pending Approval: updates to built-in resources, and proposed new ones.
  */
 export const POST: APIRoute = async ({ request }) => {
   const user = await signedInUser(request);
@@ -24,11 +25,18 @@ export const POST: APIRoute = async ({ request }) => {
   if (!access.canView) return notFound();
 
   await ensureCoreResources(circleId);
-  const notes = await getCoreResource(circleId, "meeting_notes");
-  const suggestions = scanMeetingNotes(notes?.body ?? "");
+  const folder = await getCoreResource(circleId, "meeting_notes");
+  const rows = folder ? await listCommonsResources(circleId, user.id, false) : [];
+  const inFolder = folder ? insideFolder(rows, folder.id) : new Set<number>();
+  const notesText = [
+    folder?.body ?? "",
+    ...rows.filter((r) => r.status === "approved" && !r.is_folder && inFolder.has(r.id)).map((r) => r.body),
+  ].join("\n");
+  const suggestions = scanMeetingNotes(notesText);
 
   const targets = new Map<string, { id: number; title: string }>();
   for (const core of CORE_RESOURCES) {
+    if (core.folder) continue;
     const row = await getCoreResource(circleId, core.key);
     if (row) targets.set(core.key, { id: row.id, title: row.title });
   }
