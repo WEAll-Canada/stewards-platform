@@ -7,7 +7,9 @@ interface Props {
     | "sparkle" | "upload" | "file" | "download"
     // Resource types (Roadmap 6.1, 6.5) and privacy / pinning (6.2, 6.4)
     | "folder" | "folder-plus" | "notes" | "pdf" | "sheet" | "slides" | "image" | "video" | "audio" | "book"
-    | "contact" | "archive" | "pin" | "globe" | "people" | "sort";
+    | "contact" | "archive" | "pin" | "globe" | "people" | "sort"
+    // Comments and discussion (6.6, 6.7)
+    | "comment" | "forum";
   size?: number;
   class?: string;
 }
@@ -46,6 +48,8 @@ const paths: Record<Props["name"], string> = {
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/>',
   people: '<circle cx="9" cy="9" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9.5" r="2.4"/><path d="M15.5 14.2a4.5 4.5 0 0 1 5 4.8"/>',
   sort: '<path d="M7 4v16M4 17l3 3 3-3M17 20V4M14 7l3-3 3 3"/>',
+  comment: '<path d="M4.5 5h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H10l-4.5 3.5V17h-1a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>',
+  forum: '<path d="M3.5 4.5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H8l-3.5 3v-3h-1a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z"/><path d="M18 9h2.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-1v3L16 17.5h-5a1 1 0 0 1-1-1V16"/>',
 };
 ---
 <svg

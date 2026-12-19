@@ -113,6 +113,18 @@ const pinned = !!r.pinned_at && !pending;
         {tags.length > 3 && <li class="card__tags-more">+{tags.length - 3}<span class="sr-only"> more: {tags.slice(3).join(", ")}</span></li>}
       </ul>
     )}
+    {!isFolder && !pending && (
+      <p class="card__talk">
+        <a class="card__comments" href={`/stewards/commons/${r.id}#comments`}>
+          <CommonsIcon name="comment" size={14} />
+          {r.comment_count > 0 ? r.comment_count : "Comment"}
+          <span class="sr-only">{r.comment_count > 0 ? ` comment${r.comment_count === 1 ? "" : "s"} on “${r.title}”` : ` on “${r.title}”`}</span>
+        </a>
+        <span class="card__discussion tip tip--start" data-tip="Discussion boards are coming soon" aria-disabled="true">
+          <CommonsIcon name="forum" size={14} /> Discussion <span class="sr-only">(coming soon)</span>
+        </span>
+      </p>
+    )}
   </div>
 
   <span class:list={["card__corner tip tip--end", `card__corner--${type.key}`]} data-tip={typeTip}>

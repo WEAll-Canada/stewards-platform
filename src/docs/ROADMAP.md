@@ -60,7 +60,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 3 | Circles list cards and circle page redesign | ✅ done 2026-12-18: 3a staging yes (3.1–3.3, 3.6–3.8, one Leader per circle); 3b (3.4 Aims & Domain, 3.5 layout) staging yes |
 | 4 | New-circle process and sociocratic elements menu | ✅ done 2026-12-18: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes; 4b (4.3–4.6, meeting notes templates Q4.8–Q4.10) staging yes |
 | 5 | Events overhaul: types, approvals, pods, calendar | ✅ done 2026-12-18: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes; 5b (5.4 pods, 5.8 pod filter) staging yes; 5c (5.7 subscribe, 5.10 reminders, editing with "this one or all", pause and cancel, Q5.9–Q5.12) staging yes |
-| 6 | Commons structure: folders, privacy levels, standard documents | 🔄 in progress: 6a (6.1–6.5, 6.8 so far, Q6.1–Q6.6) staging yes 2026-12-18; next 6b (6.6 comments with @mentions, 6.7 forum link placeholder) |
+| 6 | Commons structure: folders, privacy levels, standard documents | ✅ done 2026-12-18: 6a (6.1–6.5, 6.8, Q6.1–Q6.6) staging yes; 6b (6.6 comments with @mentions, 6.7 Discussion placeholder, Q6.7–Q6.10) staging yes |
 | 7 | Meeting notes generated from events | ☐ not started |
 | 8 | Agenda, decision log and polls | ☐ not started |
 | 9 | Forums and messaging upgrades | ☐ not started |
@@ -267,8 +267,9 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
   - Today's core resources are "ToR & Decision Log", "Glossary & Contacts", "Meeting Notes" and "Outputs Archive" (`src/lib/commons.ts`). Plan: turn Meeting Notes into a folder, split the Decision log out from ToR, and add Agenda. ❓Q6.4
 - [x] **6.4 Pinning and sorting** in each tab (pin to top; sort by newest, name, type).
 - [x] **6.5 More resource types** (as tags or types): meeting notes, Google Docs links, other links, PDFs, external contacts, books, podcasts. ❓Q6.5
-- [ ] **6.6 Comments on resources, with @mentions** of stewards (notifies the mentioned person; Phase 9's notifications).
-- [ ] **6.7 Forum link on resources:** placeholder for Phase 9 (a resource can be connected to a discussion board, and its card and open view show a "Discussion" button).
+- [x] **6.6 Comments on resources, with @mentions** of stewards (notifies the mentioned person; Phase 9's notifications).
+  - Built note (6b): `commons_comments` + `commons_comment_mentions` (migration 0038); `ResourceComments.astro` on the open view (not folders) with an @ picker over every active steward; `/api/commons/comments` (POST, DELETE). A mention counts only if "@Name" is in the text. Notices go in the existing bell (`notifications`, kind `mention`). Cards show the comment count. The public link page shows no comments.
+- [x] **6.7 Forum link on resources:** placeholder for Phase 9 (a resource can be connected to a discussion board, and its card and open view show a "Discussion" button).
 - [x] **6.8 Update `src/docs/COMMONS.md`** to describe folders, privacy levels and standard documents.
 
 ❓ Checkpoints for Phase 6
@@ -497,3 +498,7 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q6.4 · Yes: "ToR & Decision Log" splits into "ToR" (keeps the existing text) and a new "Decision log"; add an "Agenda" document; "Meeting Notes" becomes a folder that also holds the circle's meeting notes templates.
 - 2026-12-18 · Q6.5 · No type list to pick from. Stewards upload or link any kind of document or media; the site reads the type (from the file or link) and shows the matching icon automatically. The only tags people add are content/topic tags, with no limit on how many.
 - 2026-12-18 · Q6.6 · Every steward gets Central Circle's Commons tab. Stewards outside Central see only Central's "All stewards" and "Public" items plus items other circles shared with all stewards; Central items marked "Circle members only" stay with Central members (this narrows Q2.6 now that each resource has its own privacy).
+- 2026-12-18 · Q6.7 · Comments: anyone signed in who can see the resource (by its privacy setting) can comment. Public items can be read by anyone, but only stewards (signed in) can comment; the public link shows no comments.
+- 2026-12-18 · Q6.8 · @mentions: any steward can be mentioned. If they can't see the resource, their notice says so instead of linking to it.
+- 2026-12-18 · Q6.9 · Until forums exist (Phase 9), resources show a greyed-out "Discussion" button marked "Coming soon" on the card and the open view.
+- 2026-12-18 · Q6.10 · A comment can be deleted by its author, the circle's named roles (Leader, Delegate, Facilitator, Secretary) or an admin.

@@ -1410,3 +1410,149 @@
 .card:has(.card__pin) .card__preview {
   padding-right: 5rem;
 }
+
+/* Roadmap 6.6 / 6.7: comments with @mentions, and the Discussion placeholder (forums come in Phase 9). */
+.card__talk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+.card__comments {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--commons-muted);
+  text-decoration: none;
+}
+.card__comments:hover,
+.card__comments:focus-visible {
+  color: var(--color-ink);
+  text-decoration: underline;
+}
+.card__discussion {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--commons-muted);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.comments {
+  margin-top: var(--space-8);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--color-surface-subtle);
+}
+.comments__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.comments__head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.comments__count {
+  color: var(--commons-muted);
+  font-weight: normal;
+}
+.discussion-btn[disabled] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.discussion-btn .soon {
+  margin-left: var(--space-1);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-subtle);
+  font-size: var(--text-sm);
+}
+.comments__list {
+  margin: var(--space-4) 0;
+  padding: 0;
+  list-style: none;
+}
+.comment {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-surface-subtle);
+}
+.comment:target {
+  background: color-mix(in srgb, var(--color-yellow) 18%, transparent);
+}
+.comment__main {
+  flex: 1;
+  min-width: 0;
+}
+.comment__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+}
+.comment__meta time {
+  color: var(--commons-muted);
+  font-size: var(--text-sm);
+}
+.comment__body {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mention {
+  padding: 0 0.2em;
+  border-radius: 0.3em;
+  background: color-mix(in srgb, var(--color-cyan) 18%, transparent);
+  font-weight: 600;
+}
+.comment__delete {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+}
+.comments__form {
+  margin-top: var(--space-4);
+}
+.comments__form label {
+  font-weight: 600;
+}
+.mention-box {
+  position: relative;
+}
+.mention-box textarea {
+  width: 100%;
+}
+.mention-list {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  z-index: 20;
+  min-width: 16rem;
+  max-width: 100%;
+  margin: 2px 0 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+}
+.mention-list li {
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+.mention-list li.is-active,
+.mention-list li:hover {
+  background: var(--color-surface-subtle);
+}

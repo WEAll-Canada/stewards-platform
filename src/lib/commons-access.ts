@@ -38,7 +38,7 @@ export async function circleAccess(user: StewardUser, circleId: number): Promise
  */
 export function canSeeResource(
   row: Pick<CommonsResourceRow, "status" | "visibility" | "is_folder" | "created_by">,
-  access: CommonsAccess,
+  access: Pick<CommonsAccess, "canView" | "canReview"> & { user: { id: number } },
 ): boolean {
   if (row.status === "pending") return access.canView && (access.canReview || row.created_by === access.user.id);
   if (row.status !== "approved" && row.status !== "merged") return false;

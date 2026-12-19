@@ -5544,6 +5544,8 @@ export type CommonsResourceRow = {
   is_folder: number;
   visibility: "circle" | "stewards" | "public";
   pinned_at: string | null;
+  /** Roadmap 6.6: how many comments the item has. */
+  comment_count: number;
   circle_name: string;
   circle_slug: string;
   circle_color: string;
@@ -5555,6 +5557,7 @@ const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summ
          r.created_at, r.updated_at,
          f.file_name, f.content_type AS file_type, f.size_bytes AS file_size,
          r.parent_id, r.is_folder, r.visibility, r.pinned_at,
+         (SELECT COUNT(*) FROM commons_comments cc WHERE cc.resource_id = r.id) AS comment_count,
          rc.name AS circle_name, rc.slug AS circle_slug, rc.color_token AS circle_color
   FROM commons_resources r
   JOIN circles rc ON rc.id = r.circle_id
@@ -5894,4 +5897,148 @@ export async function getCommonsFile(resourceId: number): Promise<
     offset += part.length;
   }
   return { fileName: meta.file_name, contentType: meta.content_type, bytes: out };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 6b (6.6): comments on Commons resources, with @mentions (Q6.7–Q6.10).
+// Who may comment or delete is checked in the API route (src/pages/api/commons/comments.ts).
+
+export type CommonsCommentRow = {
+  id: number;
+  resource_id: number;
+  user_id: number | null;
+  author_name: string;
+  author_avatar: string;
+  body: string;
+  created_at: string;
+  /** JSON list of { id, name } for the stewards this comment mentions. */
+  mentions: string;
+};
+
+export type MentionableSteward = { id: number; name: string };
+
+/** Every active steward, for the @mention picker (any steward can be mentioned, Q6.8). No emails. */
+export async function listMentionableStewards(): Promise<MentionableSteward[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND TRIM(COALESCE(p.display_name, '')) <> ''
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  ).all<MentionableSteward>();
+  return results;
+}
+
+/** A resource's comments, oldest first, with the names of the stewards each one mentions. */
+export async function listCommonsComments(resourceId: number): Promise<CommonsCommentRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.resource_id, c.user_id,
+            COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS author_name,
+            COALESCE(p.avatar_url, '') AS author_avatar,
+            c.body, c.created_at,
+            COALESCE((SELECT json_group_array(json_object('id', m.user_id, 'name', mp.display_name))
+                      FROM commons_comment_mentions m
+                      JOIN profiles mp ON mp.user_id = m.user_id
+                      WHERE m.comment_id = c.id), '[]') AS mentions
+     FROM commons_comments c
+     LEFT JOIN profiles p ON p.user_id = c.user_id
+     WHERE c.resource_id = ?
+     ORDER BY c.created_at ASC, c.id ASC
+     LIMIT 500`,
+  )
+    .bind(resourceId)
+    .all<CommonsCommentRow>();
+  return results;
+}
+
+export async function getCommonsComment(id: number): Promise<{ id: number; resource_id: number; user_id: number | null } | null> {
+  return env.DB.prepare(`SELECT id, resource_id, user_id FROM commons_comments WHERE id = ?`)
+    .bind(id)
+    .first<{ id: number; resource_id: number; user_id: number | null }>();
+}
+
+/**
+ * Active stewards among these ids, with their display name, whether they're a site admin and their
+ * membership of one circle ("member", "lead" or null). Used to keep only real @mentions and to
+ * decide whether a mentioned person can open the resource.
+ */
+export async function getMentionTargets(
+  ids: number[],
+  circleId: number,
+): Promise<{ id: number; name: string; is_admin: number; role: "member" | "lead" | null }[]> {
+  if (ids.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name,
+            EXISTS (SELECT 1 FROM user_roles ur JOIN roles ro ON ro.id = ur.role_id
+                    WHERE ur.user_id = u.id AND ro.name = 'admin') AS is_admin,
+            (SELECT ${CIRCLE_MEMBERSHIP_SQL.replace("ra.user_id = ?", "ra.user_id = u.id")}
+             FROM circles c LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = u.id
+             WHERE c.id = ?1) AS role
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?2))`,
+  )
+    .bind(circleId, JSON.stringify(ids))
+    .all<{ id: number; name: string; is_admin: number; role: "member" | "lead" | null }>();
+  return results;
+}
+
+/**
+ * Add a comment, record who it mentions and send each mentioned steward a notice (not the author).
+ * A mentioned steward who can't open the resource gets a notice that says so, without its title (Q6.8).
+ */
+export async function addCommonsComment(input: {
+  resource: Pick<CommonsResourceRow, "id" | "title" | "circle_id" | "circle_name" | "circle_slug">;
+  author: { id: number; name: string };
+  body: string;
+  mentions: { id: number; canSee: boolean }[];
+}): Promise<number> {
+  const row = await env.DB.prepare(
+    `INSERT INTO commons_comments (resource_id, user_id, body) VALUES (?, ?, ?) RETURNING id`,
+  )
+    .bind(input.resource.id, input.author.id, input.body)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Insert returned no row");
+  const others = input.mentions.filter((m) => m.id !== input.author.id);
+  if (input.mentions.length) {
+    await env.DB.batch(
+      input.mentions.map((m) =>
+        env.DB.prepare(`INSERT OR IGNORE INTO commons_comment_mentions (comment_id, user_id) VALUES (?, ?)`).bind(row.id, m.id),
+      ),
+    );
+  }
+  const r = input.resource;
+  const seeing = others.filter((m) => m.canSee).map((m) => m.id);
+  const blind = others.filter((m) => !m.canSee).map((m) => m.id);
+  await addNotifications(seeing, {
+    kind: "mention",
+    eventId: null,
+    message: `${input.author.name} mentioned you in a comment on “${r.title}” (${r.circle_name}).`,
+    href: `/stewards/commons/${r.id}#comment-${row.id}`,
+  });
+  await addNotifications(blind, {
+    kind: "mention",
+    eventId: null,
+    message: `${input.author.name} mentioned you in a comment on a ${r.circle_name} resource you can't open. Ask a ${r.circle_name} member if you need to see it.`,
+    href: `/stewards/circles/${r.circle_slug}`,
+  });
+  await logActivity({
+    actorId: input.author.id,
+    action: "commons.commented",
+    subjectType: "commons_resource",
+    subjectId: String(r.id),
+    detail: r.title.slice(0, 200),
+  });
+  return row.id;
+}
+
+export async function deleteCommonsComment(input: { id: number; resourceId: number; title: string; actorId: number }): Promise<void> {
+  await env.DB.prepare(`DELETE FROM commons_comments WHERE id = ?`).bind(input.id).run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "commons.comment_deleted",
+    subjectType: "commons_resource",
+    subjectId: String(input.resourceId),
+    detail: input.title.slice(0, 200),
+  });
 }

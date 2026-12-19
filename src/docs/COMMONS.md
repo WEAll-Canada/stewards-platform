@@ -15,6 +15,13 @@ The Commons is where each sociocracy circle keeps its shared resources: document
 
 ---
 
+## What's new in Phase 6b (Dec 18, 2026)
+
+- **Comments.** Every document, file and link (not folders) has a **Comments** section at the bottom of its page. Anyone signed in who can open the item can comment, so items shared with all stewards (or Public) can get comments from any steward. Visitors who aren't signed in can read Public items but can't comment, and the public link shows no comments (decision Q6.7).
+- **@mentions.** Type **@** in the comment box and a list of stewards appears; pick one with the mouse or the arrow keys and Enter. Any steward can be mentioned. Each person mentioned gets a notice in the **bell** (and the Dashboard's Reminders panel) that jumps to the comment, which is highlighted. Someone who can't open the item gets a notice saying so, without its title, and a suggestion to ask a member of that circle (Q6.8).
+- **Deleting.** The person who wrote a comment, the circle's named roles (Leader, Delegate, Facilitator, Secretary) and admins can delete it (Q6.10).
+- **Comment count and Discussion on cards.** Each card shows how many comments the item has (or **Comment** when there are none), linking straight to them. A greyed-out **Discussion** button sits beside it on the card and on the item's page, marked **Coming soon**: when forums arrive (Phase 9), an item can be connected to a discussion board there (Q6.9).
+
 ## What's new in Phase 6a (Dec 18, 2026)
 
 - **Folders.** A circle's Commons holds **folders** and **single items** (a document written here, an uploaded file, or a link). Folders can sit inside folders. Opening a folder shows its contents with a breadcrumb trail (**All resources › Reading & references › Podcasts**); click any part of the trail to go back up. **New folder** sits next to **Add resource**. Members' new folders wait for approval like anything else they add; named roles' and admins' appear straight away. A folder's own page (**Folder details**) lists what's inside and lets you rename it, move it into another folder, or delete it (only once it's empty). Any item can be moved with the **Folder** choice in its Edit section.
@@ -327,6 +334,8 @@ All require a signed-in, active steward. Circle access is checked on every call,
 | `/api/commons/resources` | `DELETE` | Delete: `{ id }`. Built-in resources return 403. |
 | `/api/commons/review` | `POST` | `{ id, decision: "approved" \| "declined" }`. Leads/admins only; 409 if already reviewed. |
 | `/api/commons/scan` | `POST` | `{ circleId }`. Scans Meeting Notes; returns `{ found, added, skipped }`. |
+| `/api/commons/comments` | `POST` | `{ resourceId, body, mentions: number[] }`. Anyone who can see the item (Roadmap 6.6). A mention counts only if "@Name" appears in the text. Returns `{ ok, id }`. |
+| `/api/commons/comments` | `DELETE` | `{ id }`. The comment's author, the circle's named roles or an admin; 403 otherwise. |
 | `/api/commons/file/<id>` | `GET` | Download a file. `?download=1` forces download. Sends `nosniff`, `private, no-cache`, and a sandboxing Content-Security-Policy (except PDFs, which need the browser's viewer). |
 | `/api/commons` | `POST` | Older alliance route; now adds a resource to the **Central Circle** (members only). |
 | `/api/circles/resources` | `POST` | Older circle-page route; now adds a resource to that circle's Commons. |
@@ -361,6 +370,12 @@ Two new migrations. They run automatically on staging and production when the ch
 - New routes: `POST /api/commons/pin` (pin/unpin; named roles and admins), `GET /api/commons/public` (Public items as JSON, no sign-in), page `/commons/<id>` (Public items, no sign-in). `POST`/`PATCH /api/commons/resources` take `parentId`, `visibility` and `kind: "folder"`; `DELETE` refuses a folder that isn't empty.
 - Who can open an item is decided in one place: `canSeeResource` in `src/lib/commons-access.ts`. Types and icons: `resourceType` in `src/lib/commons.ts`.
 - Tests: `tests/roadmap-phase6a.spec.ts`.
+
+**`migrations/0038_commons_comments.sql`** (Roadmap Phase 6b)
+
+- `commons_comments`: `resource_id` (deleted with the resource), `user_id`, `body` (plain text, up to 4,000 characters), `created_at`. Indexes: `(resource_id, created_at)`, `user_id`.
+- `commons_comment_mentions`: who each comment mentions (`comment_id`, `user_id`). Index: `user_id`.
+- Notices use the `notifications` table from Phase 5c (kind `mention`). Component: `src/components/ResourceComments.astro`. Tests: `tests/roadmap-phase6b.spec.ts`.
 
 **Old tables:** `knowledge_items` and `circle_resources` are no longer read or written by the site. They were kept, not deleted, so nothing is lost. Retiring them is an operator decision (see TODO.md).
 

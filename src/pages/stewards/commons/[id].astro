@@ -2,6 +2,7 @@
 import Base from "../../../layouts/Base.astro";
 import CommonsIcon from "../../../components/CommonsIcon.astro";
 import TagInput from "../../../components/TagInput.astro";
+import ResourceComments from "../../../components/ResourceComments.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import {
   VISIBILITIES,
@@ -15,7 +16,7 @@ import {
   visibilityLabel,
 } from "../../../lib/commons";
 import { canSeeResource, circleAccess } from "../../../lib/commons-access";
-import { getCommonsResource, getCoreResource, listCommonsResources } from "../../../lib/db";
+import { getCommonsResource, getCoreResource, listCommonsComments, listCommonsResources, listMentionableStewards } from "../../../lib/db";
 import { MEETING_TYPES } from "../../../lib/meeting-notes";
 import "../../../styles/commons.css";
 
@@ -69,6 +70,8 @@ const isMeetingNotes = !!notesFolder && !isFolder && r.kind === "document" && !r
 const type = resourceType({ ...r, in_meeting_notes: isMeetingNotes });
 const templatesHref = `/stewards/commons/templates/${circle.slug}`;
 const publicHref = `/commons/${r.id}`;
+// Comments (Roadmap 6.6): on documents, files and links, not folders.
+const [comments, stewards] = isFolder ? [[], []] : await Promise.all([listCommonsComments(r.id), listMentionableStewards()]);
 // Tags already used in this circle, offered as suggestions when editing.
 const circleTags = canEdit
   ? [...new Map(rows.flatMap((x) => parseTags(x.tags)).map((t) => [t.toLowerCase(), t] as [string, string])).values()].sort((a, b) =>
@@ -271,6 +274,9 @@ const circleTags = canEdit
           </div>
         </form>
       </details>
+    )}
+    {!isFolder && (
+      <ResourceComments resourceId={r.id} comments={comments} stewards={stewards} viewerId={user.id} canModerate={canReview} />
     )}
   </article>
 

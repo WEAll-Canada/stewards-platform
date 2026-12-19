@@ -38,7 +38,7 @@ const label = unread > 0 ? `Notifications, ${unread} unread` : "Notifications";
       {unread > 0 && <button class="bell__mark" type="button" data-bell-read-all>Mark all read</button>}
     </div>
     {items.length === 0 ? (
-      <p class="bell__empty">Nothing yet. Reminders for events you’re going to show up here.</p>
+      <p class="bell__empty">Nothing yet. Reminders for events you’re going to, and comments that @mention you, show up here.</p>
     ) : (
       <ul class="bell__list">
         {items.map((n) => (

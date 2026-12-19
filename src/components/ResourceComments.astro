@@ -1,0 +1,223 @@
+---
+// Roadmap 6.6: comments on a Commons resource, with @mentions of stewards (Q6.7–Q6.10).
+// Anyone who can open the resource (signed in) can comment; the author, the circle's named roles
+// and admins can delete. Typing @ offers any steward (Q6.8); they get a notice in the bell.
+// Permissions are checked again in /api/commons/comments.
+import type { CommonsCommentRow, MentionableSteward } from "../lib/db";
+import CommonsIcon from "./CommonsIcon.astro";
+import StewardAvatar from "./StewardAvatar.astro";
+
+interface Props {
+  resourceId: number;
+  comments: CommonsCommentRow[];
+  stewards: MentionableSteward[];
+  viewerId: number;
+  /** The circle's named roles and admins can delete any comment here. */
+  canModerate: boolean;
+}
+
+const { resourceId, comments, stewards, viewerId, canModerate } = Astro.props;
+
+type Part = { text: string; mention?: boolean };
+/** Split a comment into plain text and the "@Name" mentions it really contains. */
+function parts(body: string, mentionsJson: string): Part[] {
+  let names: string[] = [];
+  try {
+    names = (JSON.parse(mentionsJson) as { name: string }[]).map((m) => `@${m.name}`).filter((n) => n.length > 1);
+  } catch {
+    names = [];
+  }
+  if (names.length === 0) return [{ text: body }];
+  const escaped = names.sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return body
+    .split(new RegExp(`(${escaped.join("|")})`, "g"))
+    .filter((t) => t !== "")
+    .map((t) => (names.includes(t) ? { text: t, mention: true } : { text: t }));
+}
+const when = (iso: string) =>
+  new Date(iso).toLocaleString("en-CA", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+---
+<section class="comments" id="comments" aria-labelledby="comments-h">
+  <div class="comments__head">
+    <h2 id="comments-h"><CommonsIcon name="comment" size={20} /> Comments{comments.length > 0 && <span class="comments__count"> ({comments.length})</span>}</h2>
+    <button type="button" class="btn btn--quiet discussion-btn" disabled aria-describedby="discussion-soon">
+      <CommonsIcon name="forum" size={16} /> Discussion
+      <span class="soon" id="discussion-soon">Coming soon</span>
+    </button>
+  </div>
+
+  {comments.length === 0 ? (
+    <p class="note">No comments yet. Ask a question, suggest an edit or tag someone with @.</p>
+  ) : (
+    <ol class="comments__list">
+      {comments.map((c) => (
+        <li class="comment" id={`comment-${c.id}`}>
+          <StewardAvatar name={c.author_name} avatarUrl={c.author_avatar} />
+          <div class="comment__main">
+            <p class="comment__meta">
+              <strong>{c.author_name}</strong>
+              <time datetime={c.created_at}>{when(c.created_at)}</time>
+            </p>
+            <p class="comment__body">
+              {parts(c.body, c.mentions).map((p) => (p.mention ? <span class="mention">{p.text}</span> : p.text))}
+            </p>
+            {(c.user_id === viewerId || canModerate) && (
+              <button type="button" class="link-btn comment__delete" data-delete-comment={c.id}>
+                Delete<span class="sr-only"> comment by {c.author_name}</span>
+              </button>
+            )}
+          </div>
+        </li>
+      ))}
+    </ol>
+  )}
+
+  <form class="comments__form" data-comment-form>
+    <label for="comment-body">Add a comment</label>
+    <div class="mention-box">
+      <textarea
+        id="comment-body"
+        name="body"
+        rows="3"
+        maxlength="4000"
+        required
+        placeholder="Write a comment. Type @ to mention a steward."
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="mention-list"
+        data-comment-body
+      ></textarea>
+      <ul class="mention-list" id="mention-list" role="listbox" aria-label="Stewards to mention" hidden data-mention-list></ul>
+    </div>
+    <p class="hint">Anyone you @mention gets a notice in their bell.</p>
+    <p role="alert" class="form-error" data-comment-error></p>
+    <div class="modal__actions">
+      <button type="submit" class="btn btn--primary">Post comment</button>
+    </div>
+  </form>
+</section>
+
+<script define:vars={{ resourceId, stewards }}>
+  const form = document.querySelector("[data-comment-form]");
+  const box = document.querySelector("[data-comment-body]");
+  const list = document.querySelector("[data-mention-list]");
+  const error = document.querySelector("[data-comment-error]");
+  const picked = new Map(); // id -> name
+  let matches = [];
+  let active = 0;
+  let start = -1;
+
+  function closeList() {
+    list.hidden = true;
+    list.innerHTML = "";
+    box.setAttribute("aria-expanded", "false");
+    box.removeAttribute("aria-activedescendant");
+    matches = [];
+  }
+
+  function render() {
+    list.innerHTML = "";
+    matches.forEach((s, i) => {
+      const li = document.createElement("li");
+      li.id = `mention-${s.id}`;
+      li.role = "option";
+      li.textContent = s.name;
+      li.className = i === active ? "is-active" : "";
+      li.setAttribute("aria-selected", i === active ? "true" : "false");
+      li.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        pick(i);
+      });
+      list.appendChild(li);
+    });
+    list.hidden = matches.length === 0;
+    box.setAttribute("aria-expanded", matches.length ? "true" : "false");
+    if (matches.length) box.setAttribute("aria-activedescendant", `mention-${matches[active].id}`);
+  }
+
+  function update() {
+    const before = box.value.slice(0, box.selectionStart);
+    const m = before.match(/(^|\s)@([^@\n]{0,40})$/);
+    if (!m) return closeList();
+    const q = m[2].toLowerCase();
+    start = before.length - m[2].length - 1;
+    matches = stewards
+      .filter((s) => {
+        const n = s.name.toLowerCase();
+        return n.startsWith(q) || n.split(/\s+/).some((w) => w.startsWith(q));
+      })
+      .slice(0, 6);
+    active = 0;
+    render();
+  }
+
+  function pick(i) {
+    const s = matches[i];
+    if (!s) return;
+    const end = box.selectionStart;
+    const insert = `@${s.name} `;
+    box.value = box.value.slice(0, start) + insert + box.value.slice(end);
+    const caret = start + insert.length;
+    box.setSelectionRange(caret, caret);
+    picked.set(s.id, s.name);
+    closeList();
+    box.focus();
+  }
+
+  box.addEventListener("input", update);
+  box.addEventListener("click", update);
+  box.addEventListener("blur", () => setTimeout(closeList, 100));
+  box.addEventListener("keydown", (e) => {
+    if (list.hidden) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      active = (active + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length;
+      render();
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      pick(active);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeList();
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    error.textContent = "";
+    const body = box.value;
+    const mentions = [...picked].filter(([, name]) => body.includes(`@${name}`)).map(([id]) => id);
+    const btn = form.querySelector("[type=submit]");
+    btn.disabled = true;
+    const res = await fetch("/api/commons/comments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resourceId, body, mentions }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok) {
+      location.hash = `comment-${json.id}`;
+      location.reload();
+      return;
+    }
+    error.textContent = json.error || "Something went wrong.";
+    btn.disabled = false;
+  });
+
+  document.querySelectorAll("[data-delete-comment]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm("Delete this comment? This can't be undone.")) return;
+      b.disabled = true;
+      const res = await fetch("/api/commons/comments", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: Number(b.dataset.deleteComment) }),
+      });
+      if (res.ok) return location.reload();
+      const json = await res.json().catch(() => ({}));
+      alert(json.error || "Something went wrong.");
+      b.disabled = false;
+    }),
+  );
+</script>
