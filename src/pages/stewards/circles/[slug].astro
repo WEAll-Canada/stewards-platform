@@ -143,6 +143,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
           <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit`}>Edit page</a>
         )}
       </div>
+      <p class="parent-line created-line" data-circle-created>Created: <time datetime={circle.created_on}>{formatElementDate(circle.created_on)}</time></p>
       {family.parent && (
         <p class="parent-line">Part of: <a href={`/stewards/circles/${family.parent.slug}`}>{family.parent.name}</a></p>
       )}
@@ -952,6 +953,10 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     margin: 0 0 var(--space-2);
     font-size: var(--text-xs, 0.75rem);
     color: var(--color-muted);
+  }
+
+  .created-line {
+    margin-bottom: 0.125rem;
   }
 
   .parent-line a {

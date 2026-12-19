@@ -34,7 +34,7 @@ test("4.2: the element list matches the decisions", () => {
   ]);
   expect(OPTIONAL_ELEMENTS.map((e) => e.label)).toEqual([
     "Welcome statement", "Authority", "Vision & values", "Current priorities",
-    "Success measures", "Key responsibilities", "Deliverables", "Policies & agreements",
+    "Success measures", "Key responsibilities", "Deliverables", "Policies",
     "Role descriptions", "Transparency", "Circle links",
     "Review date", "Forum", "Polls",
   ]);
@@ -76,17 +76,18 @@ test("Q4.7: page order and side-by-side rows", () => {
   expect(rows).toEqual(["aims_domain", "welcome", "purpose+policies", "meetings", "agenda_decisions", "resources"]);
 });
 
-test("Q4.7: parent circle sits just under the circle name", async ({ page }) => {
+test("Q4.7: parent circle sits just under the circle name (with the Created date just above it, Q4.12)", async ({ page }) => {
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator(".circle-hero__title + .parent-line")).toHaveText("Part of: Central Circle");
+  await expect(page.locator(".circle-hero__title + .created-line")).toContainText("Created:");
+  await expect(page.locator(".circle-hero__title + .created-line + .parent-line")).toHaveText("Part of: Central Circle");
 });
 
 test("4.1: every circle page shows the standard sections and the circle's add-ons", async ({ page }) => {
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/central");
   const toc = page.locator(".circle-toc");
-  for (const label of ["Purpose/Aim & Domain", "Authority", "Policies & agreements", "Review date", "Meetings & events · Meeting notes", "Agenda · Decision log", "Resources"]) {
+  for (const label of ["Purpose/Aim & Domain", "Authority", "Policies", "Review date", "Meetings & events · Meeting notes", "Agenda · Decision log", "Resources"]) {
     await expect(toc.getByRole("link", { name: label, exact: true })).toBeVisible();
   }
   await expect(page.locator("#el-purpose")).toContainText("keep them connected");
@@ -162,7 +163,7 @@ test("Q4.7: keyboard mode — a Leader chooses the order and puts add-ons side b
   expect(order.slice(0, 3)).toEqual(["purpose", "aims_domain", "policies"]);
 
   // Move Policies up beside Purpose.
-  await menu.getByRole("button", { name: "Move Policies & agreements up" }).click();
+  await menu.getByRole("button", { name: "Move Policies up" }).click();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
   await menu.locator('[data-unit="policies"] [data-beside]').check();
   await expect(status).toHaveText("Order saved. The circle page shows it.");

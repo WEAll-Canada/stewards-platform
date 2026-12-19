@@ -936,6 +936,10 @@ export interface CircleRow {
   membership: string | null;
   pending_request: number;
   parent_circle_id: number | null;
+  /** "Created" date shown on the circle page (YYYY-MM-DD): an admin's date, else when it was added here. */
+  created_on: string;
+  /** True when an admin set the Created date by hand. */
+  created_set_by_admin: number;
 }
 
 /**
@@ -2270,6 +2274,8 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
               ${CIRCLE_MEMBER_COUNT_SQL} AS member_count,
               ${CIRCLE_MEMBERSHIP_SQL} AS membership,
               c.parent_circle_id,
+              COALESCE(c.founded_on, substr(c.created_at, 1, 10)) AS created_on,
+              CASE WHEN c.founded_on IS NULL THEN 0 ELSE 1 END AS created_set_by_admin,
               CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
        FROM circles c
        LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
@@ -3660,6 +3666,30 @@ export async function saveCircleElement(input: {
 }
 
 /** Set (or clear) a circle's parent. Admins only (checked in the API route). Refuses loops. */
+/**
+ * Set a circle's "Created" date by hand (admins only; checked in the API route), for circles that
+ * existed before this site went live. null goes back to the date it was added to the site.
+ */
+export async function setCircleCreatedDate(input: {
+  circleId: number;
+  circleName: string;
+  date: string | null;
+  actorId: number;
+}): Promise<void> {
+  await env.DB.prepare(`UPDATE circles SET founded_on = ?, updated_at = ? WHERE id = ?`)
+    .bind(input.date, nowIso(), input.circleId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.created_date_set",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: input.date
+      ? `Set the Created date of ${input.circleName} to ${input.date}.`
+      : `Reset the Created date of ${input.circleName} to when it was added to the site.`,
+  });
+}
+
 export async function setCircleParent(input: {
   circleId: number;
   parentId: number | null;

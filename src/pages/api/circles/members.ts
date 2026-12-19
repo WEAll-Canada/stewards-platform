@@ -9,6 +9,7 @@ import {
   logActivity,
   removeCircleMember,
   removeCircleRole,
+  setCircleCreatedDate,
   setCircleParent,
   setCircleStatus,
   setCircleRoleTerm,
@@ -56,6 +57,24 @@ export const POST: APIRoute = async ({ request }) => {
     if (parentId !== null && !Number.isFinite(parentId)) return fail("Pick a parent circle.");
     const result = await setCircleParent({ circleId: circle.id, parentId, actorId: user.id });
     return result.ok ? Response.json({ ok: true }) : fail(result.error);
+  }
+
+  // "Created" date shown above Parent circle: admins only (for circles older than the site).
+  if (action === "set_created") {
+    if (!isAdmin) return fail("Only admins can change a circle's Created date.", 403);
+    const raw = String(body.date ?? "").trim();
+    let date: string | null = null;
+    if (raw) {
+      const d = new Date(`${raw}T12:00:00Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== raw) {
+        return fail("Pick a valid date.");
+      }
+      if (raw > new Date().toISOString().slice(0, 10)) return fail("The Created date can't be in the future.");
+      if (raw < "1900-01-01") return fail("Pick a date after 1900.");
+      date = raw;
+    }
+    await setCircleCreatedDate({ circleId: circle.id, circleName: circle.name, date, actorId: user.id });
+    return Response.json({ ok: true, date });
   }
 
   if (action === "set_status") {

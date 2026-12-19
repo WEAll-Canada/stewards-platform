@@ -59,7 +59,7 @@ const unitAnchor = (key: string) =>
     agenda_decisions: "std-agenda-decisions",
     resources: "std-resources",
   })[key] ?? `el-${key}`;
-const fixedAnchor: Record<string, string> = { parent: "parent", members: "members", how_to_join: "std-how-to-join" };
+const fixedAnchor: Record<string, string> = { created: "created", parent: "parent", members: "members", how_to_join: "std-how-to-join" };
 const circleUrl = `/stewards/circles/${circle.slug}`;
 const variant = normalizeCircleColorToken(circle.color_token);
 const usedColors = await listUsedCircleColorTokens(circle.id);
@@ -101,10 +101,10 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
       </div>
       <p class="menu-help menu-help--drag">
         In page order. Drag <span aria-hidden="true">⠿</span> to move an element. Drop an add-on on the right half of
-        another add-on to put them side by side.
+        another add-on to put them side by side. Use × to remove an add-on you no longer need.
       </p>
       <p class="menu-help menu-help--keys">
-        In page order. Use the arrow buttons to move an element; tick “Beside” to put an add-on next to the one above.
+        In page order. Use the arrow buttons to move an element; tick “Beside” to put an add-on next to the one above. Use × to remove an add-on you no longer need.
       </p>
       <ol class="element-menu__list element-order" data-element-order>
         {units.map((u, i) => (
@@ -116,6 +116,18 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
                 {u.label}
                 {u.locked && <span class="visually-hidden">(standard, can’t be removed)</span>}
               </a>
+              {!u.locked && (
+                <button
+                  type="button"
+                  class="menu-remove"
+                  data-remove-element={u.key}
+                  data-label={u.label}
+                  aria-label={`Remove ${u.label} from the circle page`}
+                  title="Remove from the circle page"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
             </div>
             <span class="order-controls">
               <button type="button" class="order-btn" data-move="up" aria-label={`Move ${u.label} up`} title="Move up">↑</button>
@@ -262,6 +274,28 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
         </div>
       </section>
 
+      <section class="edit-section" id="created">
+        <h2><span aria-hidden="true">🔒</span> Created date</h2>
+        <p class="meta">
+          Shown small, just above Parent circle: <strong>Created: {formatElementDate(circle.created_on)}</strong>.
+          {circle.created_set_by_admin ? " Set by an admin." : " This is when the circle was added to this site."}
+          {!isAdmin && " Only admins can change it."}
+        </p>
+        {isAdmin && (
+          <>
+            <p class="meta">If the circle existed before this site went live, set the date it really started.</p>
+            <form id="created-form" class="parent-row">
+              <input type="date" name="date" aria-label="Created date" value={circle.created_on} max={new Date().toISOString().slice(0, 10)} required />
+              <button class="btn btn--quiet" type="submit">Save date</button>
+              {circle.created_set_by_admin ? (
+                <button class="btn btn--quiet" type="button" data-created-reset>Use the date it was added to the site</button>
+              ) : null}
+            </form>
+            <p id="created-status" role="status"></p>
+          </>
+        )}
+      </section>
+
       {isAdmin && !isCentral ? (
         <section class="edit-section" id="parent">
           <h2><span aria-hidden="true">🔒</span> Parent circle</h2>
@@ -297,7 +331,7 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
           <section class="edit-section element-section" id={`el-${e.key}`}>
             <div class="element-head">
               <h2>{e.label}</h2>
-              <button type="button" class="btn btn--quiet" data-remove-element={e.key} data-label={e.label}>Remove</button>
+              <button type="button" class="btn btn--quiet" data-remove-element={e.key} data-label={e.label}>Remove from page</button>
             </div>
             {e.kind === "soon" ? (
               <p class="soon">Coming soon (roadmap {e.comingIn}). It shows on the circle page as “Coming soon” until then.</p>
@@ -621,6 +655,25 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     font-size: 0.7rem;
     color: var(--color-ink-soft);
     padding: 0 var(--space-2) 0.2rem;
+  }
+
+  .menu-remove {
+    margin-left: auto;
+    padding: 0 0.4rem;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: none;
+    color: var(--color-muted);
+    font: inherit;
+    font-size: 1.1rem;
+    line-height: 1.3;
+    cursor: pointer;
+  }
+
+  .menu-remove:hover,
+  .menu-remove:focus-visible {
+    border-color: var(--color-danger);
+    color: var(--color-danger);
   }
 
   .order-controls {
@@ -1058,6 +1111,18 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     }
     return true;
   }
+
+  // "Created" date (admins only).
+  const createdForm = document.querySelector<HTMLFormElement>("#created-form");
+  const saveCreated = async (date: string) => {
+    const statusEl = document.querySelector<HTMLParagraphElement>("#created-status");
+    if (await membersRequest({ action: "set_created", date }, statusEl)) location.reload();
+  };
+  createdForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveCreated(String(new FormData(createdForm).get("date") ?? ""));
+  });
+  document.querySelector("[data-created-reset]")?.addEventListener("click", () => saveCreated(""));
 
   const parentForm = document.querySelector<HTMLFormElement>("#parent-form");
   parentForm?.addEventListener("submit", async (event) => {

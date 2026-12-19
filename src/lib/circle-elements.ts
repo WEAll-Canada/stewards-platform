@@ -51,7 +51,7 @@ export const OPTIONAL_ELEMENTS: CircleElement[] = [
   { key: "success_measures", label: "Success measures", help: "How will we know we're doing well?", kind: "text" },
   { key: "responsibilities", label: "Key responsibilities", help: "What do we have responsibility for?", kind: "text" },
   { key: "deliverables", label: "Deliverables", help: "What do we produce, and who is it for?", kind: "text" },
-  { key: "policies", label: "Policies & agreements", help: "What standing agreements has this circle consented to?", kind: "text" },
+  { key: "policies", label: "Policies", help: "What standing agreements has this circle consented to?", kind: "text" },
   { key: "role_descriptions", label: "Role descriptions", help: "What does each role in this circle do?", kind: "text" },
   { key: "resources_budget", label: "Transparency", help: "What resources do we have access to, and how are we accountable for our outputs?", kind: "text" },
   { key: "dependencies", label: "Circle links", help: "Which circles or partners do we rely on or work closely with?", kind: "text" },
@@ -109,6 +109,7 @@ export const STANDARD_UNITS: LayoutUnit[] = [
 
 /** Always in the same place, so not in the order list. */
 export const FIXED_ELEMENTS = [
+  { key: "created", label: "Created date", where: "just above Parent circle" },
   { key: "parent", label: "Parent circle", where: "just under the circle name" },
   { key: "members", label: "Members & roles", where: "in the side column" },
   { key: "how_to_join", label: "How to join", where: "a button for stewards who aren't members" },
