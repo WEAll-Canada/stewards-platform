@@ -10,6 +10,7 @@ import { currentUser, hasRole } from "../../../lib/auth";
 import { formatElementDate, layoutRows, optionalElement, orderedUnits, reviewIsDue } from "../../../lib/circle-elements";
 import { NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../../../lib/circle-roles";
 import {
+  listMeetingTemplates,
   aimsDomainApproverCircle,
   canApproveAimsDomain,
   getAimsDomain,
@@ -26,6 +27,7 @@ import {
 } from "../../../lib/db";
 import { profilePopupData, profilePopupJson, roleText } from "../../../lib/profile-popup";
 import { cleanRichText } from "../../../lib/rich-text";
+import { circleTemplates } from "../../../lib/meeting-notes";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -39,6 +41,10 @@ const myCircles = await listUserCircles(user.id);
 const members = await listCircleMembers(circle.id);
 const decisions = await listCircleDecisions(circle.id);
 const canContribute = !!circle.membership || hasRole(user, "admin");
+// Meeting notes templates (Roadmap 4.4, Q4.8): listed in the Meeting notes section. Members and
+// admins (who can see the circle's Commons) get links to them.
+const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
+const templatesHref = `/stewards/commons/templates/${circle.slug}`;
 const canEdit = circle.membership === "lead" || hasRole(user, "admin");
 const memberIds = new Set(members.map((m) => m.user_id));
 const family = await getCircleFamily(circle.id);
@@ -110,6 +116,8 @@ const adApproverText = adApprover
 const showAdPending = !!aimsDomain.pending && (canContribute || canApproveAd);
 const adDraft = aimsDomain.pending ?? aimsDomain.approved;
 const shortDate = (iso: string | null) => (iso ? formatTermDate(iso.slice(0, 10)) : "");
+// A new circle shows "Waiting for approval" until its first Aims & Domain are approved (Q4.3).
+const waitingForApproval = !aimsDomain.approved && !!aimsDomain.pending;
 
 // "On this page" jump links (Roadmap 3.3), in page order.
 const toc = units
@@ -128,6 +136,9 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     <div>
       <div class="circle-hero__title">
         <h1>{circle.name}</h1>
+        {waitingForApproval && (
+          <span class="waiting-tag" title={`Its Aims and Domain are waiting for approval by ${adApproverText}`}>Waiting for approval</span>
+        )}
         {canEdit && (
           <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit`}>Edit page</a>
         )}
@@ -162,7 +173,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   {canEdit && circle.setup_completed === 0 && (
     <section class="circle-notice">
       <p>
-        This circle hasn’t finished its initial setup yet.{" "}
+        This circle hasn’t finished its setup yet. It needs Aims and Domain and a Leader.{" "}
         <a class="btn btn--primary" href={`/stewards/circles/${circle.slug}/setup`}>Complete circle setup →</a>
       </p>
     </section>
@@ -408,9 +419,25 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
             </ul>
           )}
         </section>
-      <section class="circle-section circle-soon" id="meeting-notes" aria-labelledby="meeting-notes-heading">
+      <section class="circle-section" id="meeting-notes" aria-labelledby="meeting-notes-heading">
         <h2 id="meeting-notes-heading">Meeting notes</h2>
-        <p class="meta">{soonNote("notes for each meeting, made from the circle’s template")}</p>
+        <h3 class="templates-heading">Templates</h3>
+        <ul class="template-list">
+          {notesTemplates.map((t) => (
+            <li>
+              {canContribute ? (
+                <a href={`${templatesHref}#${t.kind === "custom" ? `template-${t.id}` : `template-${t.kind}`}`}>{t.label}</a>
+              ) : (
+                t.label
+              )}
+              {t.kind !== "custom" && !t.usesStandard && <span class="meta"> · this circle’s own version</span>}
+            </li>
+          ))}
+        </ul>
+        <p class="meta">
+          Coming soon: the notes themselves, made from the matching template when each scheduled meeting starts.
+          {canContribute && <> <a href={templatesHref}>See or change the templates →</a></>}
+        </p>
       </section>
               </div>
             ) : u.key === "agenda_decisions" ? (
@@ -561,6 +588,26 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
 </Base>
 
 <style>
+  .templates-heading {
+    font-size: var(--text-sm);
+    margin: 0 0 var(--space-1);
+  }
+
+  .template-list {
+    margin: 0 0 var(--space-2);
+    padding-left: var(--space-5);
+  }
+
+  .waiting-tag {
+    display: inline-block;
+    padding: 0.1rem 0.6rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    color: var(--color-ink-soft);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
   .crumb {
     font-size: var(--text-sm);
     color: var(--color-muted);

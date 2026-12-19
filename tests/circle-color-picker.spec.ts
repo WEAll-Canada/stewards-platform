@@ -22,7 +22,8 @@ test("colour mark picker shows a ring beside every colour and sends the choice",
   await expect(button.locator(".weall-circle")).toHaveCount(1);
 
   await button.click();
-  const options = dialog.getByRole("option");
+  // Only the colour list's options (the pop-up also has a parent circle drop-down since Roadmap 4.6).
+  const options = dialog.locator("[data-color-list]").getByRole("option");
   const count = await options.count();
   expect(count).toBeGreaterThan(1);
   for (let i = 0; i < count; i++) {

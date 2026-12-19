@@ -28,6 +28,7 @@ export const POST: APIRoute = async ({ request }) => {
     description: String(body.description ?? ""),
     colorToken: String(body.colorToken ?? ""),
     leadUserIds,
+    parentId: body.parentId ? Number(body.parentId) : null,
     actorId: user.id,
   });
 

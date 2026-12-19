@@ -58,7 +58,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 1 | Quick fixes, welcome page, email default | ✅ done 2026-12-18, staging yes |
 | 2 | Circle roles, Central Circle, admin Circles tabs | ✅ done 2026-12-18, staging yes (2a and 2b) |
 | 3 | Circles list cards and circle page redesign | ✅ done 2026-12-18: 3a staging yes (3.1–3.3, 3.6–3.8, one Leader per circle); 3b (3.4 Aims & Domain, 3.5 layout) staging yes |
-| 4 | New-circle process and sociocratic elements menu | 🔄 in progress: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes 2026-12-18; next 4b (4.3–4.6) |
+| 4 | New-circle process and sociocratic elements menu | ✅ done 2026-12-18: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes; 4b (4.3–4.6, meeting notes templates Q4.8–Q4.10) staging yes |
 | 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
 | 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
 | 7 | Meeting notes generated from events | ☐ not started |
@@ -211,10 +211,11 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
   - How to join
   - ToR link
   - Parent circle
-- [ ] **4.3 Setup flow order:** welcome statement → Aims & Domain (required, rich text, per the Phase 3.4 helper text) → members and roles (Leader, Delegate, Facilitator, Secretary, Member, with a term date for all but Member, using Phase 2 storage) → other chosen elements.
-- [ ] **4.4 Meeting notes template** element: a rich text template that auto-fills new meeting notes for this circle (feeds Phase 7).
-- [ ] **4.5 Minimum to start a circle:** ❓Q4.2. Enforce that minimum before "Finish setup" is enabled.
-- [ ] **4.6 Add a circle (admin):** after Phase 1.5 only admins create circles. The create pop-up asks name + parent circle + initial Leader(s), then the Leader finishes setup as today.
+- [x] **4.3 Setup flow order:** welcome statement → Aims & Domain (required, rich text, per the Phase 3.4 helper text) → members and roles (Leader, Delegate, Facilitator, Secretary, Member, with a term date for all but Member, using Phase 2 storage) → other chosen elements.
+- [x] **4.4 Meeting notes template** element: a rich text template that auto-fills new meeting notes for this circle (feeds Phase 7).
+- [x] **4.5 Minimum to start a circle:** ❓Q4.2. Enforce that minimum before "Finish setup" is enabled.
+- [x] **4.6 Add a circle (admin):** after Phase 1.5 only admins create circles. The create pop-up asks name + parent circle + initial Leader(s), then the Leader finishes setup as today.
+  - Built note (4b): `setup.astro` is now five steps that each save on their own (welcome → Aims and Domain → members and roles via `CircleRolesManager` → add-ons + meeting notes template → name, purpose line, How to join, colour), with a "Needed to finish setup" checklist. Finishing goes through `/api/circles/setup` (`finishCircleSetup` / `circleSetupMissing` in `db.ts`); the old `/api/circles/update` no longer marks setup done while something is missing. Aims & Domain count once written (approved or waiting); a circle whose first ones wait shows "Waiting for approval" on its page and card (`listCirclesWaitingForApproval`). Templates (Q4.8–Q4.10): the `meeting_notes_templates` table (migration 0032; the single column from 0031 is no longer used and its text moved into the internal template). Internal, External and Loose templates always exist (standard text in `src/lib/meeting-notes.ts` until changed) plus custom ones; they live on `/stewards/commons/templates/<circle>` (a built-in card in `CircleResources`, so in the Commons tab and the circle page's Resources), are listed in the circle page's Meeting notes section, and can be saved from the circle's Meeting Notes page in the Commons ("Save these notes as a template"). Route: `/api/circles/meeting-templates`. Still for Phase 7: "Save as template" in the real notes editor, and notes made from the matching template when a scheduled meeting starts. The pop-up keeps an optional purpose line and the colour (cards still show both).
 
 ❓ Checkpoints for Phase 4
 - **Q4.1** Confirm or edit the list of sociocratic elements (show the list).
@@ -475,3 +476,6 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q4.5 · Welcome statement, Forum and Polls are all **optional** add-ons (Forum and Polls show "Coming soon" until Phases 8–9).
 - 2026-12-18 · Q4.6 · Optional add-ons are edited directly by the circle's named roles and admins, no approval; every change goes in the activity log. Only Aims & Domain need parent approval.
 - 2026-12-18 · Q4.7 (Rebecca, mid-build) · Layout: circles choose the **order** elements appear in (for example Welcome first). The menu is **one list** in page order (standard and added not separated). Add-ons can sit **side by side** instead of one under another. Standard elements come in fixed clusters, on the page and in the menu: **Aims and domain** side by side with a link to the fuller ToR just below (one menu entry, "Aims and domain"); **Meetings & events beside Meeting notes**; **Agenda beside Decision log**. **Parent circle always sits just below the circle name**, small and unobtrusive.
+- 2026-12-18 · Q4.8 (Rebecca, after seeing 4b in the preview) · Meeting notes templates are **saved from the circle's meeting notes editor in its Commons**, with **several templates to choose from by meeting/event type**. Templates are **visible on the circle page**, both in the **Resources view** and in the **Meeting notes section** (not "Coming soon"). Notes are **made automatically from the template when a scheduled meeting starts** (this also answers Q7.1: on the day, when the meeting starts, not when the event is created).
+- 2026-12-18 · Q4.9 · Scope: build the templates now (one per meeting type, kept with the circle's Commons resources and shown in the circle page's Resources and Meeting notes sections); "save as template" from the meeting notes editor and notes made automatically when a meeting starts come in Phase 7.
+- 2026-12-18 · Q4.10 · Template types: Internal, External and Loose meetings (the Phase 5 event types), plus custom templates a circle names itself (for example "Retreat").

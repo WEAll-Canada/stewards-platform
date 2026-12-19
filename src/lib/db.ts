@@ -1,6 +1,7 @@
 // The only place SQL queries live. Pages and API routes call these functions.
 import { env } from "cloudflare:workers";
 import { CORE_RESOURCES } from "./commons";
+import type { TemplateRow } from "./meeting-notes";
 import {
   CENTRAL_CIRCLE_SLUG,
   NAMED_ROLE_LABELS,
@@ -2367,11 +2368,22 @@ export async function createCircleByAdmin(input: {
   description: string;
   colorToken: string;
   leadUserIds: number[];
+  /** Parent circle (Roadmap 4.6). Leave out or null for Central Circle (the default, Q2.5). */
+  parentId?: number | null;
   actorId?: number;
 }): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
   const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Circle name is required." };
   if (await circleNameTaken(name)) return { ok: false, error: DUPLICATE_CIRCLE_NAME };
+  let parentId: number | null = null;
+  if (input.parentId) {
+    const parent = await env.DB.prepare(`SELECT id, slug FROM circles WHERE id = ?`)
+      .bind(input.parentId)
+      .first<{ id: number; slug: string }>();
+    if (!parent) return { ok: false, error: "Parent circle not found." };
+    // Central Circle is the default parent, stored as "no parent" (Q2.5).
+    parentId = parent.slug === CENTRAL_CIRCLE_SLUG ? null : parent.id;
+  }
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
   }
@@ -2402,10 +2414,10 @@ export async function createCircleByAdmin(input: {
 
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const res = await env.DB.prepare(
-    `INSERT INTO circles (slug, name, color_token, status, description, setup_completed, enabled_modules, updated_at)
-     VALUES (?, ?, ?, 'active', ?, 0, 'members|events|resources|decisions', ?)`,
+    `INSERT INTO circles (slug, name, color_token, status, description, setup_completed, enabled_modules, parent_circle_id, updated_at)
+     VALUES (?, ?, ?, 'active', ?, 0, 'members|events|resources|decisions', ?, ?)`,
   )
-    .bind(slug, name.slice(0, 120), input.colorToken, input.description.trim().slice(0, 1000), now)
+    .bind(slug, name.slice(0, 120), input.colorToken, input.description.trim().slice(0, 1000), parentId, now)
     .run();
   const circleId = Number(res.meta.last_row_id);
 
@@ -2433,6 +2445,175 @@ export async function createCircleByAdmin(input: {
   }
 
   return { ok: true, id: circleId, slug, name };
+}
+
+/**
+ * What a circle still needs before its setup can be finished (Roadmap 4.5, Q4.2): a name, Aims,
+ * Domain, a Leader and a parent circle. The name is always there and the parent defaults to
+ * Central Circle, so in practice: Aims & Domain written (approved or waiting, Q4.3) and a Leader.
+ * Returns plain labels for what's missing; empty means ready.
+ */
+export async function circleSetupMissing(circleId: number): Promise<string[]> {
+  const row = await env.DB.prepare(
+    `SELECT TRIM(c.name) <> '' AS has_name,
+            EXISTS (SELECT 1 FROM circle_aims_domain v
+                    WHERE v.circle_id = c.id AND v.status IN ('approved', 'pending')) AS has_aims_domain,
+            EXISTS (SELECT 1 FROM circle_role_assignments ra JOIN users u ON u.id = ra.user_id
+                    WHERE ra.circle_id = c.id AND ra.role = 'leader' AND u.status = 'active') AS has_leader
+     FROM circles c WHERE c.id = ?`,
+  )
+    .bind(circleId)
+    .first<{ has_name: number; has_aims_domain: number; has_leader: number }>();
+  if (!row) return ["the circle"];
+  const missing: string[] = [];
+  if (!row.has_name) missing.push("a name");
+  if (!row.has_aims_domain) missing.push("Aims and Domain");
+  if (!row.has_leader) missing.push("a Leader");
+  return missing;
+}
+
+/** Mark a circle's setup finished, if nothing is missing. Permission is checked in the API route. */
+export async function finishCircleSetup(
+  circleId: number,
+): Promise<{ ok: true } | { ok: false; missing: string[] }> {
+  const missing = await circleSetupMissing(circleId);
+  if (missing.length) return { ok: false, missing };
+  await env.DB.prepare(`UPDATE circles SET setup_completed = 1, updated_at = ? WHERE id = ?`)
+    .bind(nowIso(), circleId)
+    .run();
+  return { ok: true };
+}
+
+/**
+ * Circles whose first Aims & Domain are written but not approved yet (Q4.3): they show as
+ * "Waiting for approval" until the parent circle (or an admin) approves.
+ */
+export async function listCirclesWaitingForApproval(): Promise<Set<number>> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT DISTINCT v.circle_id FROM circle_aims_domain v
+       WHERE v.status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM circle_aims_domain a WHERE a.circle_id = v.circle_id AND a.status = 'approved')`,
+    ).all<{ circle_id: number }>();
+    return new Set(results.map((r) => r.circle_id));
+  } catch {
+    return new Set();
+  }
+}
+
+/** A circle's saved meeting notes templates (Roadmap 4.4, Q4.8–Q4.10), not removed. */
+export async function listMeetingTemplates(circleId: number): Promise<TemplateRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.kind, t.name, t.body_html, t.updated_at,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS updated_by_name
+       FROM meeting_notes_templates t
+       LEFT JOIN users u ON u.id = t.updated_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE t.circle_id = ? AND t.removed_at IS NULL
+       ORDER BY t.kind = 'custom', t.name COLLATE NOCASE, t.id`,
+    )
+      .bind(circleId)
+      .all<TemplateRow>();
+    return results;
+  } catch {
+    // Before migration 0032 runs.
+    return [];
+  }
+}
+
+/**
+ * Save a circle's template for one meeting type (Internal, External, Loose). An empty html means
+ * "use the standard text again". The html must already be cleaned (cleanRichText).
+ */
+export async function saveStandardMeetingTemplate(input: {
+  circleId: number;
+  kind: "internal" | "external" | "loose";
+  html: string;
+  actorId: number;
+}): Promise<void> {
+  const now = nowIso();
+  const updated = await env.DB.prepare(
+    `UPDATE meeting_notes_templates SET body_html = ?, updated_by = ?, updated_at = ?, removed_at = NULL
+     WHERE circle_id = ? AND kind = ?`,
+  )
+    .bind(input.html, input.actorId, now, input.circleId, input.kind)
+    .run();
+  if (!updated.meta.changes) {
+    await env.DB.prepare(
+      `INSERT INTO meeting_notes_templates (circle_id, kind, body_html, created_by, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(input.circleId, input.kind, input.html, input.actorId, input.actorId, now)
+      .run();
+  }
+}
+
+/** True if the circle already has a template with this name (custom ones, and the three type names). */
+async function meetingTemplateNameTaken(circleId: number, name: string, exceptId?: number): Promise<boolean> {
+  const wanted = name.trim().replace(/\s+/g, " ").toLowerCase();
+  if (["internal meeting", "external meeting", "loose meeting"].includes(wanted)) return true;
+  const { results } = await env.DB.prepare(
+    `SELECT id, name FROM meeting_notes_templates WHERE circle_id = ? AND kind = 'custom' AND removed_at IS NULL`,
+  )
+    .bind(circleId)
+    .all<{ id: number; name: string }>();
+  return results.some((r) => r.id !== exceptId && r.name.trim().replace(/\s+/g, " ").toLowerCase() === wanted);
+}
+
+/** Add a custom template with the circle's own name (Q4.10). The html must already be cleaned. */
+export async function createCustomMeetingTemplate(input: {
+  circleId: number;
+  name: string;
+  html: string;
+  actorId: number;
+}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
+  const name = input.name.trim().replace(/\s+/g, " ").slice(0, 80);
+  if (!name) return { ok: false, error: "Please give the template a name." };
+  if (await meetingTemplateNameTaken(input.circleId, name)) {
+    return { ok: false, error: "This circle already has a template with that name." };
+  }
+  const row = await env.DB.prepare(
+    `INSERT INTO meeting_notes_templates (circle_id, kind, name, body_html, created_by, updated_by, updated_at)
+     VALUES (?, 'custom', ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.circleId, name, input.html, input.actorId, input.actorId, nowIso())
+    .first<{ id: number }>();
+  return { ok: true, id: row!.id };
+}
+
+/** Change a custom template's name and text. It must belong to the circle. */
+export async function updateCustomMeetingTemplate(input: {
+  id: number;
+  circleId: number;
+  name: string;
+  html: string;
+  actorId: number;
+}): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+  const name = input.name.trim().replace(/\s+/g, " ").slice(0, 80);
+  if (!name) return { ok: false, error: "Please give the template a name." };
+  if (await meetingTemplateNameTaken(input.circleId, name, input.id)) {
+    return { ok: false, error: "This circle already has a template with that name." };
+  }
+  const res = await env.DB.prepare(
+    `UPDATE meeting_notes_templates SET name = ?, body_html = ?, updated_by = ?, updated_at = ?
+     WHERE id = ? AND circle_id = ? AND kind = 'custom' AND removed_at IS NULL`,
+  )
+    .bind(name, input.html, input.actorId, nowIso(), input.id, input.circleId)
+    .run();
+  if (!res.meta.changes) return { ok: false, error: "That template no longer exists." };
+  return { ok: true, name };
+}
+
+/** Remove a custom template (the three standard ones can't be removed). Returns its name. */
+export async function removeCustomMeetingTemplate(id: number, circleId: number): Promise<string | null> {
+  const row = await env.DB.prepare(
+    `UPDATE meeting_notes_templates SET removed_at = ?
+     WHERE id = ? AND circle_id = ? AND kind = 'custom' AND removed_at IS NULL RETURNING name`,
+  )
+    .bind(nowIso(), id, circleId)
+    .first<{ name: string }>();
+  return row?.name ?? null;
 }
 
 /** Add an active steward to a circle as a Member (keeps any roles they already hold there). */

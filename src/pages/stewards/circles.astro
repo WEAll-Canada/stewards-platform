@@ -15,6 +15,7 @@ import {
   listActiveStewardsSimple,
   listCircleCardMembers,
   listCirclesForUser,
+  listCirclesWaitingForApproval,
   listNextOpenEventByCircle,
   listPendingCircleInvitationsForUser,
   listPendingCircleSetupsForUser,
@@ -34,6 +35,8 @@ const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const allStewards = isAdmin ? await listActiveStewardsSimple() : [];
 const graph = await getCircleMapGraph();
 const nextOpenEvents = await listNextOpenEventByCircle();
+// New circles whose first Aims & Domain wait for the parent circle's approval (Roadmap Q4.3).
+const waitingForApproval = await listCirclesWaitingForApproval();
 const centralCircle = circles.find((c) => c.slug === "central");
 
 // Member photo row on each card (Roadmap 3.1; Q3.4: up to 8 photos, then "+N").
@@ -146,6 +149,9 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <div>
             <strong><a href={`/stewards/circles/${c.slug}`}>{c.name}</a></strong>
             {c.status === "dormant" && <span class="meta"> · dormant</span>}
+            {waitingForApproval.has(c.id) && (
+              <span class="waiting-tag" title="Its Aims and Domain are waiting for the parent circle’s approval">Waiting for approval</span>
+            )}
             <div class="meta">{c.member_count} members</div>
           </div>
         </div>
@@ -234,13 +240,26 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <input name="name" required maxlength="120" placeholder="e.g. Youth &amp; Future Generations" />
         </label>
         <label>
-          One line purpose statement
+          Parent circle
+          <select name="parentId">
+            <option value="">Central Circle (default)</option>
+            {circles.filter((c) => c.slug !== "central").map((c) => (
+              <option value={c.id}>{c.name}{c.status === "dormant" ? " (dormant)" : ""}</option>
+            ))}
+          </select>
+          <span class="dialog-hint">The circle this one is part of. Its named roles approve the new circle’s Aims and Domain.</span>
+        </label>
+        <StewardLeadPicker stewards={allStewards} />
+        <label>
+          One line purpose statement <span class="dialog-hint">(optional, shown on the circle’s card)</span>
           <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?"></textarea>
         </label>
         <CircleColorSelect availableColors={availableColors} />
-        <StewardLeadPicker stewards={allStewards} />
+        <p class="dialog-hint">
+          The Leader then finishes setup: welcome statement, Aims and Domain, members and roles, and any other elements.
+        </p>
         <div class="dialog-actions">
-          <button class="btn btn--primary" type="submit">Create &amp; notify steward(s)</button>
+          <button class="btn btn--primary" type="submit">Create &amp; notify the Leader</button>
           <button class="btn btn--quiet" type="button" id="add-circle-cancel">Cancel</button>
         </div>
         <p id="add-circle-status" role="status"></p>
@@ -357,6 +376,24 @@ const safePayload = payload.replaceAll("<", "\\u003c");
   .dialog-form {
     display: grid;
     gap: var(--space-3);
+  }
+
+  .waiting-tag {
+    display: inline-block;
+    margin-left: var(--space-2);
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    color: var(--color-ink-soft);
+    font-size: var(--text-xs, 0.75rem);
+    font-weight: 600;
+  }
+
+  .dialog-hint {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: 400;
+    color: var(--color-muted);
   }
 
   .dialog-form > label {
@@ -687,6 +724,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         name: fields.get("name"),
+        parentId: fields.get("parentId") || null,
         description: fields.get("description"),
         colorToken: fields.get("colorToken"),
         leadUserIds,

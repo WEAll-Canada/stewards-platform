@@ -7,10 +7,12 @@ import RichTextEditor from "../../../../components/RichTextEditor.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
 import { FIXED_ELEMENTS, OPTIONAL_ELEMENTS, formatElementDate, orderedUnits } from "../../../../lib/circle-elements";
 import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
+import { circleTemplates } from "../../../../lib/meeting-notes";
 import {
   getAimsDomain,
   getCircleBySlug,
   getCoreResource,
+  listMeetingTemplates,
   listCircleElements,
   getCircleFamily,
   listActiveStewardsSimple,
@@ -48,6 +50,8 @@ const notAdded = OPTIONAL_ELEMENTS.filter((e) => !elements.has(e.key));
 const units = orderedUnits(elements);
 const aimsDomain = await getAimsDomain(circle.id);
 const tor = await getCoreResource(circle.id, "tor_decisions");
+const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
+const templatesHref = `/stewards/commons/templates/${circle.slug}`;
 const unitAnchor = (key: string) =>
   ({
     aims_domain: "std-aims-domain",
@@ -226,8 +230,20 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
           </div>
           <div>
             <h3>Meeting notes</h3>
-            <p class="soon">Coming soon: notes made for each meeting from a template (roadmap Phase 7).</p>
+            <p class="soon">Coming soon: notes made for each meeting (roadmap Phase 7), from the templates below.</p>
           </div>
+        </div>
+        <div class="templates-box">
+          <h3>Meeting notes templates</h3>
+          <p class="meta">
+            Kept with the circle’s Commons resources. Notes for each scheduled meeting will be made from the matching one when it starts.
+          </p>
+          <ul>
+            {notesTemplates.map((t) => (
+              <li>{t.label}{t.kind !== "custom" && <span class="meta">{t.usesStandard ? " · standard text" : " · this circle’s own version"}</span>}</li>
+            ))}
+          </ul>
+          <p><a href={templatesHref}>See, change or add templates →</a></p>
         </div>
       </section>
 
@@ -323,6 +339,17 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
 </Base>
 
 <style>
+  .templates-box {
+    margin-top: var(--space-4);
+    padding: var(--space-4);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .templates-box h3 {
+    margin: 0 0 var(--space-1);
+  }
+
   .crumb {
     font-size: var(--text-sm);
     color: var(--color-muted);
@@ -1041,5 +1068,6 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
       if (statusEl) statusEl.textContent = "Saved.";
     }
   });
+
 
 </script>

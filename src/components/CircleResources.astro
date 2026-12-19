@@ -7,7 +7,8 @@ import CommonsCard from "./CommonsCard.astro";
 import CommonsIcon from "./CommonsIcon.astro";
 import TagInput from "./TagInput.astro";
 import { MAX_UPLOAD_BYTES, UPLOAD_ACCEPT, circleAccentVar, formatBytes, parseTags } from "../lib/commons";
-import { ensureCoreResources, listCommonsResources } from "../lib/db";
+import { ensureCoreResources, listCommonsResources, listMeetingTemplates } from "../lib/db";
+import { circleTemplates } from "../lib/meeting-notes";
 import "../styles/commons.css";
 
 interface Props {
@@ -23,6 +24,9 @@ await ensureCoreResources(circle.id);
 const rows = await listCommonsResources(circle.id, userId, canReview);
 const pending = rows.filter((r) => r.status === "pending");
 const resources = rows.filter((r) => r.status === "approved");
+// Meeting notes templates live with the circle's resources (Roadmap 4.4, Q4.8): one built-in card.
+const templates = circleTemplates(await listMeetingTemplates(circle.id));
+const templatesHref = `/stewards/commons/templates/${circle.slug}`;
 
 // Data for search + knowledge graph (approved resources only).
 const graphData = resources.map((r) => ({
@@ -75,6 +79,23 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
     <h2 id="resources-heading" class="sr-only">{circle.name} resources</h2>
     <div class="card-grid" data-resource-grid>
       {resources.map((r) => <CommonsCard resource={r} />)}
+      <article class="card card--core" data-templates-card>
+        <div class="card__preview" aria-hidden="true">
+          <p>{templates.map((t) => t.label).join(" · ")}</p>
+        </div>
+        <div class="card__foot">
+          <h3 class="card__title">
+            <span class="tip tip--start card__badge" data-tip="Built-in: every circle has these.">
+              <CommonsIcon name="lock" size={16} />
+            </span>
+            <a class="card__link" href={templatesHref}>
+              Meeting notes templates
+              <span class="sr-only"> (built-in, {templates.length} templates)</span>
+            </a>
+          </h3>
+          <p class="card__meta">{templates.length} templates</p>
+        </div>
+      </article>
       <button type="button" class="card card--add" data-open-add>
         <span class="card--add__icon"><CommonsIcon name="plus" size={28} /></span>
         <span>Add resource</span>

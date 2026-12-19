@@ -5,6 +5,7 @@ import TagInput from "../../../components/TagInput.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import { formatBytes, parseTags, uploadTypeFor } from "../../../lib/commons";
 import { getCommonsResource, listCommonsCircles, listCommonsResources } from "../../../lib/db";
+import { MEETING_TYPES } from "../../../lib/meeting-notes";
 import "../../../styles/commons.css";
 
 const user = await currentUser(Astro.request);
@@ -34,6 +35,9 @@ const fmt = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { month: 
 const back = `/stewards/commons?circle=${circle.slug}`;
 const fileType = r.file_name ? uploadTypeFor(r.file_name) : null;
 const fileHref = `/api/commons/file/${r.id}`;
+// The circle's Meeting Notes: link to its templates, and let named roles save these notes as one (Q4.8).
+const isMeetingNotes = r.core_key === "meeting_notes";
+const templatesHref = `/stewards/commons/templates/${circle.slug}`;
 // Tags already used in this circle, offered as suggestions when editing.
 const circleTags = canEdit
   ? [...new Map(
@@ -91,6 +95,36 @@ const circleTags = canEdit
       <div class="resource-page__body">{r.body}</div>
     ) : (
       r.kind === "document" && !r.file_name && <p class="note">Nothing written here yet.{canEdit && " Use “Edit” below to add the first notes."}</p>
+    )}
+
+    {isMeetingNotes && (
+      <section class="notes-templates" aria-labelledby="notes-templates-h">
+        <h2 id="notes-templates-h">Meeting notes templates</h2>
+        <p>
+          Notes for each scheduled meeting will start from the circle’s template for that kind of meeting.{" "}
+          <a href={templatesHref}>See the templates →</a>
+        </p>
+        {canReview && r.body.trim() && (
+          <details>
+            <summary>Save these notes as a template</summary>
+            <form data-save-template data-slug={circle.slug}>
+              <label>
+                Use them as the template for
+                <select name="target" data-template-target>
+                  {MEETING_TYPES.map((t) => <option value={t.kind}>{t.label}s (replaces the current one)</option>)}
+                  <option value="custom">A new template…</option>
+                </select>
+              </label>
+              <label data-template-name hidden>Name of the new template <input name="name" maxlength="80" placeholder="e.g. Retreat" /></label>
+              <p class="hint">The text above is copied into the template. You can tidy it up on the templates page.</p>
+              <p role="alert" class="form-error" data-save-template-error></p>
+              <div class="modal__actions">
+                <button type="submit" class="btn btn--primary">Save as template</button>
+              </div>
+            </form>
+          </details>
+        )}
+      </section>
     )}
 
     {tags.length > 0 && (
@@ -200,6 +234,36 @@ const circleTags = canEdit
       }
       const json = await res.json().catch(() => ({}));
       document.querySelector("[data-edit-error]").textContent = json.error || "Something went wrong.";
+    });
+
+    // Save the Meeting Notes text as a template (Roadmap 4.4, Q4.8).
+    const saveTemplate = document.querySelector("[data-save-template]");
+    const targetSelect = document.querySelector("[data-template-target]");
+    const nameField = document.querySelector("[data-template-name]");
+    targetSelect?.addEventListener("change", () => {
+      nameField.hidden = targetSelect.value !== "custom";
+    });
+    saveTemplate?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fields = new FormData(saveTemplate);
+      const target = String(fields.get("target"));
+      const text = document.querySelector(".resource-page__body")?.textContent ?? "";
+      const body =
+        target === "custom"
+          ? { action: "create", name: fields.get("name"), text }
+          : { action: "save", kind: target, text };
+      const res = await fetch("/api/circles/meeting-templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: saveTemplate.dataset.slug, ...body }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const anchor = target === "custom" ? `template-${json.id}` : `template-${target}`;
+        location.href = `/stewards/commons/templates/${saveTemplate.dataset.slug}#${anchor}`;
+        return;
+      }
+      document.querySelector("[data-save-template-error]").textContent = json.error || "Something went wrong.";
     });
   </script>
 </Base>
