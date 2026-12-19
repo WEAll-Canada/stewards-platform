@@ -1,6 +1,15 @@
 import type { APIRoute } from "astro";
 import { currentUser, hasRole } from "../../lib/auth";
-import { createEvent } from "../../lib/db";
+import { createEvent, userIsCircleMember } from "../../lib/db";
+import {
+  MAX_OCCURRENCES,
+  MAX_REPEAT_DAYS,
+  isEventAudience,
+  isEventSubLabel,
+  isEventType,
+  isRepeatRule,
+  repeatOccurrences,
+} from "../../lib/events";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
@@ -25,8 +34,13 @@ export const POST: APIRoute = async ({ request }) => {
   const endsAtRaw = String(body.endsAt ?? "").trim();
   const endsAt = endsAtRaw || null;
   const location = String(body.location ?? "").trim();
-  const visibility = String(body.visibility ?? "stewards");
+  const visibility = String(body.visibility ?? "");
+  const eventType = String(body.eventType ?? "");
+  const subLabel = String(body.subLabel ?? "");
   const circleId = body.circleId == null || body.circleId === "" ? null : Number(body.circleId);
+  const isAdmin = hasRole(user, "admin");
+  const repeatRule = String(body.repeat ?? "");
+  const repeatUntil = String(body.repeatUntil ?? "").trim().slice(0, 10);
 
   if (!title || !startsAt) {
     return Response.json({ error: "Title and start time are required." }, { status: 400 });
@@ -40,22 +54,60 @@ export const POST: APIRoute = async ({ request }) => {
   if (endsAt && Date.parse(endsAt) < Date.parse(startsAt)) {
     return Response.json({ error: "End time must be after the start." }, { status: 400 });
   }
-  if (!["public", "stewards", "circle"].includes(visibility)) {
-    return Response.json({ error: "Invalid visibility." }, { status: 400 });
+  if (!isEventAudience(visibility)) {
+    return Response.json({ error: "Choose who can see this event." }, { status: 400 });
+  }
+  if (!isEventType(eventType)) {
+    return Response.json({ error: "Choose the type of meeting." }, { status: 400 });
+  }
+  if (!isEventSubLabel(subLabel)) {
+    return Response.json({ error: "Invalid label." }, { status: 400 });
+  }
+  if (circleId !== null && !Number.isFinite(circleId)) {
+    return Response.json({ error: "Invalid circle." }, { status: 400 });
   }
   if (visibility === "circle" && !circleId) {
-    return Response.json({ error: "Circle events need a circle." }, { status: 400 });
+    return Response.json({ error: "Circle-members-only events need a circle." }, { status: 400 });
+  }
+  if (circleId && !isAdmin && !(await userIsCircleMember(circleId, user.id))) {
+    return Response.json({ error: "You can only add events to circles you belong to." }, { status: 403 });
   }
 
-  const id = await createEvent({
+  // Repeating events (5.5, Q5.5): weekly, every 2 weeks or monthly, with an end date.
+  let repeat: { rule: "weekly" | "biweekly" | "monthly"; until: string; later: { startsAt: string; endsAt: string | null }[] } | undefined;
+  if (repeatRule) {
+    if (!isRepeatRule(repeatRule)) return Response.json({ error: "Invalid repeat." }, { status: 400 });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(repeatUntil) || Number.isNaN(Date.parse(repeatUntil))) {
+      return Response.json({ error: "Choose the date the repeats end." }, { status: 400 });
+    }
+    if (repeatUntil < startsAt.slice(0, 10)) {
+      return Response.json({ error: "The repeats must end after the first meeting." }, { status: 400 });
+    }
+    if (Date.parse(repeatUntil) - Date.parse(startsAt) > MAX_REPEAT_DAYS * 86400000) {
+      return Response.json({ error: "Repeats can run for up to two years." }, { status: 400 });
+    }
+    const all = repeatOccurrences(startsAt, endsAt, repeatRule, repeatUntil);
+    if (all.length >= MAX_OCCURRENCES) {
+      return Response.json(
+        { error: `That would make more than ${MAX_OCCURRENCES - 1} meetings. Choose an earlier end date.` },
+        { status: 400 },
+      );
+    }
+    repeat = { rule: repeatRule, until: repeatUntil, later: all.slice(1) };
+  }
+
+  const created = await createEvent({
     title: title.slice(0, 200),
     description: description.slice(0, 4000),
     startsAt,
     endsAt,
     location: location.slice(0, 200),
-    visibility: visibility as "public" | "stewards" | "circle",
+    visibility,
+    eventType,
+    subLabel,
     circleId,
-    createdBy: user.id,
+    actor: { id: user.id, isAdmin },
+    repeat,
   });
-  return Response.json({ ok: true, id }, { status: 201 });
+  return Response.json({ ok: true, id: created.id, status: created.status, count: created.count }, { status: 201 });
 };

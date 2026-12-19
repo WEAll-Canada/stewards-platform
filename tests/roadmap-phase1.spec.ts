@@ -102,7 +102,7 @@ test("1.6: circle cards show the next meeting open to non-members, not members-o
   const make = (title: string, startsAt: string, visibility: string) =>
     request.post("/api/events", {
       headers: json(cookie),
-      data: { title, startsAt, visibility, circleId: 4, location: "Online" },
+      data: { title, startsAt, visibility, eventType: "internal", circleId: 4, location: "Online" },
     });
   // Liberating Tools (circle 4): a members-only meeting comes first, then an open one.
   expect((await make("Tools members-only huddle", "2099-01-05T17:00:00Z", "circle")).status()).toBe(201);

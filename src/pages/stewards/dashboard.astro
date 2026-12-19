@@ -5,6 +5,7 @@ import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser, hasRole } from "../../lib/auth";
 import {
   getDashboardBundle,
+  listEventApprovalQueue,
   listEventsForUser,
   listPendingAimsDomainFor,
   listPendingCircleInvitationsForUser,
@@ -26,6 +27,7 @@ const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const endedTerms = await listEndedRoleTerms({ id: user.id, isAdmin });
 const aimsDomainChanges = await listPendingAimsDomainFor({ id: user.id, isAdmin });
 const allEvents = await listEventsForUser(user.id);
+const eventApprovals = await listEventApprovalQueue({ id: user.id, isAdmin });
 const dash = await getDashboardBundle(user.id, isAdmin);
 const nowMs = Date.now();
 const nowDate = new Date();
@@ -107,7 +109,7 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
     </section>
   )}
 
-  {(pendingSetups.length > 0 || pendingInvites.length > 0 || endedTerms.length > 0 || aimsDomainChanges.length > 0) && (
+  {(pendingSetups.length > 0 || pendingInvites.length > 0 || endedTerms.length > 0 || aimsDomainChanges.length > 0 || eventApprovals.length > 0) && (
     <section class="panel panel--attention" aria-label="Circle notifications">
       <h2>Circle notifications</h2>
       {pendingSetups.map((c) => (
@@ -128,6 +130,14 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
           <a href={`/stewards/circles/${c.circle_slug}#aims-domain`}>Review →</a>
         </p>
       ))}
+      {eventApprovals.length > 0 && (
+        <p data-event-approvals>
+          {eventApprovals.length === 1
+            ? <>The event <strong>{eventApprovals[0].title}</strong> is waiting for your approval.</>
+            : <>{eventApprovals.length} submitted events are waiting for your approval.</>}{" "}
+          <a href="/stewards/events#approvals">Review →</a>
+        </p>
+      )}
       {endedTerms.map((t) => (
         <p>
           <strong>{t.display_name}</strong>’s term as {NAMED_ROLE_LABELS[t.role]} of <strong>{t.circle_name}</strong> ended{" "}
@@ -361,8 +371,8 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
               const today = isToday(e, nowDate);
               const hasCircle = Boolean(e.circle_name);
               return (
-                <li>
-                  <a class="event-row" href="/stewards/events">
+                <li class="event-li" data-event-id={e.id}>
+                  <a class="event-row" href={`/stewards/events#event-${e.id}`}>
                     {(going || today) && (
                       <span class="event-row__chips">
                         {today && <span class="status-chip status-chip--today">Today</span>}
@@ -392,6 +402,15 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
                       </span>
                     </span>
                   </a>
+                  <button
+                    type="button"
+                    class:list={["rsvp-quick", { "is-going": going }]}
+                    data-rsvp-quick
+                    aria-pressed={going ? "true" : "false"}
+                    aria-label={going ? `You're going to ${e.title}. Click to cancel.` : `RSVP going to ${e.title}`}
+                  >
+                    {going ? "Going ✓" : "RSVP"}
+                  </button>
                 </li>
               );
             })}
@@ -660,6 +679,41 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
     padding-right: var(--space-1);
   }
 
+  .event-li {
+    position: relative;
+  }
+
+  .event-li .event-row {
+    padding-right: 5rem;
+  }
+
+  .rsvp-quick {
+    position: absolute;
+    right: 0.5rem;
+    bottom: 0.5rem;
+    font: inherit;
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid var(--color-surface-subtle);
+    background: var(--color-surface);
+    color: var(--color-ink-soft);
+    cursor: pointer;
+  }
+
+  .rsvp-quick:hover,
+  .rsvp-quick:focus-visible {
+    border-color: var(--color-cyan);
+  }
+
+  .rsvp-quick.is-going {
+    background: rgba(0, 169, 224, 0.14);
+    border-color: transparent;
+    color: var(--color-ink);
+  }
+
   .event-row {
     position: relative;
     display: grid;
@@ -787,3 +841,29 @@ const circleVariant = (token: string | null | undefined) => token || "sky";
     }
   }
 </style>
+
+<script>
+  // Roadmap 5.9: RSVP from the dashboard without leaving the page.
+  document.querySelectorAll<HTMLButtonElement>("[data-rsvp-quick]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const li = button.closest<HTMLElement>("[data-event-id]");
+      if (!li) return;
+      const going = button.getAttribute("aria-pressed") === "true";
+      button.disabled = true;
+      const res = await fetch("/api/events/rsvp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId: Number(li.dataset.eventId), status: going ? "cancelled" : "going" }),
+      });
+      button.disabled = false;
+      if (!res.ok) {
+        button.textContent = "Try again";
+        return;
+      }
+      const nowGoing = !going;
+      button.setAttribute("aria-pressed", nowGoing ? "true" : "false");
+      button.classList.toggle("is-going", nowGoing);
+      button.textContent = nowGoing ? "Going ✓" : "RSVP";
+    });
+  });
+</script>

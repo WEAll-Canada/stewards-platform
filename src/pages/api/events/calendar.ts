@@ -3,13 +3,19 @@ import { currentUser } from "../../../lib/auth";
 import { listEventsForUser } from "../../../lib/db";
 import { buildIcsCalendar } from "../../../lib/ics";
 
-export const GET: APIRoute = async ({ request }) => {
+// ?id=N downloads one event (5.6: "Add to Apple / Outlook calendar").
+export const GET: APIRoute = async ({ request, url }) => {
   const user = await currentUser(request);
   if (!user || user.status !== "active") {
     return new Response("Sign in required.", { status: 401 });
   }
 
-  const events = await listEventsForUser(user.id);
+  const onlyId = url.searchParams.get("id");
+  let events = await listEventsForUser(user.id);
+  if (onlyId) {
+    events = events.filter((e) => String(e.id) === onlyId);
+    if (events.length === 0) return new Response("Event not found.", { status: 404 });
+  }
   const body = buildIcsCalendar(
     events.map((e) => ({
       id: e.id,

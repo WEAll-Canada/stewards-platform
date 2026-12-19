@@ -984,6 +984,7 @@ export async function listNextOpenEventByCircle(
      FROM events
      WHERE circle_id IS NOT NULL
        AND visibility IN ('stewards', 'public')
+       AND status = 'approved'
        AND starts_at >= ?
      ORDER BY starts_at ASC, id ASC`,
   )
@@ -3793,6 +3794,14 @@ export type EventRow = {
   ends_at: string | null;
   location: string;
   visibility: string;
+  event_type: string;
+  sub_label: string;
+  status: string;
+  circle_id: number | null;
+  created_by: number;
+  series_id: number | null;
+  repeat_rule: string;
+  repeat_until: string | null;
   circle_name: string | null;
   circle_color_token: string | null;
   rsvp: string | null;
@@ -3805,6 +3814,8 @@ export type EventRow = {
 export async function listEventsForUser(userId: number): Promise<EventRow[]> {
   const { results } = await env.DB.prepare(
     `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
+            e.event_type, e.sub_label, e.status, e.circle_id, e.created_by,
+            e.series_id, e.repeat_rule, e.repeat_until,
             c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
             (SELECT COUNT(*) FROM event_rsvps g WHERE g.event_id = e.id AND g.status = 'going') AS going_count,
             (SELECT COUNT(*) FROM event_rsvps i WHERE i.event_id = e.id AND i.status = 'interested') AS interested_count,
@@ -3812,10 +3823,11 @@ export async function listEventsForUser(userId: number): Promise<EventRow[]> {
      FROM events e
      LEFT JOIN circles c ON c.id = e.circle_id
      LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.user_id = ?
-     WHERE e.visibility IN ('public', 'stewards')
+     WHERE e.status = 'approved'
+       AND (e.visibility IN ('public', 'stewards')
         OR (e.visibility = 'circle' AND e.circle_id IN (
               SELECT circle_id FROM circle_members WHERE user_id = ?
-            ))
+            )))
      ORDER BY e.starts_at ASC`,
   )
     .bind(userId, userId)
@@ -3842,6 +3854,28 @@ export async function listEventsForUser(userId: number): Promise<EventRow[]> {
   return events;
 }
 
+/**
+ * Who may approve an event (Q5.2): site admins, or a named role (Leader, Delegate, Facilitator,
+ * Secretary) of the event's circle. Events with no circle are approved by admins only.
+ */
+export async function canApproveEvent(
+  circleId: number | null,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<boolean> {
+  if (viewer.isAdmin) return true;
+  if (!circleId) return false;
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+  )
+    .bind(circleId, viewer.id)
+    .first();
+  return !!row;
+}
+
+/**
+ * Add an event (5.3). Anyone who could approve it themselves gets it approved straight away;
+ * everyone else's waits for approval. Permission to attach a circle is checked in the API route.
+ */
 export async function createEvent(input: {
   title: string;
   description: string;
@@ -3849,12 +3883,19 @@ export async function createEvent(input: {
   endsAt: string | null;
   location: string;
   visibility: "public" | "stewards" | "circle";
+  eventType: "internal" | "external" | "loose";
+  subLabel: string;
   circleId: number | null;
-  createdBy: number;
-}): Promise<number> {
+  actor: { id: number; isAdmin: boolean };
+  /** Repeating events (5.5): later meetings of the series, after the first one. */
+  repeat?: { rule: "weekly" | "biweekly" | "monthly"; until: string; later: { startsAt: string; endsAt: string | null }[] };
+}): Promise<{ id: number; status: "approved" | "pending"; count: number }> {
+  const approved = await canApproveEvent(input.circleId, input.actor);
+  const status = approved ? "approved" : "pending";
   const row = await env.DB.prepare(
-    `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                         event_type, sub_label, status, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
     .bind(
@@ -3865,11 +3906,184 @@ export async function createEvent(input: {
       input.location,
       input.visibility,
       input.circleId,
-      input.createdBy,
+      input.actor.id,
+      input.eventType,
+      input.subLabel,
+      status,
+      approved ? input.actor.id : null,
+      approved ? nowIso() : null,
     )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not create event");
-  return row.id;
+  let count = 1;
+  if (input.repeat) {
+    const { rule, until, later } = input.repeat;
+    const statements = [
+      env.DB.prepare(`UPDATE events SET series_id = ?, repeat_rule = ?, repeat_until = ? WHERE id = ?`).bind(
+        row.id,
+        rule,
+        until,
+        row.id,
+      ),
+      ...later.map((o) =>
+        env.DB.prepare(
+          `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                               event_type, sub_label, status, reviewed_by, reviewed_at, series_id, repeat_rule, repeat_until)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          input.title,
+          input.description,
+          o.startsAt,
+          o.endsAt,
+          input.location,
+          input.visibility,
+          input.circleId,
+          input.actor.id,
+          input.eventType,
+          input.subLabel,
+          status,
+          approved ? input.actor.id : null,
+          approved ? nowIso() : null,
+          row.id,
+          rule,
+          until,
+        ),
+      ),
+    ];
+    await env.DB.batch(statements);
+    count += later.length;
+  }
+  await logActivity({
+    actorId: input.actor.id,
+    action: approved ? "event_created" : "event_submitted",
+    subjectType: "event",
+    subjectId: String(row.id),
+    detail: count > 1 ? `${input.title} (repeats, ${count} meetings)` : input.title,
+  });
+  return { id: row.id, status, count };
+}
+
+export type EventReviewRow = {
+  id: number;
+  title: string;
+  description: string;
+  starts_at: string;
+  ends_at: string | null;
+  location: string;
+  visibility: string;
+  event_type: string;
+  sub_label: string;
+  status: string;
+  circle_id: number | null;
+  circle_name: string | null;
+  created_by: number;
+  created_by_name: string;
+  created_at: string;
+  series_id: number | null;
+  repeat_rule: string;
+  repeat_until: string | null;
+  /** Meetings in this series that share this status (1 for a one-off event). */
+  series_count: number;
+};
+
+const EVENT_REVIEW_SELECT = `
+  SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
+         e.event_type, e.sub_label, e.status, e.circle_id, c.name AS circle_name,
+         e.created_by, COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name, e.created_at,
+         e.series_id, e.repeat_rule, e.repeat_until,
+         CASE WHEN e.series_id IS NULL THEN 1 ELSE
+           (SELECT COUNT(*) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status) END AS series_count
+  FROM events e
+  LEFT JOIN circles c ON c.id = e.circle_id
+  LEFT JOIN users u ON u.id = e.created_by
+  LEFT JOIN profiles p ON p.user_id = e.created_by`;
+
+export async function getEventById(id: number): Promise<EventReviewRow | null> {
+  return (
+    (await env.DB.prepare(`${EVENT_REVIEW_SELECT} WHERE e.id = ?`).bind(id).first<EventReviewRow>()) ?? null
+  );
+}
+
+/** True if this person may see (and RSVP to) the event: approved and in their audience. */
+export async function userCanSeeEvent(eventId: number, userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM events e
+     WHERE e.id = ? AND e.status = 'approved'
+       AND (e.visibility IN ('public', 'stewards')
+         OR (e.visibility = 'circle' AND e.circle_id IN (
+               SELECT circle_id FROM circle_members WHERE user_id = ?)))`,
+  )
+    .bind(eventId, userId)
+    .first();
+  return !!row;
+}
+
+/** Waiting events this person can approve (admins: all of them). */
+export async function listEventApprovalQueue(viewer: {
+  id: number;
+  isAdmin: boolean;
+}): Promise<EventReviewRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${EVENT_REVIEW_SELECT}
+       WHERE e.status = 'pending'
+         AND (? = 1 OR e.circle_id IN (
+           SELECT circle_id FROM circle_role_assignments WHERE user_id = ?))
+         AND (e.series_id IS NULL OR e.id = (
+           SELECT MIN(s.id) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status))
+       ORDER BY e.starts_at ASC`,
+    )
+      .bind(viewer.isAdmin ? 1 : 0, viewer.id)
+      .all<EventReviewRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** This person's own events that are waiting or were declined (not yet past). */
+export async function listMySubmittedEvents(userId: number): Promise<EventReviewRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${EVENT_REVIEW_SELECT}
+       WHERE e.created_by = ? AND e.status IN ('pending', 'declined')
+         AND COALESCE(e.ends_at, e.starts_at) >= ?
+         AND (e.series_id IS NULL OR e.id = (
+           SELECT MIN(s.id) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status))
+       ORDER BY e.starts_at ASC`,
+    )
+      .bind(userId, nowIso())
+      .all<EventReviewRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** Approve or decline a waiting event. Permission is checked in the API route. */
+export async function reviewEvent(input: {
+  eventId: number;
+  decision: "approved" | "declined";
+  reviewerId: number;
+}): Promise<boolean> {
+  // A repeating event is approved or declined as a whole series (all its waiting meetings).
+  const res = await env.DB.prepare(
+    `UPDATE events SET status = ?, reviewed_by = ?, reviewed_at = ?
+     WHERE status = 'pending'
+       AND (id = ?4 OR series_id = (SELECT series_id FROM events WHERE id = ?4 AND series_id IS NOT NULL))`,
+  )
+    .bind(input.decision, input.reviewerId, nowIso(), input.eventId)
+    .run();
+  const changed = (res.meta?.changes ?? 0) > 0;
+  if (changed) {
+    await logActivity({
+      actorId: input.reviewerId,
+      action: input.decision === "approved" ? "event_approved" : "event_declined",
+      subjectType: "event",
+      subjectId: String(input.eventId),
+    });
+  }
+  return changed;
 }
 
 export async function upsertRsvp(

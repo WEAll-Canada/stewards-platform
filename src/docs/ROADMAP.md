@@ -59,7 +59,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 2 | Circle roles, Central Circle, admin Circles tabs | ✅ done 2026-12-18, staging yes (2a and 2b) |
 | 3 | Circles list cards and circle page redesign | ✅ done 2026-12-18: 3a staging yes (3.1–3.3, 3.6–3.8, one Leader per circle); 3b (3.4 Aims & Domain, 3.5 layout) staging yes |
 | 4 | New-circle process and sociocratic elements menu | ✅ done 2026-12-18: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes; 4b (4.3–4.6, meeting notes templates Q4.8–Q4.10) staging yes |
-| 5 | Events overhaul: types, approvals, pods, calendar | ☐ not started |
+| 5 | Events overhaul: types, approvals, pods, calendar | 🔄 in progress: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes 2026-12-18; 5b next (5.4 pods, 5.7 subscribe, 5.10 reminders, event editing with "this one or all") |
 | 6 | Commons structure: folders, privacy levels, standard documents | ☐ not started |
 | 7 | Meeting notes generated from events | ☐ not started |
 | 8 | Agenda, decision log and polls | ☐ not started |
@@ -226,19 +226,19 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
 
 ### Phase 5: Events overhaul: types, approvals, pods, calendar
 
-- [ ] **5.1 Event types:** **Internal meeting**, **External meeting**, **Loose meeting**. The type decides which meeting notes template is generated (Phase 7). New column `events.event_type`. ❓Q5.1 (should presentations / tea chats / external events be sub-labels?)
-- [ ] **5.2 Audience set at creation:** "Circle members only" or "All stewards" (plus Public where allowed). The meeting notes inherit this automatically (Phase 7). This is today's `visibility` field. Make it required and clear in the form.
-- [ ] **5.3 Any steward can add events; moderators approve.** New `events.status` (`pending`/`approved`/`declined`, new column, indexed). Pending events are visible only to the creator and moderators. Moderators get an approval queue (on the Approvals page and/or the events page). Admin-created events are approved automatically. ❓Q5.2 (who moderates?)
+- [x] **5.1 Event types:** **Internal meeting**, **External meeting**, **Loose meeting**. The type decides which meeting notes template is generated (Phase 7). New column `events.event_type`. ❓Q5.1 (should presentations / tea chats / external events be sub-labels?)
+- [x] **5.2 Audience set at creation:** "Circle members only" or "All stewards" (plus Public where allowed). The meeting notes inherit this automatically (Phase 7). This is today's `visibility` field. Make it required and clear in the form.
+- [x] **5.3 Any steward can add events; moderators approve.** New `events.status` (`pending`/`approved`/`declined`, new column, indexed). Pending events are visible only to the creator and moderators. Moderators get an approval queue (on the Approvals page and/or the events page). Admin-created events are approved automatically. ❓Q5.2 (who moderates?)
 - [ ] **5.4 Pods:** a temporary pop-up group around an interest area, for organizing loose meetings.
   - **Anyone** can start a pod. **Only admins** approve it.
   - The events page gets a **Pods** tab: list of approved pods, each with its loose meetings, and "Start a pod".
   - New tables `pods` and `pod_members` (indexed).
   - ❓Q5.3, Q5.4
-- [ ] **5.5 Repeating events:** weekly / every 2 weeks / monthly, with an end date. Editing asks "this one or all". ❓Q5.5
-- [ ] **5.6 Add to Google Calendar** button on each event (a pre-filled Google link; the per-event .ics download for Apple/Outlook).
+- [x] **5.5 Repeating events:** weekly / every 2 weeks / monthly, with an end date. Editing asks "this one or all". ❓Q5.5 *(Built 2026-12-18 in 5a at Rebecca's request. Events can't be edited yet at all, so "this one or all" comes when event editing is added.)*
+- [x] **5.6 Add to Google Calendar** button on each event (a pre-filled Google link; the per-event .ics download for Apple/Outlook).
 - [ ] **5.7 Subscribe to the calendar:** a private per-person feed URL (`webcal://`) built from the existing `.ics` code (`src/lib/ics.ts`, `/api/events/calendar`), using a secret token per steward. It respects visibility.
-- [ ] **5.8 Filters** on the events page: by circle, type, pod, and "my RSVPs".
-- [ ] **5.9 RSVP from the dashboard** events panel without leaving the page (existing TODO item; tick it off there too).
+- [ ] **5.8 Filters** on the events page: by circle, type, pod, and "my RSVPs". *(5a: circle, type and my RSVPs done; pod filter comes with 5.4.)*
+- [x] **5.9 RSVP from the dashboard** events panel without leaving the page (existing TODO item; tick it off there too).
 - [ ] **5.10 Reminders / invites / follow-ups:** on-site notifications now. Emailed reminders once the email service is live (Phase 11). ❓Q5.6
 
 ❓ Checkpoints for Phase 5
@@ -479,3 +479,9 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q4.8 (Rebecca, after seeing 4b in the preview) · Meeting notes templates are **saved from the circle's meeting notes editor in its Commons**, with **several templates to choose from by meeting/event type**. Templates are **visible on the circle page**, both in the **Resources view** and in the **Meeting notes section** (not "Coming soon"). Notes are **made automatically from the template when a scheduled meeting starts** (this also answers Q7.1: on the day, when the meeting starts, not when the event is created).
 - 2026-12-18 · Q4.9 · Scope: build the templates now (one per meeting type, kept with the circle's Commons resources and shown in the circle page's Resources and Meeting notes sections); "save as template" from the meeting notes editor and notes made automatically when a meeting starts come in Phase 7.
 - 2026-12-18 · Q4.10 · Template types: Internal, External and Loose meetings (the Phase 5 event types), plus custom templates a circle names itself (for example "Retreat").
+- 2026-12-18 · Q5.1 · Three main types (Internal, External, Loose) plus an optional sub-label from a short list: Presentation, Tea chat, Workshop, External event, Other.
+- 2026-12-18 · Q5.2 · Submitted events are approved by site admins or the named roles (Leader, Delegate, Facilitator, Secretary) of the event's circle. Their own events go live straight away.
+- 2026-12-18 · Q5.3 · Stewards click Join to become pod members. The starter can set an optional end date; after it the pod shows as closed (kept for reference).
+- 2026-12-18 · Q5.4 · Yes: an admin can turn a pod into a new circle; its members become circle members and the circle goes through the normal setup steps.
+- 2026-12-18 · Q5.5 · Repeats: weekly, every 2 weeks, and monthly on the same weekday (e.g. 2nd Tuesday), each with an end date.
+- 2026-12-18 · Q5.6 · On-site reminders 1 day and 1 hour before for people who RSVP'd "going", plus a follow-up after the meeting (link to the notes once Phase 7 makes them).
