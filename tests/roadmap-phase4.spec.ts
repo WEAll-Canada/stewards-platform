@@ -33,11 +33,19 @@ test("4.2: the element list matches the decisions", () => {
     "decisions", "resources", "how_to_join", "tor", "parent",
   ]);
   expect(OPTIONAL_ELEMENTS.map((e) => e.label)).toEqual([
-    "Welcome statement", "Purpose / Driver", "Vision & values", "Current priorities",
+    "Welcome statement", "Authority", "Vision & values", "Current priorities",
     "Success measures", "Key responsibilities", "Deliverables", "Policies & agreements",
-    "Role descriptions", "Constraints", "Key resources & budget", "Dependencies & links",
+    "Role descriptions", "Transparency", "Circle links",
     "Review date", "Forum", "Polls",
   ]);
+  // 2026-12-19: Purpose / Driver and Constraints became "Authority"; reworded questions.
+  const help = (key: string) => [...STANDARD_ELEMENTS, ...OPTIONAL_ELEMENTS].find((e) => e.key === key)?.help;
+  expect(STANDARD_ELEMENTS.find((e) => e.key === "aims")?.label).toBe("Purpose/Aim");
+  expect(help("domain")).toBe("What are the areas of activity?");
+  expect(help("purpose")).toBe("What can this circle decide on its own, and where are the limits?");
+  expect(help("responsibilities")).toBe("What do we have responsibility for?");
+  expect(help("resources_budget")).toBe("What resources do we have access to, and how are we accountable for our outputs?");
+  expect(OPTIONAL_ELEMENTS.some((e) => e.key === "constraints")).toBe(false);
   expect(reviewIsDue("2026-12-01", "2026-12-18")).toBe(true);
   expect(reviewIsDue("2027-01-01", "2026-12-18")).toBe(false);
   expect(reviewIsDue("", "2026-12-18")).toBe(false);
@@ -78,11 +86,11 @@ test("4.1: every circle page shows the standard sections and the circle's add-on
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/central");
   const toc = page.locator(".circle-toc");
-  for (const label of ["Aims & Domain", "Purpose / Driver", "Policies & agreements", "Review date", "Meetings & events · Meeting notes", "Agenda · Decision log", "Resources"]) {
+  for (const label of ["Purpose/Aim & Domain", "Authority", "Policies & agreements", "Review date", "Meetings & events · Meeting notes", "Agenda · Decision log", "Resources"]) {
     await expect(toc.getByRole("link", { name: label, exact: true })).toBeVisible();
   }
   await expect(page.locator("#el-purpose")).toContainText("keep them connected");
-  await expect(page.locator("#el-purpose")).toContainText("Why does this circle exist?");
+  await expect(page.locator("#el-purpose")).toContainText("What can this circle decide on its own");
   await expect(page.locator("#el-review_date")).toContainText("review is due");
   // Standard clusters (Q4.7): Meetings & events beside Meeting notes, Agenda beside Decision log,
   // and the Terms of Reference link just below Aims & Domain.
@@ -106,10 +114,10 @@ test("4.1: the Edit page menu locks the standard elements and offers the rest", 
   await signIn(page, "noah@demo.weall.local");
   await page.goto("/stewards/circles/knowledge-building/edit");
   const menu = page.getByRole("navigation", { name: "Circle elements" });
-  await expect(menu.getByRole("link", { name: /Aims and domain.*can’t be removed/ })).toBeVisible();
+  await expect(menu.getByRole("link", { name: /Purpose\/Aim & Domain.*can’t be removed/ })).toBeVisible();
   await expect(menu.getByRole("link", { name: /Agenda · Decision log.*can’t be removed/ })).toBeVisible();
   await expect(menu.getByRole("link", { name: "Current priorities" })).toBeVisible();
-  await expect(menu.locator("[data-add-element]", { hasText: "Aims" })).toHaveCount(0);
+  await expect(menu.locator("[data-add-element]", { hasText: "Purpose/Aim" })).toHaveCount(0);
   // One list in page order: standard and added elements together.
   const order = await menu.locator("[data-element-order] [data-unit]").evaluateAll((lis) => lis.map((li) => (li as HTMLElement).dataset.unit));
   expect(order).toEqual(["welcome", "aims_domain", "priorities", "responsibilities", "meetings", "agenda_decisions", "resources", "forum"]);
@@ -138,14 +146,14 @@ test("Q4.7: keyboard mode — a Leader chooses the order and puts add-ons side b
   const menu = page.getByRole("navigation", { name: "Circle elements" });
   const status = menu.locator("[data-order-status]");
   // Dragging is the default; the small Keyboard button switches to arrow buttons and "Beside" boxes.
-  await expect(menu.getByRole("button", { name: "Move Purpose / Driver up" })).toBeHidden();
+  await expect(menu.getByRole("button", { name: "Move Authority up" })).toBeHidden();
   await menu.getByRole("button", { name: "Reorder with keyboard" }).click();
   await expect(menu.getByRole("button", { name: "Reorder with keyboard" })).toHaveAttribute("aria-pressed", "true");
   // Standard clusters can't sit beside anything, so their rows have no "Beside" box.
   await expect(menu.locator('[data-unit="meetings"] [data-beside]')).toHaveCount(0);
   await menu.locator('[data-unit="policies"] [data-beside]').check();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
-  await menu.getByRole("button", { name: "Move Purpose / Driver up" }).click();
+  await menu.getByRole("button", { name: "Move Authority up" }).click();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
   // Policies followed Purpose's move, so it can't sit beside Aims and domain any more.
   await expect(menu.locator('[data-unit="policies"] [data-beside]')).not.toBeChecked();
@@ -227,7 +235,7 @@ test("Q4.7: drag and drop — move an element, drop an add-on beside another, dr
 test("4.1, Q4.6: only named roles and admins change elements; standard ones can't be removed", async ({ page }) => {
   // Alex is a plain member of Knowledge Building.
   await signIn(page, "alex@weallcanada.local");
-  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "constraints" })).status()).toBe(403);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "dependencies" })).status()).toBe(403);
   expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "forum" })).status()).toBe(403);
   expect((await elementCall(page, { slug: "knowledge-building", action: "order", order: [] })).status()).toBe(403);
   const edit = await page.goto("/stewards/circles/knowledge-building/edit");
@@ -242,31 +250,34 @@ test("4.1, Q4.6: only named roles and admins change elements; standard ones can'
   // Noah isn’t a named role in Policy.
   expect((await elementCall(page, { slug: "policy", action: "add", key: "purpose" })).status()).toBe(403);
 
+  // Constraints is no longer offered (merged into Authority).
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "constraints" })).status()).toBe(400);
+
   // Unsafe parts are removed before saving.
   const saved = await elementCall(page, {
     slug: "knowledge-building",
     action: "save",
-    key: "constraints",
+    key: "dependencies",
     html: '<p onclick="x()">No spending without consent.</p><script>alert(1)</script>',
   });
   expect(saved.status()).toBe(200);
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-constraints")).toContainText("No spending without consent.");
-  expect(await page.locator("#el-constraints .rich-text").innerHTML()).not.toContain("onclick");
+  await expect(page.locator("#el-dependencies")).toContainText("No spending without consent.");
+  expect(await page.locator("#el-dependencies .rich-text").innerHTML()).not.toContain("onclick");
 });
 
 test("4.1: removing an element hides it; adding it again brings its text back", async ({ page }) => {
   await signIn(page, "noah@demo.weall.local");
-  expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "constraints" })).status()).toBe(200);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "dependencies" })).status()).toBe(200);
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-constraints")).toHaveCount(0);
+  await expect(page.locator("#el-dependencies")).toHaveCount(0);
 
-  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "constraints" })).status()).toBe(200);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "dependencies" })).status()).toBe(200);
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-constraints")).toContainText("No spending without consent.");
+  await expect(page.locator("#el-dependencies")).toContainText("No spending without consent.");
 
   // Each change is in the activity log.
   await signIn(page, "admin@weallcanada.local");
   await page.goto("/stewards/admin/activity");
-  await expect(page.getByText("Removed “Constraints” from Knowledge Building.").first()).toBeVisible();
+  await expect(page.getByText("Removed “Circle links” from Knowledge Building.").first()).toBeVisible();
 });

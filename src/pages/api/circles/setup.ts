@@ -4,7 +4,7 @@ import { finishCircleSetup, getCircleBySlug, logActivity } from "../../../lib/db
 
 // Finish a new circle's setup (Roadmap 4.3, 4.5). Only the circle's named roles or an admin.
 // Refused until the minimum from Q4.2 is in place: name, Aims, Domain, a Leader and a parent
-// circle (Central Circle by default). A new circle's first Aims & Domain still need the parent
+// circle (Central Circle by default). A new circle's first Purpose/Aim & Domain still need the parent
 // circle's approval (Q4.3); until then the circle shows "Waiting for approval".
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);

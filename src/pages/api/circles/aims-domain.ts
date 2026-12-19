@@ -9,7 +9,7 @@ import {
 } from "../../../lib/db";
 import { RICH_TEXT_MAX, cleanRichText, richTextIsEmpty } from "../../../lib/rich-text";
 
-// Aims & Domain (Roadmap 3.4).
+// Purpose/Aim & Domain (Roadmap 3.4).
 // - propose: any circle member or admin. Goes live straight away if they could approve it (Q3.6).
 // - approve / decline: admins, or named roles of the parent circle (Central Circle for top-level
 //   circles; Central Circle's own named roles for Central Circle) (Q3.1, Q3.2).
@@ -36,7 +36,7 @@ export const POST: APIRoute = async ({ request }) => {
     }
     const member = await userIsCircleMember(circleId, user.id);
     if (!member && !viewer.isAdmin) {
-      return Response.json({ error: "Only members of this circle can change its Aims & Domain." }, { status: 403 });
+      return Response.json({ error: "Only members of this circle can change its Purpose/Aim & Domain." }, { status: 403 });
     }
     const rawAims = String(body.aims ?? "");
     const rawDomain = String(body.domain ?? "");
@@ -46,7 +46,7 @@ export const POST: APIRoute = async ({ request }) => {
     const aimsHtml = cleanRichText(rawAims);
     const domainHtml = cleanRichText(rawDomain);
     if (richTextIsEmpty(aimsHtml) || richTextIsEmpty(domainHtml)) {
-      return Response.json({ error: "Please fill in both Aims and Domain." }, { status: 400 });
+      return Response.json({ error: "Please fill in both Purpose/Aim and Domain." }, { status: 400 });
     }
     const result = await proposeAimsDomain({ circleId, aimsHtml, domainHtml, actor: viewer });
     return Response.json({ ok: true, ...result });

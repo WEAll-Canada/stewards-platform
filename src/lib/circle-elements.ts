@@ -25,10 +25,10 @@ export type CircleElement = {
   comingIn?: string;
 };
 
-/** On every circle; can't be removed. (Aims and Domain live in the "Aims and domain" cluster.) */
+/** On every circle; can't be removed. (Purpose/Aim and Domain live in the "Purpose/Aim & Domain" cluster.) */
 export const STANDARD_ELEMENTS: CircleElement[] = [
-  { key: "aims", label: "Aims", help: "What do we want to accomplish?", kind: "text" },
-  { key: "domain", label: "Domain", help: "What do we have responsibility for?", kind: "text" },
+  { key: "aims", label: "Purpose/Aim", help: "What do we want to accomplish?", kind: "text" },
+  { key: "domain", label: "Domain", help: "What are the areas of activity?", kind: "text" },
   { key: "members", label: "Members & roles", help: "Who is in the circle and who holds which role.", kind: "text" },
   { key: "events", label: "Meetings & events", help: "When and where the circle meets.", kind: "text" },
   { key: "meeting_notes", label: "Meeting notes", help: "Notes from each meeting, made from a template.", kind: "soon", comingIn: "Phase 7" },
@@ -43,17 +43,18 @@ export const STANDARD_ELEMENTS: CircleElement[] = [
 /** Optional add-ons. Order = order on the circle page and in the side menu. */
 export const OPTIONAL_ELEMENTS: CircleElement[] = [
   { key: "welcome", label: "Welcome statement", help: "A warm welcome or current news for visitors to this page.", kind: "welcome" },
-  { key: "purpose", label: "Purpose / Driver", help: "Why does this circle exist? What need or situation does it respond to?", kind: "text" },
+  // "Authority" replaced Purpose / Driver and Constraints (2026-12-19); it keeps the old "purpose"
+  // key so circles keep their text, and Constraints text was moved in (migration 0039).
+  { key: "purpose", label: "Authority", help: "What can this circle decide on its own, and where are the limits?", kind: "text" },
   { key: "vision_values", label: "Vision & values", help: "What future are we working toward, and what values guide how we work?", kind: "text" },
   { key: "priorities", label: "Current priorities", help: "What are we focusing on right now?", kind: "text" },
   { key: "success_measures", label: "Success measures", help: "How will we know we're doing well?", kind: "text" },
-  { key: "responsibilities", label: "Key responsibilities", help: "What essential work and decisions does this circle hold?", kind: "text" },
+  { key: "responsibilities", label: "Key responsibilities", help: "What do we have responsibility for?", kind: "text" },
   { key: "deliverables", label: "Deliverables", help: "What do we produce, and who is it for?", kind: "text" },
   { key: "policies", label: "Policies & agreements", help: "What standing agreements has this circle consented to?", kind: "text" },
   { key: "role_descriptions", label: "Role descriptions", help: "What does each role in this circle do?", kind: "text" },
-  { key: "constraints", label: "Constraints", help: "What limits apply to what we can decide on our own?", kind: "text" },
-  { key: "resources_budget", label: "Key resources & budget", help: "What money, tools, accounts and time do we have to work with?", kind: "text" },
-  { key: "dependencies", label: "Dependencies & links", help: "Which circles or partners do we rely on or work closely with?", kind: "text" },
+  { key: "resources_budget", label: "Transparency", help: "What resources do we have access to, and how are we accountable for our outputs?", kind: "text" },
+  { key: "dependencies", label: "Circle links", help: "Which circles or partners do we rely on or work closely with?", kind: "text" },
   { key: "review_date", label: "Review date", help: "When will we next review this circle's definition?", kind: "date" },
   { key: "forum", label: "Forum", help: "A discussion board for the circle.", kind: "soon", comingIn: "Phase 9" },
   { key: "polls", label: "Polls", help: "Gather feedback before a meeting.", kind: "soon", comingIn: "Phase 8" },
@@ -100,7 +101,7 @@ export type LayoutUnit = {
 };
 
 export const STANDARD_UNITS: LayoutUnit[] = [
-  { key: "aims_domain", label: "Aims and domain", locked: true, canSitBeside: false, defaultRank: 10 },
+  { key: "aims_domain", label: "Purpose/Aim & Domain", locked: true, canSitBeside: false, defaultRank: 10 },
   { key: "meetings", label: "Meetings & events · Meeting notes", locked: true, canSitBeside: false, defaultRank: 50 },
   { key: "agenda_decisions", label: "Agenda · Decision log", locked: true, canSitBeside: false, defaultRank: 60 },
   { key: "resources", label: "Resources", locked: true, canSitBeside: false, defaultRank: 70 },

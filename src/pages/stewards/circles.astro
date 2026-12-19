@@ -35,7 +35,7 @@ const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const allStewards = isAdmin ? await listActiveStewardsSimple() : [];
 const graph = await getCircleMapGraph();
 const nextOpenEvents = await listNextOpenEventByCircle();
-// New circles whose first Aims & Domain wait for the parent circle's approval (Roadmap Q4.3).
+// New circles whose first Purpose/Aim & Domain wait for the parent circle's approval (Roadmap Q4.3).
 const waitingForApproval = await listCirclesWaitingForApproval();
 const centralCircle = circles.find((c) => c.slug === "central");
 
@@ -150,7 +150,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
             <strong><a href={`/stewards/circles/${c.slug}`}>{c.name}</a></strong>
             {c.status === "dormant" && <span class="meta"> · dormant</span>}
             {waitingForApproval.has(c.id) && (
-              <span class="waiting-tag" title="Its Aims and Domain are waiting for the parent circle’s approval">Waiting for approval</span>
+              <span class="waiting-tag" title="Its Purpose/Aim and Domain are waiting for the parent circle’s approval">Waiting for approval</span>
             )}
             <div class="meta">{c.member_count} members</div>
           </div>
@@ -247,7 +247,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
               <option value={c.id}>{c.name}{c.status === "dormant" ? " (dormant)" : ""}</option>
             ))}
           </select>
-          <span class="dialog-hint">The circle this one is part of. Its named roles approve the new circle’s Aims and Domain.</span>
+          <span class="dialog-hint">The circle this one is part of. Its named roles approve the new circle’s Purpose/Aim and Domain.</span>
         </label>
         <StewardLeadPicker stewards={allStewards} />
         <label>
@@ -256,7 +256,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
         </label>
         <CircleColorSelect availableColors={availableColors} />
         <p class="dialog-hint">
-          The Leader then finishes setup: welcome statement, Aims and Domain, members and roles, and any other elements.
+          The Leader then finishes setup: welcome statement, Purpose/Aim and Domain, members and roles, and any other elements.
         </p>
         <div class="dialog-actions">
           <button class="btn btn--primary" type="submit">Create &amp; notify the Leader</button>

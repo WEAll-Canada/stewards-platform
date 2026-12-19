@@ -65,7 +65,7 @@ const inviteCandidates = canContribute
   ? (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id))
   : [];
 // Sociocratic elements (Roadmap Phase 4, Q4.1, Q4.7). Standard clusters are on every circle:
-// Aims and domain (with the ToR link below), Meetings & events beside Meeting notes, Agenda beside
+// Purpose/Aim & Domain (with the ToR link below), Meetings & events beside Meeting notes, Agenda beside
 // Decision log, and Resources. Optional add-ons show once added (Welcome included, Q4.5), in the
 // order the circle chose; add-ons can sit side by side. Parent circle sits under the name.
 const elements = await listCircleElements(circle.id);
@@ -103,7 +103,7 @@ const memberRows = members.map((m) => {
 // which only circle members and admins can open.
 const tor = canContribute ? await getCoreResource(circle.id, "tor_decisions") : null;
 
-// Aims & Domain (Roadmap 3.4). Everyone sees the approved version; members and approvers also
+// Purpose/Aim & Domain (Roadmap 3.4). Everyone sees the approved version; members and approvers also
 // see a change waiting for approval. Approvers: the parent circle's named roles, or admins (Q3.1, Q3.2).
 const aimsDomain = await getAimsDomain(circle.id);
 const canApproveAd = await canApproveAimsDomain(circle.id, { id: user.id, isAdmin: hasRole(user, "admin") });
@@ -116,7 +116,7 @@ const adApproverText = adApprover
 const showAdPending = !!aimsDomain.pending && (canContribute || canApproveAd);
 const adDraft = aimsDomain.pending ?? aimsDomain.approved;
 const shortDate = (iso: string | null) => (iso ? formatTermDate(iso.slice(0, 10)) : "");
-// A new circle shows "Waiting for approval" until its first Aims & Domain are approved (Q4.3).
+// A new circle shows "Waiting for approval" until its first Purpose/Aim & Domain are approved (Q4.3).
 const waitingForApproval = !aimsDomain.approved && !!aimsDomain.pending;
 
 // "On this page" jump links (Roadmap 3.3), in page order.
@@ -124,7 +124,7 @@ const toc = units
   .filter((u) => u.key !== "welcome" || showWelcome)
   .map((u) => ({
     id: unitId(u.key),
-    label: u.key === "welcome" ? "Welcome" : u.key === "aims_domain" ? "Aims & Domain" : u.label,
+    label: u.key === "welcome" ? "Welcome" : u.key === "aims_domain" ? "Purpose/Aim & Domain" : u.label,
   }));
 const soonNote = (what: string) => `Coming soon: ${what}.`;
 ---
@@ -137,7 +137,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
       <div class="circle-hero__title">
         <h1>{circle.name}</h1>
         {waitingForApproval && (
-          <span class="waiting-tag" title={`Its Aims and Domain are waiting for approval by ${adApproverText}`}>Waiting for approval</span>
+          <span class="waiting-tag" title={`Its Purpose/Aim and Domain are waiting for approval by ${adApproverText}`}>Waiting for approval</span>
         )}
         {canEdit && (
           <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit`}>Edit page</a>
@@ -173,7 +173,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   {canEdit && circle.setup_completed === 0 && (
     <section class="circle-notice">
       <p>
-        This circle hasn’t finished its setup yet. It needs Aims and Domain and a Leader.{" "}
+        This circle hasn’t finished its setup yet. It needs Purpose/Aim and Domain and a Leader.{" "}
         <a class="btn btn--primary" href={`/stewards/circles/${circle.slug}/setup`}>Complete circle setup →</a>
       </p>
     </section>
@@ -319,10 +319,10 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
             ) : u.key === "aims_domain" ? (
       <section class="circle-section aims-domain" id="aims-domain" aria-labelledby="aims-domain-heading">
         <div class="section-head">
-          <h2 id="aims-domain-heading">Aims &amp; Domain</h2>
+          <h2 id="aims-domain-heading">Purpose/Aim &amp; Domain</h2>
           {canContribute && (
             <button class="btn btn--quiet" type="button" id="ad-edit-open">
-              {aimsDomain.approved || aimsDomain.pending ? "Propose a change" : "Add Aims & Domain"}
+              {aimsDomain.approved || aimsDomain.pending ? "Propose a change" : "Add Purpose/Aim & Domain"}
             </button>
           )}
         </div>
@@ -330,13 +330,13 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
           <>
             <div class="ad-grid" data-ad-approved>
               <div>
-                <h3>Aims</h3>
+                <h3>Purpose/Aim</h3>
                 <p class="ad-help">What do we want to accomplish?</p>
                 <div class="rich-text" set:html={cleanRichText(aimsDomain.approved.aims_html)} />
               </div>
               <div>
                 <h3>Domain</h3>
-                <p class="ad-help">What do we have responsibility for?</p>
+                <p class="ad-help">What are the areas of activity?</p>
                 <div class="rich-text" set:html={cleanRichText(aimsDomain.approved.domain_html)} />
               </div>
             </div>
@@ -346,7 +346,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
             </p>
           </>
         ) : (
-          <p class="meta">No Aims &amp; Domain agreed yet.</p>
+          <p class="meta">No Purpose/Aim &amp; Domain agreed yet.</p>
         )}
 
         {showAdPending && aimsDomain.pending && (
@@ -360,7 +360,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
               <summary>{canApproveAd ? "Proposed text" : "See the proposed text"}</summary>
               <div class="ad-grid">
                 <div>
-                  <h3>Aims (proposed)</h3>
+                  <h3>Purpose/Aim (proposed)</h3>
                   <div class="rich-text" set:html={cleanRichText(aimsDomain.pending.aims_html)} />
                 </div>
                 <div>
@@ -559,17 +559,17 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   {canContribute && (
     <dialog id="ad-dialog" class="circle-dialog popup popup--wide">
       <form id="ad-form" class="inline-form inline-form--dialog" data-circle-id={circle.id}>
-        <h2>Aims &amp; Domain of {circle.name}</h2>
+        <h2>Purpose/Aim &amp; Domain of {circle.name}</h2>
         <RichTextEditor
           name="aims"
-          label="Aims"
+          label="Purpose/Aim"
           help="What do we want to accomplish?"
           value={adDraft?.aims_html ?? ""}
         />
         <RichTextEditor
           name="domain"
           label="Domain"
-          help="What do we have responsibility for?"
+          help="What are the areas of activity?"
           value={adDraft?.domain_html ?? ""}
         />
         <p class="meta">

@@ -2452,7 +2452,7 @@ export async function createCircleByAdmin(input: {
 /**
  * What a circle still needs before its setup can be finished (Roadmap 4.5, Q4.2): a name, Aims,
  * Domain, a Leader and a parent circle. The name is always there and the parent defaults to
- * Central Circle, so in practice: Aims & Domain written (approved or waiting, Q4.3) and a Leader.
+ * Central Circle, so in practice: Purpose/Aim & Domain written (approved or waiting, Q4.3) and a Leader.
  * Returns plain labels for what's missing; empty means ready.
  */
 export async function circleSetupMissing(circleId: number): Promise<string[]> {
@@ -2469,7 +2469,7 @@ export async function circleSetupMissing(circleId: number): Promise<string[]> {
   if (!row) return ["the circle"];
   const missing: string[] = [];
   if (!row.has_name) missing.push("a name");
-  if (!row.has_aims_domain) missing.push("Aims and Domain");
+  if (!row.has_aims_domain) missing.push("Purpose/Aim and Domain");
   if (!row.has_leader) missing.push("a Leader");
   return missing;
 }
@@ -2487,7 +2487,7 @@ export async function finishCircleSetup(
 }
 
 /**
- * Circles whose first Aims & Domain are written but not approved yet (Q4.3): they show as
+ * Circles whose first Purpose/Aim & Domain are written but not approved yet (Q4.3): they show as
  * "Waiting for approval" until the parent circle (or an admin) approves.
  */
 export async function listCirclesWaitingForApproval(): Promise<Set<number>> {
@@ -3288,7 +3288,7 @@ export async function getCircleFamily(circleId: number): Promise<CircleFamily> {
 }
 
 // ---------------------------------------------------------------------------
-// Aims & Domain (Roadmap 3.4; decisions Q3.1, Q3.2, Q3.5, Q3.6, Q3.7)
+// Purpose/Aim & Domain (Roadmap 3.4; decisions Q3.1, Q3.2, Q3.5, Q3.6, Q3.7)
 // ---------------------------------------------------------------------------
 
 export type AimsDomainVersion = {
@@ -3354,7 +3354,7 @@ export async function getAimsDomain(circleId: number): Promise<AimsDomainState> 
 }
 
 /**
- * The circle whose named roles approve this circle's Aims & Domain (Q3.1, Q3.2):
+ * The circle whose named roles approve this circle's Purpose/Aim & Domain (Q3.1, Q3.2):
  * its parent; Central Circle for circles without one; Central Circle itself for Central Circle.
  */
 async function aimsDomainApproverCircleId(circleId: number): Promise<number | null> {
@@ -3369,7 +3369,7 @@ async function aimsDomainApproverCircleId(circleId: number): Promise<number | nu
   return row.parent_circle_id ?? row.central_id;
 }
 
-/** True if this person may approve the circle's Aims & Domain: an admin, or a named role of the approving circle. */
+/** True if this person may approve the circle's Purpose/Aim & Domain: an admin, or a named role of the approving circle. */
 export async function canApproveAimsDomain(
   circleId: number,
   viewer: { id: number; isAdmin: boolean },
@@ -3440,8 +3440,8 @@ export async function proposeAimsDomain(input: {
     subjectType: "circle",
     subjectId: String(input.circleId),
     detail: autoApprove
-      ? `Updated the Aims & Domain of ${name}.`
-      : `Proposed a change to the Aims & Domain of ${name} (waiting for approval).`,
+      ? `Updated the Purpose/Aim & Domain of ${name}.`
+      : `Proposed a change to the Purpose/Aim & Domain of ${name} (waiting for approval).`,
   });
   return { id: row?.id ?? 0, status };
 }
@@ -3476,8 +3476,8 @@ export async function reviewAimsDomain(input: {
     subjectId: String(version.circle_id),
     detail:
       input.decision === "approved"
-        ? `Approved the proposed Aims & Domain of ${name}.`
-        : `Declined the proposed Aims & Domain of ${name}${input.note ? `: ${input.note}` : "."}`,
+        ? `Approved the proposed Purpose/Aim & Domain of ${name}.`
+        : `Declined the proposed Purpose/Aim & Domain of ${name}${input.note ? `: ${input.note}` : "."}`,
   });
   return { ok: true, circleId: version.circle_id };
 }
@@ -3500,7 +3500,7 @@ export type PendingAimsDomainRow = {
 };
 
 /**
- * Waiting Aims & Domain changes this person can approve (Q3.7: Dashboard and Admin overview).
+ * Waiting Purpose/Aim & Domain changes this person can approve (Q3.7: Dashboard and Admin overview).
  * Admins see all of them.
  */
 export async function listPendingAimsDomainFor(viewer: {

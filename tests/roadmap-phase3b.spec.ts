@@ -47,10 +47,10 @@ test("3.4: a member's change waits for the parent circle; the approved version s
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/knowledge-building");
   const section = page.locator("#aims-domain");
-  await expect(section.getByRole("heading", { name: "Aims & Domain" })).toBeVisible();
+  await expect(section.getByRole("heading", { name: "Purpose/Aim & Domain" })).toBeVisible();
   await expect(section.locator("[data-ad-approved]")).toContainText("wellbeing economies");
   await expect(section.getByText("What do we want to accomplish?")).toBeVisible();
-  await expect(section.getByText("What do we have responsibility for?")).toBeVisible();
+  await expect(section.getByText("What are the areas of activity?")).toBeVisible();
 
   await page.getByRole("button", { name: "Propose a change" }).click();
   const dialog = page.locator("#ad-dialog");
@@ -191,5 +191,5 @@ test("3.5: the welcome comes first, then Aims & Domain, then the rest; it's in O
   expect(ad).toBeLessThanOrEqual(1);
   if (ad === 1) expect(ids[0]).toMatch(/welcome/);
   const toc = page.getByRole("navigation", { name: "On this page" });
-  await expect(toc.getByRole("link", { name: "Aims & Domain" })).toHaveAttribute("href", "#aims-domain");
+  await expect(toc.getByRole("link", { name: "Purpose/Aim & Domain" })).toHaveAttribute("href", "#aims-domain");
 });

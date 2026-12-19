@@ -193,17 +193,17 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
       </section>
 
       <section class="edit-section" id="std-aims-domain">
-        <h2><span aria-hidden="true">🔒</span> Aims and domain</h2>
+        <h2><span aria-hidden="true">🔒</span> Purpose/Aim & Domain</h2>
         {aimsDomain.approved ? (
           <p class="meta">Agreed and approved. {aimsDomain.pending && "A change is waiting for approval."}</p>
         ) : aimsDomain.pending ? (
           <p class="meta">Written and waiting for approval.</p>
         ) : (
-          <p class="meta">Not written yet. Every circle needs its Aims and Domain.</p>
+          <p class="meta">Not written yet. Every circle needs its Purpose/Aim and Domain.</p>
         )}
         <p><a href={`${circleUrl}#aims-domain`}>Write or propose changes on the circle page →</a></p>
         <p class="meta" id="std-tor">
-          On the circle page, Aims and Domain sit side by side with a link to the fuller Terms of Reference just below.
+          On the circle page, Purpose/Aim and Domain sit side by side with a link to the fuller Terms of Reference just below.
           {tor && <> <a href={`/stewards/commons/${tor.id}`}>Open the Terms of Reference →</a></>}
         </p>
       </section>

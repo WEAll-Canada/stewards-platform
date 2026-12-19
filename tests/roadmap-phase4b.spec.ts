@@ -80,12 +80,12 @@ test("4.3/4.5: setup steps in order; Finish stays off until Aims, Domain and a L
   expect(order.every((i) => i > 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
   expect(html).toMatch(/data-finish[^>]*disabled/);
-  expect(html).toContain("Still needed: Aims and Domain");
+  expect(html).toContain("Still needed: Purpose/Aim and Domain");
 
   // The server refuses too, whichever way it's asked.
   const refused = await request.post("/api/circles/setup", { headers: json(theo), data: { slug, action: "finish" } });
   expect(refused.status()).toBe(400);
-  expect((await refused.json()).missing).toEqual(["Aims and Domain"]);
+  expect((await refused.json()).missing).toEqual(["Purpose/Aim and Domain"]);
   const sneaky = await request.post("/api/circles/update", {
     headers: json(theo),
     data: { slug, name: circleName, description: "", resourcesBlurb: "", status: "active", colorToken: "olive", setupCompleted: true },

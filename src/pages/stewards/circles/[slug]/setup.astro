@@ -1,9 +1,9 @@
 ---
-// New-circle setup (Roadmap 4.3–4.5). Steps in order: welcome statement → Aims and Domain
+// New-circle setup (Roadmap 4.3–4.5). Steps in order: welcome statement → Purpose/Aim and Domain
 // (required) → members and roles → other elements (add-ons and the meeting notes template) →
 // name and page details. Each step saves on its own. "Finish setup" stays off until the minimum
 // from Q4.2 is in place: name, Aims, Domain, a Leader and a parent circle (Central by default).
-// A new circle's first Aims & Domain go through the parent circle's approval (Q4.3).
+// A new circle's first Purpose/Aim & Domain go through the parent circle's approval (Q4.3).
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
@@ -62,7 +62,7 @@ const circleUrl = `/stewards/circles/${circle.slug}`;
 const checklist = [
   { label: "Name", ok: circle.name.trim() !== "", note: circle.name, step: "step-details" },
   {
-    label: "Aims and Domain",
+    label: "Purpose/Aim and Domain",
     ok: !!adDraft,
     note: aimsDomain.approved ? "approved" : aimsDomain.pending ? "written, waiting for approval" : "not written yet",
     step: "step-aims",
@@ -105,7 +105,7 @@ const checklist = [
       </ul>
       <ol class="step-links">
         <li><a href="#step-welcome">Welcome statement</a></li>
-        <li><a href="#step-aims">Aims and Domain</a></li>
+        <li><a href="#step-aims">Purpose/Aim and Domain</a></li>
         <li><a href="#step-members">Members and roles</a></li>
         <li><a href="#step-elements">Other elements</a></li>
         <li><a href="#step-details">Name and page details</a></li>
@@ -130,7 +130,7 @@ const checklist = [
       </section>
 
       <section class="setup-step" id="step-aims" aria-labelledby="step-aims-h">
-        <h2 id="step-aims-h"><span class="step-num">2</span> Aims and Domain <span class="required">required</span></h2>
+        <h2 id="step-aims-h"><span class="step-num">2</span> Purpose/Aim and Domain <span class="required">required</span></h2>
         {aimsDomain.approved && !aimsDomain.pending && <p class="meta">Approved. You can still change them here.</p>}
         {aimsDomain.pending && (
           <p class="meta">
@@ -147,8 +147,8 @@ const checklist = [
         )}
         <form class="stack" data-step-form="aims">
           <div class="ad-pair">
-            <RichTextEditor name="aims" label="Aims" help="What do we want to accomplish?" value={adDraft?.aims_html ?? ""} />
-            <RichTextEditor name="domain" label="Domain" help="What do we have responsibility for?" value={adDraft?.domain_html ?? ""} />
+            <RichTextEditor name="aims" label="Purpose/Aim" help="What do we want to accomplish?" value={adDraft?.aims_html ?? ""} />
+            <RichTextEditor name="domain" label="Domain" help="What are the areas of activity?" value={adDraft?.domain_html ?? ""} />
           </div>
           <div class="step-actions">
             <button class="btn btn--primary" type="submit">Save and continue</button>
@@ -174,7 +174,7 @@ const checklist = [
       <section class="setup-step" id="step-elements" aria-labelledby="step-elements-h">
         <h2 id="step-elements-h"><span class="step-num">4</span> Other elements <span class="optional">optional</span></h2>
         <p class="meta">
-          Every circle already has the standard elements: Aims and Domain, Members and roles, Meetings and events,
+          Every circle already has the standard elements: Purpose/Aim and Domain, Members and roles, Meetings and events,
           Meeting notes, Agenda, Decision log, Resources, How to join, Terms of Reference and Parent circle.
           Pick any other sociocratic elements that help define this circle. You fill them in on the Edit page.
         </p>
@@ -567,7 +567,7 @@ const checklist = [
         domain: fields.get("domain"),
       });
       if (res.ok) return reloadAt("step-members");
-      status.textContent = res.data.error ?? "Couldn’t save Aims and Domain.";
+      status.textContent = res.data.error ?? "Couldn’t save Purpose/Aim and Domain.";
     },
     async elements(form, status) {
       const keys = new FormData(form).getAll("elements").map(String);
