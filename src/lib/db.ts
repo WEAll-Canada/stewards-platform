@@ -3802,6 +3802,8 @@ export type EventRow = {
   series_id: number | null;
   repeat_rule: string;
   repeat_until: string | null;
+  pod_id: number | null;
+  pod_name: string | null;
   circle_name: string | null;
   circle_color_token: string | null;
   rsvp: string | null;
@@ -3815,13 +3817,14 @@ export async function listEventsForUser(userId: number): Promise<EventRow[]> {
   const { results } = await env.DB.prepare(
     `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
             e.event_type, e.sub_label, e.status, e.circle_id, e.created_by,
-            e.series_id, e.repeat_rule, e.repeat_until,
+            e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
             c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
             (SELECT COUNT(*) FROM event_rsvps g WHERE g.event_id = e.id AND g.status = 'going') AS going_count,
             (SELECT COUNT(*) FROM event_rsvps i WHERE i.event_id = e.id AND i.status = 'interested') AS interested_count,
             (SELECT COUNT(*) FROM event_rsvps m WHERE m.event_id = e.id AND m.status = 'maybe') AS maybe_count
      FROM events e
      LEFT JOIN circles c ON c.id = e.circle_id
+     LEFT JOIN pods pd ON pd.id = e.pod_id
      LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.user_id = ?
      WHERE e.status = 'approved'
        AND (e.visibility IN ('public', 'stewards')
@@ -3856,13 +3859,21 @@ export async function listEventsForUser(userId: number): Promise<EventRow[]> {
 
 /**
  * Who may approve an event (Q5.2): site admins, or a named role (Leader, Delegate, Facilitator,
- * Secretary) of the event's circle. Events with no circle are approved by admins only.
+ * Secretary) of the event's circle. A pod meeting can also be approved by the pod's starter
+ * (Q5.7). Events with neither are approved by admins only.
  */
 export async function canApproveEvent(
   circleId: number | null,
   viewer: { id: number; isAdmin: boolean },
+  podId: number | null = null,
 ): Promise<boolean> {
   if (viewer.isAdmin) return true;
+  if (podId) {
+    const pod = await env.DB.prepare(`SELECT 1 AS ok FROM pods WHERE id = ? AND created_by = ?`)
+      .bind(podId, viewer.id)
+      .first();
+    if (pod) return true;
+  }
   if (!circleId) return false;
   const row = await env.DB.prepare(
     `SELECT 1 AS ok FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? LIMIT 1`,
@@ -3886,16 +3897,19 @@ export async function createEvent(input: {
   eventType: "internal" | "external" | "loose";
   subLabel: string;
   circleId: number | null;
+  /** The pod this loose meeting belongs to (5.4). */
+  podId?: number | null;
   actor: { id: number; isAdmin: boolean };
   /** Repeating events (5.5): later meetings of the series, after the first one. */
   repeat?: { rule: "weekly" | "biweekly" | "monthly"; until: string; later: { startsAt: string; endsAt: string | null }[] };
 }): Promise<{ id: number; status: "approved" | "pending"; count: number }> {
-  const approved = await canApproveEvent(input.circleId, input.actor);
+  const podId = input.podId ?? null;
+  const approved = await canApproveEvent(input.circleId, input.actor, podId);
   const status = approved ? "approved" : "pending";
   const row = await env.DB.prepare(
     `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
-                         event_type, sub_label, status, reviewed_by, reviewed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         event_type, sub_label, status, reviewed_by, reviewed_at, pod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
     .bind(
@@ -3912,6 +3926,7 @@ export async function createEvent(input: {
       status,
       approved ? input.actor.id : null,
       approved ? nowIso() : null,
+      podId,
     )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not create event");
@@ -3928,8 +3943,8 @@ export async function createEvent(input: {
       ...later.map((o) =>
         env.DB.prepare(
           `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
-                               event_type, sub_label, status, reviewed_by, reviewed_at, series_id, repeat_rule, repeat_until)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               event_type, sub_label, status, reviewed_by, reviewed_at, series_id, repeat_rule, repeat_until, pod_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           input.title,
           input.description,
@@ -3947,6 +3962,7 @@ export async function createEvent(input: {
           row.id,
           rule,
           until,
+          podId,
         ),
       ),
     ];
@@ -3982,6 +3998,8 @@ export type EventReviewRow = {
   series_id: number | null;
   repeat_rule: string;
   repeat_until: string | null;
+  pod_id: number | null;
+  pod_name: string | null;
   /** Meetings in this series that share this status (1 for a one-off event). */
   series_count: number;
 };
@@ -3990,11 +4008,12 @@ const EVENT_REVIEW_SELECT = `
   SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
          e.event_type, e.sub_label, e.status, e.circle_id, c.name AS circle_name,
          e.created_by, COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name, e.created_at,
-         e.series_id, e.repeat_rule, e.repeat_until,
+         e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
          CASE WHEN e.series_id IS NULL THEN 1 ELSE
            (SELECT COUNT(*) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status) END AS series_count
   FROM events e
   LEFT JOIN circles c ON c.id = e.circle_id
+  LEFT JOIN pods pd ON pd.id = e.pod_id
   LEFT JOIN users u ON u.id = e.created_by
   LEFT JOIN profiles p ON p.user_id = e.created_by`;
 
@@ -4027,8 +4046,9 @@ export async function listEventApprovalQueue(viewer: {
     const { results } = await env.DB.prepare(
       `${EVENT_REVIEW_SELECT}
        WHERE e.status = 'pending'
-         AND (? = 1 OR e.circle_id IN (
-           SELECT circle_id FROM circle_role_assignments WHERE user_id = ?))
+         AND (?1 = 1 OR e.circle_id IN (
+           SELECT circle_id FROM circle_role_assignments WHERE user_id = ?2)
+           OR e.pod_id IN (SELECT id FROM pods WHERE created_by = ?2))
          AND (e.series_id IS NULL OR e.id = (
            SELECT MIN(s.id) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status))
        ORDER BY e.starts_at ASC`,
@@ -4098,6 +4118,217 @@ export async function upsertRsvp(
   )
     .bind(eventId, userId, status)
     .run();
+}
+
+// ---------------------------------------------------------------------------
+// Roadmap 5.4 (Q5.3, Q5.4, Q5.7): pods, temporary pop-up groups for loose meetings.
+
+export type PodRow = {
+  id: number;
+  name: string;
+  description: string;
+  created_by: number;
+  created_by_name: string;
+  status: "pending" | "approved" | "declined";
+  ends_on: string | null;
+  circle_id: number | null;
+  circle_slug: string | null;
+  circle_name: string | null;
+  created_at: string;
+  member_count: number;
+  is_member: number;
+};
+
+const POD_SELECT = `
+  SELECT pd.id, pd.name, pd.description, pd.created_by,
+         COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name,
+         pd.status, pd.ends_on, pd.circle_id, c.slug AS circle_slug, c.name AS circle_name, pd.created_at,
+         (SELECT COUNT(*) FROM pod_members m WHERE m.pod_id = pd.id) AS member_count,
+         EXISTS (SELECT 1 FROM pod_members m WHERE m.pod_id = pd.id AND m.user_id = ?1) AS is_member
+  FROM pods pd
+  LEFT JOIN users u ON u.id = pd.created_by
+  LEFT JOIN profiles p ON p.user_id = pd.created_by
+  LEFT JOIN circles c ON c.id = pd.circle_id`;
+
+/** A pod is closed once its end date has passed or it became a circle (kept for reference). */
+export function podIsClosed(pod: Pick<PodRow, "ends_on" | "circle_id">, today = nowIso().slice(0, 10)): boolean {
+  return Boolean(pod.circle_id) || (pod.ends_on !== null && pod.ends_on < today);
+}
+
+/**
+ * Pods this person can see: every approved pod, plus their own waiting or declined ones.
+ * Admins also see every waiting pod (they approve them). Open pods first, newest first.
+ */
+export async function listPodsForUser(viewer: { id: number; isAdmin: boolean }): Promise<PodRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${POD_SELECT}
+       WHERE pd.status = 'approved'
+          OR pd.created_by = ?1
+          OR (?2 = 1 AND pd.status = 'pending')
+       ORDER BY CASE pd.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, pd.id DESC`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0)
+      .all<PodRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function getPodById(podId: number, viewerId = 0): Promise<PodRow | null> {
+  return (await env.DB.prepare(`${POD_SELECT} WHERE pd.id = ?2`).bind(viewerId, podId).first<PodRow>()) ?? null;
+}
+
+/** Members of each pod (names for the pod cards), keyed by pod id. */
+export async function listPodMembers(
+  podIds: number[],
+): Promise<Map<number, { user_id: number; display_name: string }[]>> {
+  const out = new Map<number, { user_id: number; display_name: string }[]>();
+  if (podIds.length === 0) return out;
+  const { results } = await env.DB.prepare(
+    `SELECT m.pod_id, m.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+     FROM pod_members m
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN profiles p ON p.user_id = m.user_id
+     WHERE m.pod_id IN (${podIds.map(() => "?").join(",")})
+     ORDER BY m.joined_at ASC`,
+  )
+    .bind(...podIds)
+    .all<{ pod_id: number; user_id: number; display_name: string }>();
+  for (const r of results) {
+    const list = out.get(r.pod_id) ?? [];
+    list.push({ user_id: r.user_id, display_name: r.display_name });
+    out.set(r.pod_id, list);
+  }
+  return out;
+}
+
+export async function isPodMember(podId: number, userId: number): Promise<boolean> {
+  return !!(await env.DB.prepare(`SELECT 1 AS ok FROM pod_members WHERE pod_id = ? AND user_id = ?`)
+    .bind(podId, userId)
+    .first());
+}
+
+/** Start a pod (anyone). Admins' pods are approved straight away; the starter joins it. */
+export async function createPod(input: {
+  name: string;
+  description: string;
+  endsOn: string | null;
+  actor: { id: number; isAdmin: boolean };
+}): Promise<{ id: number; status: "approved" | "pending" }> {
+  const status = input.actor.isAdmin ? "approved" : "pending";
+  const row = await env.DB.prepare(
+    `INSERT INTO pods (name, description, created_by, status, ends_on, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.name,
+      input.description,
+      input.actor.id,
+      status,
+      input.endsOn,
+      input.actor.isAdmin ? input.actor.id : null,
+      input.actor.isAdmin ? nowIso() : null,
+    )
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not start pod");
+  await env.DB.prepare(`INSERT OR IGNORE INTO pod_members (pod_id, user_id) VALUES (?, ?)`)
+    .bind(row.id, input.actor.id)
+    .run();
+  await logActivity({
+    actorId: input.actor.id,
+    action: input.actor.isAdmin ? "pod_created" : "pod_submitted",
+    subjectType: "pod",
+    subjectId: String(row.id),
+    detail: input.name,
+  });
+  return { id: row.id, status };
+}
+
+/** Approve or decline a waiting pod (admins only; checked in the API route). */
+export async function reviewPod(input: {
+  podId: number;
+  decision: "approved" | "declined";
+  reviewerId: number;
+}): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `UPDATE pods SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'`,
+  )
+    .bind(input.decision, input.reviewerId, nowIso(), input.podId)
+    .run();
+  const changed = (res.meta?.changes ?? 0) > 0;
+  if (changed) {
+    await logActivity({
+      actorId: input.reviewerId,
+      action: input.decision === "approved" ? "pod_approved" : "pod_declined",
+      subjectType: "pod",
+      subjectId: String(input.podId),
+    });
+  }
+  return changed;
+}
+
+export async function joinPod(podId: number, userId: number): Promise<void> {
+  await env.DB.prepare(`INSERT OR IGNORE INTO pod_members (pod_id, user_id) VALUES (?, ?)`)
+    .bind(podId, userId)
+    .run();
+}
+
+export async function leavePod(podId: number, userId: number): Promise<void> {
+  await env.DB.prepare(`DELETE FROM pod_members WHERE pod_id = ? AND user_id = ?`).bind(podId, userId).run();
+}
+
+/** Waiting pods (admins approve them). */
+export async function countPendingPods(): Promise<number> {
+  try {
+    const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM pods WHERE status = 'pending'`).first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Turn an approved pod into a circle (Q5.4, admins only). The chosen Leader leads it, the other
+ * pod members join as Members, and the circle goes through the normal setup steps. The pod is
+ * then closed and points at the new circle.
+ */
+export async function convertPodToCircle(input: {
+  podId: number;
+  name: string;
+  description: string;
+  colorToken: string;
+  parentId: number | null;
+  leaderId: number;
+  actorId: number;
+}): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
+  const pod = await getPodById(input.podId);
+  if (!pod || pod.status !== "approved") return { ok: false, error: "Pod not found." };
+  if (pod.circle_id) return { ok: false, error: "This pod has already become a circle." };
+  const members = (await listPodMembers([pod.id])).get(pod.id) ?? [];
+  if (!members.some((m) => m.user_id === input.leaderId)) {
+    return { ok: false, error: "Choose a Leader from the pod's members." };
+  }
+  const created = await createCircleByAdmin({
+    name: input.name,
+    description: input.description,
+    colorToken: input.colorToken,
+    // The first id becomes Leader; the rest join as Members.
+    leadUserIds: [input.leaderId, ...members.map((m) => m.user_id).filter((id) => id !== input.leaderId)],
+    parentId: input.parentId,
+    actorId: input.actorId,
+  });
+  if (!created.ok) return created;
+  await env.DB.prepare(`UPDATE pods SET circle_id = ? WHERE id = ?`).bind(created.id, pod.id).run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "pod_became_circle",
+    subjectType: "pod",
+    subjectId: String(pod.id),
+    detail: `Pod “${pod.name}” became the circle “${created.name}”.`,
+  });
+  return created;
 }
 
 export async function listFaqs(): Promise<{ id: number; question: string; answer: string }[]> {

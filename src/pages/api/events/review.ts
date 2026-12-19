@@ -25,8 +25,11 @@ export const POST: APIRoute = async ({ request }) => {
 
   const event = await getEventById(eventId);
   if (!event) return Response.json({ error: "Event not found." }, { status: 404 });
-  if (!(await canApproveEvent(event.circle_id, { id: user.id, isAdmin: hasRole(user, "admin") }))) {
-    return Response.json({ error: "Only admins or this circle's roles can approve its events." }, { status: 403 });
+  if (!(await canApproveEvent(event.circle_id, { id: user.id, isAdmin: hasRole(user, "admin") }, event.pod_id))) {
+    return Response.json(
+      { error: "Only admins, this circle's roles or the pod's starter can approve this event." },
+      { status: 403 },
+    );
   }
   if (event.status !== "pending") {
     return Response.json({ error: "This event has already been reviewed." }, { status: 409 });

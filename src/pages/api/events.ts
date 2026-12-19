@@ -1,6 +1,6 @@
 import type { APIRoute } from "astro";
 import { currentUser, hasRole } from "../../lib/auth";
-import { createEvent, userIsCircleMember } from "../../lib/db";
+import { createEvent, getPodById, podIsClosed, userIsCircleMember } from "../../lib/db";
 import {
   MAX_OCCURRENCES,
   MAX_REPEAT_DAYS,
@@ -35,7 +35,9 @@ export const POST: APIRoute = async ({ request }) => {
   const endsAt = endsAtRaw || null;
   const location = String(body.location ?? "").trim();
   const visibility = String(body.visibility ?? "");
-  const eventType = String(body.eventType ?? "");
+  const podId = body.podId == null || body.podId === "" ? null : Number(body.podId);
+  // A pod meeting is always a Loose meeting (5.4).
+  const eventType = podId !== null ? "loose" : String(body.eventType ?? "");
   const subLabel = String(body.subLabel ?? "");
   const circleId = body.circleId == null || body.circleId === "" ? null : Number(body.circleId);
   const isAdmin = hasRole(user, "admin");
@@ -72,6 +74,13 @@ export const POST: APIRoute = async ({ request }) => {
   if (circleId && !isAdmin && !(await userIsCircleMember(circleId, user.id))) {
     return Response.json({ error: "You can only add events to circles you belong to." }, { status: 403 });
   }
+  // Pod meetings (5.4, Q5.8): any steward can add one to an approved, open pod.
+  if (podId !== null) {
+    if (!Number.isFinite(podId)) return Response.json({ error: "Invalid pod." }, { status: 400 });
+    const pod = await getPodById(podId);
+    if (!pod || pod.status !== "approved") return Response.json({ error: "Pod not found." }, { status: 404 });
+    if (podIsClosed(pod)) return Response.json({ error: "This pod is closed." }, { status: 409 });
+  }
 
   // Repeating events (5.5, Q5.5): weekly, every 2 weeks or monthly, with an end date.
   let repeat: { rule: "weekly" | "biweekly" | "monthly"; until: string; later: { startsAt: string; endsAt: string | null }[] } | undefined;
@@ -106,6 +115,7 @@ export const POST: APIRoute = async ({ request }) => {
     eventType,
     subLabel,
     circleId,
+    podId,
     actor: { id: user.id, isAdmin },
     repeat,
   });

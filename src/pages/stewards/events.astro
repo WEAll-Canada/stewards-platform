@@ -1,12 +1,17 @@
 ---
 import Base from "../../layouts/Base.astro";
 import EventItem from "../../components/EventItem.astro";
+import CircleColorSelect from "../../components/CircleColorSelect.astro";
 import { currentUser, hasRole } from "../../lib/auth";
+import { getAvailableCircleColors } from "../../lib/circle-colors";
 import {
   listCirclesForUser,
   listEventApprovalQueue,
   listEventsForUser,
   listMySubmittedEvents,
+  listPodMembers,
+  listPodsForUser,
+  podIsClosed,
 } from "../../lib/db";
 import {
   EVENT_AUDIENCES,
@@ -37,12 +42,41 @@ const canCreate = isAdmin || hasRole(user, "circle_lead") || hasRole(user, "stew
 const approvalQueue = await listEventApprovalQueue({ id: user.id, isAdmin });
 const mySubmitted = await listMySubmittedEvents(user.id);
 
+// Pods (5.4): approved pods for everyone, plus the viewer's own waiting ones (admins: all waiting).
+const todayIso = new Date().toISOString().slice(0, 10);
+// Waiting first, then open, then closed or declined (newest first within each).
+const podRank = (p: { status: string; ends_on: string | null; circle_id: number | null }) =>
+  p.status === "pending" ? 0 : p.status === "approved" && !podIsClosed(p, todayIso) ? 1 : 2;
+const pods = (await listPodsForUser({ id: user.id, isAdmin })).sort((a, b) => podRank(a) - podRank(b) || b.id - a.id);
+const podMembers = await listPodMembers(pods.map((p) => p.id));
+const openPods = pods.filter((p) => p.status === "approved" && !podIsClosed(p, todayIso));
+// Any steward can add meetings to any open pod (Q5.8).
+const myOpenPods = openPods;
+const podStatusText = (p: (typeof pods)[number]) =>
+  p.status === "pending"
+    ? "Waiting for admin approval"
+    : p.status === "declined"
+      ? "Declined"
+      : p.circle_id
+        ? "Became a circle"
+        : podIsClosed(p, todayIso)
+          ? "Closed"
+          : "Open";
+const availableColors = isAdmin ? getAvailableCircleColors(allCircles.map((c) => c.color_token)) : [];
+const pendingPodCount = pods.filter((p) => p.status === "pending" && isAdmin).length;
+
 // Filters (5.8): circles and types that actually appear in the list.
 const filterCircles = [
   ...new Map(events.filter((e) => e.circle_id).map((e) => [e.circle_id, e.circle_name ?? ""])).entries(),
 ].sort((a, b) => a[1].localeCompare(b[1]));
 
+const filterPods = [
+  ...new Map(events.filter((e) => e.pod_id).map((e) => [e.pod_id, e.pod_name ?? ""])).entries(),
+].sort((a, b) => a[1].localeCompare(b[1]));
+
 const now = new Date();
+const podMeetings = (podId: number) =>
+  events.filter((e) => e.pod_id === podId && isUpcoming(e, now.getTime()));
 const happeningNow = events.filter((e) => isOngoing(e, now.getTime()));
 const todayEvents = events.filter((e) => isToday(e, now) && !isOngoing(e, now.getTime()));
 const upcoming = events.filter((e) => isUpcoming(e, now.getTime()) && !isToday(e, now));
@@ -81,6 +115,9 @@ for (const e of events) {
     <div class="view-toggle" role="tablist" aria-label="Events view">
       <button type="button" class="view-toggle__btn is-active" data-view="list" aria-selected="true">List</button>
       <button type="button" class="view-toggle__btn" data-view="calendar" aria-selected="false">Calendar</button>
+      <button type="button" class="view-toggle__btn" data-view="pods" aria-selected="false">
+        Pods{pendingPodCount > 0 && <span class="count-badge" data-pending-pods>{pendingPodCount}</span>}
+      </button>
     </div>
   </header>
 
@@ -96,7 +133,8 @@ for (const e of events) {
               {eventTypeLabel(e.event_type)}
               {e.sub_label && ` · ${eventSubLabel(e.sub_label)}`}
               {` · ${eventAudienceLabel(e.visibility)}`}
-              {e.circle_name ? ` · ${e.circle_name}` : " · No circle"}
+              {e.circle_name ? ` · ${e.circle_name}` : e.pod_name ? "" : " · No circle"}
+              {e.pod_name && ` · Pod: ${e.pod_name}`}
             </div>
             <div class="meta">
               {formatEventWhen(e)}
@@ -159,6 +197,15 @@ for (const e of events) {
         {EVENT_TYPES.map((t) => <option value={t.value}>{t.label}</option>)}
       </select>
     </label>
+    {filterPods.length > 0 && (
+      <label>
+        Pod
+        <select name="pod">
+          <option value="">All pods</option>
+          {filterPods.map(([id, name]) => <option value={String(id)}>{name}</option>)}
+        </select>
+      </label>
+    )}
     <label class="event-filters__check">
       <input type="checkbox" name="mine" /> Only my RSVPs
     </label>
@@ -231,6 +278,7 @@ for (const e of events) {
                   title={`${e.title} (${eventTypeLabel(e.event_type)})`}
                   data-circle={e.circle_id ?? ""}
                   data-type={e.event_type}
+                  data-pod={e.pod_id ?? ""}
                   data-rsvpd={e.rsvp && e.rsvp !== "cancelled" ? "yes" : "no"}
                 >
                   {e.title}
@@ -242,6 +290,165 @@ for (const e of events) {
       </div>
     </section>
   </div>
+
+
+  <div data-events-panel="pods" id="pods" hidden>
+    <section class="pods-intro">
+      <div>
+        <h2>Pods</h2>
+        <p class="meta">
+          A pod is a small, temporary group around a shared interest, for organizing loose meetings.
+          Anyone can start one; an admin approves it. Anyone can add a meeting to a pod; its starter approves it.
+        </p>
+      </div>
+      <button class="btn btn--primary" type="button" data-start-pod>+ Start a pod</button>
+    </section>
+
+    {pods.length === 0 ? (
+      <p class="meta" data-no-pods>No pods yet. Start the first one!</p>
+    ) : (
+      <ul class="pod-list">
+        {pods.map((p) => {
+          const members = podMembers.get(p.id) ?? [];
+          const closed = podIsClosed(p, todayIso);
+          const open = p.status === "approved" && !closed;
+          const meetings = podMeetings(p.id);
+          return (
+            <li
+              class:list={["pod-card", { "pod-card--closed": closed || p.status === "declined", "pod-card--pending": p.status === "pending" }]}
+              data-pod-id={p.id}
+              data-pod-name={p.name}
+            >
+              <div class="pod-card__head">
+                <h3>{p.name}</h3>
+                <span class:list={["status-pill", { "status-pill--declined": p.status === "declined" }]} data-pod-status>
+                  {podStatusText(p)}
+                </span>
+              </div>
+              <p>{p.description}</p>
+              <p class="meta">
+                Started by {p.created_by_name} · {p.member_count} {p.member_count === 1 ? "member" : "members"}
+                {p.ends_on && ` · ${closed && !p.circle_id ? "ended" : "ends"} ${p.ends_on}`}
+              </p>
+              {members.length > 0 && (
+                <p class="meta pod-card__members">{members.map((m) => m.display_name).join(", ")}</p>
+              )}
+              {p.circle_id && p.circle_slug && (
+                <p class="pod-card__circle">
+                  Now the circle <a href={`/stewards/circles/${p.circle_slug}`}>{p.circle_name}</a>.
+                </p>
+              )}
+
+              {(open || meetings.length > 0) && (
+                <div class="pod-card__meetings">
+                  <h4>Upcoming meetings</h4>
+                  {meetings.length === 0 ? (
+                    <p class="meta">No meetings planned yet.</p>
+                  ) : (
+                    <ul>
+                      {meetings.map((e) => (
+                        <li>
+                          <a href={`#event-${e.id}`} data-go-event={e.id}>{e.title}</a>
+                          <span class="meta"> · {formatEventWhen(e)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <div class="dir-actions">
+                {open && !p.is_member && (
+                  <button class="btn btn--primary pod-btn" type="button" data-pod-action="join">Join</button>
+                )}
+                {open && (
+                  <button class="btn btn--accent" type="button" data-add-pod-meeting>+ Add a meeting</button>
+                )}
+                {!!p.is_member && p.status !== "declined" && !p.circle_id && (
+                  <button class="btn btn--quiet pod-btn" type="button" data-pod-action="leave">Leave</button>
+                )}
+                {isAdmin && p.status === "pending" && (
+                  <>
+                    <button class="btn btn--primary pod-btn" type="button" data-pod-action="review" data-decision="approved">Approve</button>
+                    <button class="btn btn--quiet pod-btn" type="button" data-pod-action="review" data-decision="declined">Decline</button>
+                  </>
+                )}
+                {isAdmin && open && members.length > 0 && (
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    data-convert-pod
+                    data-pod-description={p.description}
+                    data-pod-members={JSON.stringify(members)}
+                    data-pod-starter={p.created_by}
+                  >
+                    Turn into a circle
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </div>
+
+  <dialog id="start-pod-dialog" class="popup">
+    <form id="start-pod-form" class="stack">
+      <h2>Start a pod</h2>
+      <p class="meta">
+        {isAdmin
+          ? "As an admin, your pod opens straight away."
+          : "An admin will check your pod before others can see and join it. You can see it here meanwhile."}
+      </p>
+      <label>Name <input name="name" required maxlength="120" placeholder="e.g. Doughnut economics reading group" /></label>
+      <label>
+        What is it about?
+        <textarea name="description" rows="3" required maxlength="1000" placeholder="The interest that brings people together, and what you hope to do."></textarea>
+      </label>
+      <label>
+        End date <span class="meta">(optional; after this the pod shows as closed but is kept for reference)</span>
+        <input name="endsOn" type="date" min={todayIso} />
+      </label>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="submit">{isAdmin ? "Start pod" : "Submit pod"}</button>
+        <button class="btn btn--quiet" type="button" data-close-dialog>Cancel</button>
+      </div>
+      <p id="start-pod-status" role="status"></p>
+    </form>
+  </dialog>
+
+  {isAdmin && (
+    <dialog id="convert-pod-dialog" class="popup">
+      <form id="convert-pod-form" class="stack">
+        <h2>Turn this pod into a circle</h2>
+        <p class="meta">
+          Its members become circle members, with the Leader you choose. The circle then goes through
+          the normal setup steps, and the pod closes with a link to the new circle.
+        </p>
+        <input type="hidden" name="podId" />
+        <label>Circle name <input name="name" required maxlength="120" /></label>
+        <label>
+          Parent circle
+          <select name="parentId">
+            <option value="">Central Circle (default)</option>
+            {allCircles.filter((c) => c.slug !== "central").map((c) => <option value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+        <label>Leader <select name="leaderId" required></select></label>
+        <label>
+          One line purpose statement <span class="meta">(optional)</span>
+          <textarea name="description" rows="2" maxlength="1000"></textarea>
+        </label>
+        <CircleColorSelect availableColors={availableColors} />
+        <div class="dir-actions">
+          <button class="btn btn--primary" type="submit">Create the circle</button>
+          <button class="btn btn--quiet" type="button" data-close-dialog>Cancel</button>
+        </div>
+        <p id="convert-pod-status" role="status"></p>
+      </form>
+    </dialog>
+  )}
 
   {canCreate && (
     <section class="add-event" data-add-event>
@@ -296,6 +503,16 @@ for (const e of events) {
               {circles.map((c) => <option value={c.id}>{c.name}</option>)}
             </select>
           </label>
+
+          {myOpenPods.length > 0 && (
+            <label>
+              Pod <span class="meta">(optional; pod meetings are Loose meetings)</span>
+              <select name="podId" data-pod-select>
+                <option value="">No pod</option>
+                {myOpenPods.map((p) => <option value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          )}
 
           <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
           <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
@@ -379,6 +596,10 @@ for (const e of events) {
     font-size: var(--text-sm);
   }
 
+  .event-filters[hidden] {
+    display: none;
+  }
+
   .event-filters label {
     display: grid;
     gap: 0.25rem;
@@ -390,6 +611,95 @@ for (const e of events) {
     align-items: center;
     gap: var(--space-2) !important;
     padding-bottom: 0.65rem;
+  }
+
+  .count-badge {
+    display: inline-block;
+    min-width: 1.2rem;
+    margin-left: 0.35rem;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    background: var(--color-hot);
+    color: #fff;
+    font-size: var(--text-xs);
+    line-height: 1.2rem;
+    text-align: center;
+  }
+
+  .pods-intro {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: end;
+    gap: var(--space-4);
+    margin-bottom: var(--space-6);
+  }
+
+  .pods-intro h2 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-lg);
+  }
+
+  .pods-intro p {
+    margin: 0;
+    max-width: 40rem;
+  }
+
+  .pod-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 var(--space-8);
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  .pod-card {
+    padding: var(--space-4) var(--space-5, 1.25rem);
+    border: 1px solid var(--color-surface-subtle);
+    border-top: 3px solid var(--color-cyan);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+  }
+
+  .pod-card--pending {
+    border-top-color: var(--color-hot);
+  }
+
+  .pod-card--closed {
+    opacity: 0.7;
+    border-top-color: var(--color-surface-subtle);
+  }
+
+  .pod-card__head {
+    display: flex;
+    justify-content: space-between;
+    align-items: start;
+    gap: var(--space-2);
+  }
+
+  .pod-card h3 {
+    margin: 0;
+    font-size: var(--text-base, 1rem);
+  }
+
+  .pod-card p {
+    margin: var(--space-2) 0 0;
+  }
+
+  .pod-card__meetings {
+    margin-top: var(--space-3);
+  }
+
+  .pod-card__meetings h4 {
+    margin: 0 0 var(--space-1, 0.25rem);
+    font-size: var(--text-sm);
+  }
+
+  .pod-card__meetings ul {
+    margin: 0;
+    padding-left: 1.1rem;
+    font-size: var(--text-sm);
   }
 
   .repeat-row {
@@ -640,19 +950,27 @@ for (const e of events) {
     });
   });
 
-  const listPanel = document.querySelector<HTMLElement>('[data-events-panel="list"]');
-  const calPanel = document.querySelector<HTMLElement>('[data-events-panel="calendar"]');
+  const filtersBar = document.querySelector<HTMLElement>("[data-event-filters]");
+  const showView = (view: string) => {
+    document.querySelectorAll<HTMLButtonElement>(".view-toggle__btn").forEach((b) => {
+      const on = b.dataset.view === view;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll<HTMLElement>("[data-events-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.eventsPanel !== view;
+    });
+    // Filters apply to the list and calendar, not the pods tab.
+    if (filtersBar) filtersBar.hidden = view === "pods";
+  };
   document.querySelectorAll<HTMLButtonElement>(".view-toggle__btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll<HTMLButtonElement>(".view-toggle__btn").forEach((b) => {
-        b.classList.toggle("is-active", b === btn);
-        b.setAttribute("aria-selected", b === btn ? "true" : "false");
-      });
-      const view = btn.dataset.view;
-      if (listPanel) listPanel.hidden = view !== "list";
-      if (calPanel) calPanel.hidden = view !== "calendar";
+      const view = btn.dataset.view ?? "list";
+      showView(view);
+      history.replaceState(null, "", view === "pods" ? "#pods" : location.pathname + location.search);
     });
   });
+  if (location.hash === "#pods") showView("pods");
 
   const addRoot = document.querySelector<HTMLElement>("[data-add-event]");
   const addToggle = addRoot?.querySelector<HTMLButtonElement>("[data-add-toggle]");
@@ -690,6 +1008,7 @@ for (const e of events) {
         eventType: fields.get("eventType"),
         subLabel: fields.get("subLabel") ?? "",
         circleId: fields.get("circleId") || null,
+        podId: fields.get("podId") || null,
         repeat: fields.get("repeat") ?? "",
         repeatUntil: fields.get("repeatUntil") ?? "",
       }),
@@ -777,10 +1096,12 @@ for (const e of events) {
     const f = new FormData(filterForm);
     const circle = String(f.get("circle") ?? "");
     const type = String(f.get("type") ?? "");
+    const pod = String(f.get("pod") ?? "");
     const mine = f.get("mine") === "on";
     const matches = (el: HTMLElement) =>
       (!circle || el.dataset.circle === circle) &&
       (!type || el.dataset.type === type) &&
+      (!pod || el.dataset.pod === pod) &&
       (!mine || el.dataset.rsvpd === "yes");
     document
       .querySelectorAll<HTMLElement>('[data-events-panel] .event-item, [data-events-panel] .calendar__event')
@@ -793,9 +1114,142 @@ for (const e of events) {
       if (!section.hasAttribute("data-always")) section.hidden = items.length > 0 && !visible;
     });
     const noMatch = document.querySelector<HTMLElement>("[data-no-match]");
-    const filtering = Boolean(circle || type || mine);
+    const filtering = Boolean(circle || type || pod || mine);
     if (noMatch) noMatch.hidden = !filtering || anyVisible;
   };
   filterForm?.addEventListener("change", applyFilters);
   filterForm?.addEventListener("submit", (e) => e.preventDefault());
+  // Pods (5.4): start, join / leave, approve, add a meeting, turn into a circle.
+  document.querySelectorAll<HTMLDialogElement>("dialog.popup").forEach((dialog) => {
+    dialog.querySelector<HTMLButtonElement>("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+  });
+  const postPod = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/pods", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+  const reloadOnPods = () => {
+    location.hash = "pods";
+    location.reload();
+  };
+
+  const startDialog = document.querySelector<HTMLDialogElement>("#start-pod-dialog");
+  document.querySelector<HTMLButtonElement>("[data-start-pod]")?.addEventListener("click", () => startDialog?.showModal());
+  const startForm = document.querySelector<HTMLFormElement>("#start-pod-form");
+  const startStatus = document.querySelector<HTMLParagraphElement>("#start-pod-status");
+  startForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (startStatus) startStatus.textContent = "Saving…";
+    const f = new FormData(startForm);
+    const { res, data } = await postPod({
+      action: "create",
+      name: f.get("name"),
+      description: f.get("description"),
+      endsOn: f.get("endsOn") ?? "",
+    });
+    if (res.ok) {
+      if (startStatus) {
+        startStatus.textContent =
+          data.status === "pending" ? "Thanks! Your pod is waiting for an admin to approve it." : "Pod started.";
+      }
+      setTimeout(reloadOnPods, data.status === "pending" ? 1200 : 0);
+      return;
+    }
+    if (startStatus) startStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-pod-id]").forEach((card) => {
+    const podId = Number(card.dataset.podId);
+    card.querySelectorAll<HTMLButtonElement>(".pod-btn").forEach((button) => {
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        const { res, data } = await postPod({
+          action: button.dataset.podAction,
+          decision: button.dataset.decision,
+          podId,
+        });
+        if (res.ok) return reloadOnPods();
+        rsvpStatus.textContent = data.error ?? "Something went wrong.";
+        button.disabled = false;
+      });
+    });
+
+    // "+ Add a meeting": open the add form with this pod and Loose meeting chosen.
+    card.querySelector<HTMLButtonElement>("[data-add-pod-meeting]")?.addEventListener("click", () => {
+      if (addPanel?.hidden) addToggle?.click();
+      const podSelect = form?.querySelector<HTMLSelectElement>("[data-pod-select]");
+      if (podSelect) {
+        podSelect.value = String(podId);
+        podSelect.dispatchEvent(new Event("change"));
+      }
+      addRoot?.scrollIntoView({ behavior: "smooth", block: "start" });
+      form?.querySelector<HTMLInputElement>('input[name="title"]')?.focus({ preventScroll: true });
+    });
+  });
+
+  // Picking a pod makes it a Loose meeting.
+  const podSelect = form?.querySelector<HTMLSelectElement>("[data-pod-select]");
+  podSelect?.addEventListener("change", () => {
+    const typeRadios = form?.querySelectorAll<HTMLInputElement>('input[name="eventType"]') ?? [];
+    typeRadios.forEach((r) => {
+      if (podSelect.value) r.checked = r.value === "loose";
+      r.disabled = Boolean(podSelect.value) && r.value !== "loose";
+    });
+  });
+
+  // Links from a pod card to its meetings switch to the list first.
+  document.querySelectorAll<HTMLAnchorElement>("[data-go-event]").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      showView("list");
+      document.querySelector(`#event-${link.dataset.goEvent}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  });
+
+  const convertDialog = document.querySelector<HTMLDialogElement>("#convert-pod-dialog");
+  const convertForm = document.querySelector<HTMLFormElement>("#convert-pod-form");
+  const convertStatus = document.querySelector<HTMLParagraphElement>("#convert-pod-status");
+  document.querySelectorAll<HTMLButtonElement>("[data-convert-pod]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!convertForm || !convertDialog) return;
+      const card = button.closest<HTMLElement>("[data-pod-id]");
+      const members: { user_id: number; display_name: string }[] = JSON.parse(button.dataset.podMembers ?? "[]");
+      (convertForm.elements.namedItem("podId") as HTMLInputElement).value = card?.dataset.podId ?? "";
+      (convertForm.elements.namedItem("name") as HTMLInputElement).value = card?.dataset.podName ?? "";
+      (convertForm.elements.namedItem("description") as HTMLTextAreaElement).value = button.dataset.podDescription ?? "";
+      const leader = convertForm.elements.namedItem("leaderId") as HTMLSelectElement;
+      leader.replaceChildren(
+        ...members.map((m) => {
+          const option = new Option(m.display_name, String(m.user_id));
+          option.selected = String(m.user_id) === button.dataset.podStarter;
+          return option;
+        }),
+      );
+      if (convertStatus) convertStatus.textContent = "";
+      convertDialog.showModal();
+    });
+  });
+  convertForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (convertStatus) convertStatus.textContent = "Creating the circle…";
+    const f = new FormData(convertForm);
+    const { res, data } = await postPod({
+      action: "convert",
+      podId: Number(f.get("podId")),
+      name: f.get("name"),
+      description: f.get("description"),
+      parentId: f.get("parentId") || null,
+      leaderId: Number(f.get("leaderId")),
+      colorToken: f.get("colorToken"),
+    });
+    if (res.ok) {
+      location.href = `/stewards/circles/${data.slug}`;
+      return;
+    }
+    if (convertStatus) convertStatus.textContent = data.error ?? "Something went wrong.";
+  });
 </script>
