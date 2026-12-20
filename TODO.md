@@ -30,7 +30,7 @@ When an item is finished, check it off and add the date it was done:
 - [x] `scripts/test.mjs`: after wiping `.wrangler/test-state`, create `.wrangler/test-state/v3/cache` before migrations — Wrangler 4.157 on Windows/OneDrive fails with CreateDirectory path-not-found mid-migration (Naryan, 2026-11-25) — done 2026-12-16
 - [ ] Revisit official circle-link nomination UI under the Circles map (self-nominate + lead/admin review); map still draws solid lines for active links (Naryan, 2026-11-25)
 - [ ] Steward↔partner connections need a different question set than steward↔steward “how often / why” (not the same integrate cadence) — design TBD (Naryan, 2026-11-25)
-- [ ] Dashboard editable/rearrangeable bento panels and Assigned items slot from STEWARD_PRD (deferred; feed + events rail shipped first) (Naryan, 2026-11-27)
+- [x] Dashboard editable/rearrangeable bento panels and Assigned items slot from STEWARD_PRD (deferred; feed + events rail shipped first) (Naryan, 2026-11-27) — done 2026-12-20
 - [x] Optional in-feed RSVP modal on dashboard events rail (currently links to /stewards/events) (Naryan, 2026-11-27) — done 2026-12-18
 - [ ] Commons “From meeting notes”: currently picks up lines starting with Decision:/Term:/Contact:/Output:/Resource:. For smarter reading of free-form notes, add an AI binding (e.g. Workers AI) in wrangler.jsonc so the scan can summarise notes into suggestions (operator; Rebecca, 2026-12-14)
 - [x] Decide whether the older per-circle “Resources” list on circle pages and the alliance-wide Knowledge Commons items should move into the new Commons tabs, then consolidate (Rebecca + operator, 2026-12-14) — done 2026-12-15 (both now live in the Commons; circle pages show the same view)

@@ -15,6 +15,7 @@ import {
 import { eventSubLabel, formatEventWhen } from "./events";
 import { agendaHref, sortByPriority } from "./agenda";
 import { cleanRichText, richTextToPlain } from "./rich-text";
+import { defaultDashboardLayout, normalizeDashboardLayout, sameLayout, type PanelSetting } from "./dashboard-panels";
 import {
   CENTRAL_CIRCLE_SLUG,
   NAMED_ROLE_LABELS,
@@ -5784,7 +5785,8 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
     /* network_updates may not exist yet */
   }
 
-  const capped = sortDashboardActivity(activity).slice(0, 15);
+  // Each dashboard panel (Roadmap 10.1) takes its own kinds from this list, so keep them all.
+  const capped = sortDashboardActivity(activity).slice(0, 40);
 
   let pendingApplications = 0;
   let pendingCircleJoins = 0;
@@ -7792,4 +7794,168 @@ export async function addChatLink(input: {
 export async function deleteChatLink(input: { id: number; actorId: number; label: string }): Promise<void> {
   await env.DB.prepare(`DELETE FROM chat_links WHERE id = ?`).bind(input.id).run();
   await logActivity({ actorId: input.actorId, action: "chat_link.remove", subjectType: "chat_link", subjectId: String(input.id), detail: input.label });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 10: dashboard panels (10.1) and Assigned items (10.2).
+
+/** This person's saved panel layout (always complete; the default if nothing is saved). */
+export async function getDashboardLayout(userId: number): Promise<PanelSetting[]> {
+  try {
+    const row = await env.DB.prepare(`SELECT layout_json FROM dashboard_layouts WHERE user_id = ?`)
+      .bind(userId)
+      .first<{ layout_json: string }>();
+    return row ? normalizeDashboardLayout(row.layout_json) : defaultDashboardLayout();
+  } catch {
+    return defaultDashboardLayout();
+  }
+}
+
+/** Save a layout (cleaned first). Saving the default layout just forgets the saved one. */
+export async function saveDashboardLayout(userId: number, input: unknown): Promise<PanelSetting[]> {
+  const layout = normalizeDashboardLayout(input);
+  if (sameLayout(layout, defaultDashboardLayout())) {
+    await env.DB.prepare(`DELETE FROM dashboard_layouts WHERE user_id = ?`).bind(userId).run();
+    return layout;
+  }
+  await env.DB.prepare(
+    `INSERT INTO dashboard_layouts (user_id, layout_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET layout_json = excluded.layout_json, updated_at = excluded.updated_at`,
+  )
+    .bind(userId, JSON.stringify(layout), nowIso())
+    .run();
+  return layout;
+}
+
+export type WaitingPollRow = {
+  id: number;
+  question: string;
+  created_at: string;
+  circle_name: string;
+  circle_slug: string;
+};
+
+/** Open polls this person was asked and hasn't answered yet, newest first. */
+export async function listPollsWaitingFor(userId: number, limit = 20): Promise<WaitingPollRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT p.id, p.question, p.created_at, c.name AS circle_name, c.slug AS circle_slug
+       FROM poll_recipients pr
+       JOIN polls p ON p.id = pr.poll_id
+       JOIN circles c ON c.id = p.circle_id
+       WHERE pr.user_id = ?1 AND p.status = 'open'
+         AND NOT EXISTS (SELECT 1 FROM poll_responses r WHERE r.poll_id = p.id AND r.user_id = ?1)
+       ORDER BY p.created_at DESC, p.id DESC
+       LIMIT ?2`,
+    )
+      .bind(userId, limit)
+      .all<WaitingPollRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export type AgendaToApproveRow = {
+  id: number;
+  title: string;
+  created_at: string;
+  circle_name: string;
+  circle_slug: string;
+  from_circle_name: string | null;
+  submitted_by_name: string | null;
+};
+
+/**
+ * Suggested Agenda topics this person can approve (Q8.1, Q8.7): in circles where they hold a
+ * named role; admins see every circle's.
+ */
+export async function listAgendaSuggestionsToApprove(
+  viewer: { id: number; isAdmin: boolean },
+  limit = 20,
+): Promise<AgendaToApproveRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT ai.id, ai.title, ai.created_at, c.name AS circle_name, c.slug AS circle_slug,
+              fc.name AS from_circle_name,
+              CASE WHEN ai.submitted_by IS NULL THEN NULL ELSE COALESCE(NULLIF(sp.display_name, ''), 'A steward') END AS submitted_by_name
+       FROM agenda_items ai
+       JOIN circles c ON c.id = ai.circle_id
+       LEFT JOIN circles fc ON fc.id = ai.from_circle_id
+       LEFT JOIN profiles sp ON sp.user_id = ai.submitted_by
+       WHERE ai.status = 'suggested'
+         AND (?2 = 1 OR ai.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?1 AND role = 'lead'))
+       ORDER BY ai.created_at ASC, ai.id ASC
+       LIMIT ?3`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
+      .all<AgendaToApproveRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Commons items waiting for review that this person can approve (named roles of the item's
+ * circle, or admins), not counting their own. One row per circle with how many are waiting.
+ */
+export async function listCommonsReviewsFor(viewer: { id: number; isAdmin: boolean }): Promise<
+  { circle_name: string; circle_slug: string; waiting: number }[]
+> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT c.name AS circle_name, c.slug AS circle_slug, COUNT(*) AS waiting
+       FROM commons_resources r
+       JOIN circles c ON c.id = r.circle_id
+       WHERE r.status = 'pending' AND (r.created_by IS NULL OR r.created_by <> ?1)
+         AND (?2 = 1 OR r.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?1 AND role = 'lead'))
+       GROUP BY c.id
+       ORDER BY c.name COLLATE NOCASE`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0)
+      .all<{ circle_name: string; circle_slug: string; waiting: number }>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export type RecentForumThreadRow = {
+  id: number;
+  title: string;
+  last_post_at: string;
+  forum_id: number;
+  forum_title: string;
+  circle_name: string | null;
+  reply_count: number;
+};
+
+/** The latest threads in forums this person can open (Q9.2), newest activity first. */
+export async function listRecentForumThreadsFor(
+  viewer: { id: number; isAdmin: boolean },
+  limit = 6,
+): Promise<RecentForumThreadRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.title, t.last_post_at, f.id AS forum_id, f.title AS forum_title, c.name AS circle_name,
+              (SELECT COUNT(*) - 1 FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS reply_count
+       FROM forum_threads t
+       JOIN forums f ON f.id = t.forum_id
+       LEFT JOIN circles c ON c.id = f.circle_id
+       LEFT JOIN circle_members cm ON cm.circle_id = f.circle_id AND cm.user_id = ?1
+       WHERE t.hidden_at IS NULL
+         AND (?2 = 1 OR f.circle_id IS NULL OR f.visibility = 'stewards' OR cm.user_id IS NOT NULL
+              OR (c.slug = '${CENTRAL_CIRCLE_SLUG}' AND EXISTS (
+                    SELECT 1 FROM circle_role_assignments ra
+                    WHERE ra.user_id = ?1 AND ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id)))
+       ORDER BY t.last_post_at DESC, t.id DESC
+       LIMIT ?3`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
+      .all<RecentForumThreadRow>();
+    return results.map((r) => ({ ...r, reply_count: Math.max(0, r.reply_count) }));
+  } catch {
+    return [];
+  }
 }

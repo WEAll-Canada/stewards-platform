@@ -64,7 +64,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 7 | Meeting notes generated from events | ✅ built 2026-12-20 (7.1–7.7, Q7.1–Q7.4; 7.6 is a "Coming soon" slot until Phase 8.3), staging yes |
 | 8 | Agenda, decision log and polls | ✅ done 2026-12-20: 8a (8.1–8.4 Agenda, Decision log, Insert decision, revisit reminders; Q8.1, Q8.2, Q8.5) built 2026-12-20, staging yes; 8b (8.5 polls, 8.6 cross-circle topics; Q8.3, Q8.4, Q8.6–Q8.8) staging yes |
 | 9 | Forums and messaging upgrades | ✅ done 2026-12-20: 9a (9.1 forums, 9.2 resources ↔ forums, 9.6 outside chat links; Q9.1–Q9.5) staging yes; 9b (9.3 new message, 9.5 notifications; Q9.3) staging yes; 9c (9.4 photos beside names everywhere) staging yes |
-| 10 | Dashboard bento panels | ☐ not started |
+| 10 | Dashboard bento panels | ✅ done 2026-12-20 (10.1–10.3, Q10.1–Q10.3; follow-up: circle names beside icons, narrow panels side by side below laptop width), staging yes |
 | 11 | Alliance email, next stage (operator-dependent) | ☐ not started |
 | 12 | AI features: cross-circle topics, knowledge graph, search, email highlights (operator-dependent) | ☐ not started |
 | 13 | Admin monitoring, security, ToR, undo | ☐ not started |
@@ -365,9 +365,10 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
 
 ### Phase 10: Dashboard bento panels
 
-- [ ] **10.1 Editable, rearrangeable panels** on the dashboard (existing TODO item). Panels: Alliance updates, Circle updates, Messages, Forums, Assigned items, Upcoming events, Polls waiting for me, Agenda items to approve. Layout saved per person.
-- [ ] **10.2 Assigned items** panel: agenda items, polls, approvals and pending reviews assigned to me.
-- [ ] **10.3** Tick off the matching TODO.md items.
+- [x] **10.1 Editable, rearrangeable panels** on the dashboard (existing TODO item). Panels: Alliance updates, Circle updates, Messages, Forums, Assigned items, Upcoming events, Polls waiting for me, Agenda items to approve. Layout saved per person.
+- [x] **10.2 Assigned items** panel: agenda items, polls, approvals and pending reviews assigned to me.
+  - Built note (10): panels and defaults live in `src/lib/dashboard-panels.ts` (nine panels: the eight above plus Reminders, Q10.3). Each person's layout is in `dashboard_layouts` (migration 0048; no row = the standard layout, and saving the standard layout deletes the row); `/api/dashboard-layout` saves `{ panels }` or `{ reset: true }` for the signed-in steward only. "Customize dashboard" shows arrows (move), Narrow/Wide, Hide on each panel, drag and drop, an "Add a panel" list and "Reset to the standard layout"; each change saves straight away. Only showing panels load their data. Assigned items gathers what used to be "Needs attention" and "Circle notifications" plus open polls not yet answered (`listPollsWaitingFor`), suggested agenda topics to approve (`listAgendaSuggestionsToApprove`, named roles of that circle or admins) and Commons items waiting for review (`listCommonsReviewsFor`, not your own). The Forums panel uses `listRecentForumThreadsFor` (same visibility as the Forums page).
+- [x] **10.3** Tick off the matching TODO.md items.
 - ❓**Q10.1** Which panels show by default for a new steward?
 
 ---
@@ -526,3 +527,6 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-20 · Q9.3 · New members get on-site bell notices only; email notifications are off by default and each person can turn them on in their profile Settings.
 - 2026-12-20 · Q9.4 (Rebecca, after trying 9a) · Commons items can be connected from the forum side as well, to a whole forum or one thread; once saved, the item's Comments area shows what it's connected to.
 - 2026-12-20 · Q9.5 (Rebecca) · A Commons item can be connected to more than one forum or thread at a time.
+- 2026-12-20 · Q10.1 · A new steward's dashboard starts with three panels: Assigned items, Alliance updates and Upcoming events. Every other panel (Circle updates, Messages, Forums, Polls waiting for me, Agenda items to approve, Reminders) starts hidden and can be turned on.
+- 2026-12-20 · Q10.2 · Panels can be moved, hidden, and switched between narrow (half width) and wide (full width). The layout is saved per person.
+- 2026-12-20 · Q10.3 · The old "Circle notifications" box moves into the Assigned items panel, and Reminders becomes a panel of its own that can be moved or hidden like the rest. (Admins' "Needs attention" also goes into Assigned items.)
