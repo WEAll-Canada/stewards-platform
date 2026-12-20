@@ -63,7 +63,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 6 | Commons structure: folders, privacy levels, standard documents | ✅ done 2026-12-18: 6a (6.1–6.5, 6.8, Q6.1–Q6.6) staging yes; 6b (6.6 comments with @mentions, 6.7 Discussion placeholder, Q6.7–Q6.10) staging yes |
 | 7 | Meeting notes generated from events | ✅ built 2026-12-20 (7.1–7.7, Q7.1–Q7.4; 7.6 is a "Coming soon" slot until Phase 8.3), staging yes |
 | 8 | Agenda, decision log and polls | ✅ done 2026-12-20: 8a (8.1–8.4 Agenda, Decision log, Insert decision, revisit reminders; Q8.1, Q8.2, Q8.5) built 2026-12-20, staging yes; 8b (8.5 polls, 8.6 cross-circle topics; Q8.3, Q8.4, Q8.6–Q8.8) staging yes |
-| 9 | Forums and messaging upgrades | ☐ not started |
+| 9 | Forums and messaging upgrades | 🔄 in progress: 9a (9.1 forums, 9.2 resources ↔ forums, 9.6 outside chat links; Q9.1–Q9.5) built 2026-12-20, staging yes; 9b (9.3 new message, 9.4 photos, 9.5 notifications) next |
 | 10 | Dashboard bento panels | ☐ not started |
 | 11 | Alliance email, next stage (operator-dependent) | ☐ not started |
 | 12 | AI features: cross-circle topics, knowledge graph, search, email highlights (operator-dependent) | ☐ not started |
@@ -339,17 +339,20 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
 
 ### Phase 9: Forums and messaging upgrades
 
-- [ ] **9.1 Forums (discussion boards) replace "group chats":**
+- [x] **9.1 Forums (discussion boards) replace "group chats":**
   - A **Forums** tab under **Connect** (header flyout + `ConnectSubnav`).
   - A **Forum** tab/section on circle pages when a forum is connected to that circle, chosen when creating the board.
   - Boards hold threads, threads hold replies.
   - Tables `forums`, `forum_threads`, `forum_posts` (indexed).
   - ❓Q9.1, Q9.2
-- [ ] **9.2 Resources ↔ forums:** a Commons resource can be connected to a board. Its card preview and opened view show a **Discussion** button linking to it (completes 6.7).
+- [x] **9.2 Resources ↔ forums:** a Commons resource can be connected to a board. Its card preview and opened view show a **Discussion** button linking to it (completes 6.7).
 - [ ] **9.3 New message button** on the Messages page to start a one-to-one conversation with anyone (search by name).
 - [ ] **9.4 Photos beside names everywhere** members appear (directory, messages, events attendees, email, Commons authors, decision log, forums), each opening the profile pop-up from Phase 3.
 - [ ] **9.5 Notifications:** optional email for new messages / forum replies / @mentions (email needs Phase 11), and on-site notification badges. Add notification settings to the profile Settings tab. ❓Q9.3
-- [ ] **9.6 Links to outside group chats** (WhatsApp, Signal): a circle or forum can list its outside chat link(s). (Automatic two-way connections are out of scope unless asked.)
+- [x] **9.6 Links to outside group chats** (WhatsApp, Signal): a circle or forum can list its outside chat link(s). (Automatic two-way connections are out of scope unless asked.)
+  - Built note (9a): tables `forums`, `forum_threads`, `forum_posts`, `chat_links` and `commons_resources.forum_id` (migration 0044). Pages `/stewards/forums` (Connect tab + header menu), `/stewards/forums/<id>`, `/stewards/forums/thread/<id>`; API `/api/forums`; rules in `src/lib/forums.ts`. Creating a circle forum adds the Forum section to the circle page (members see "+ New forum"; named roles and admins add the circle's chat links, shown to members only). Replies send a bell notice to the thread's starter and everyone who posted in it. Forums can be archived (read-only). Commons items: people who can edit an item connect it to one of its circle's (or the alliance's) forums; the card and open view then show "Discussion".
+  - Follow-up (Rebecca, 2026-12-20, after trying 9a): items can be connected to a whole forum or one thread (`commons_resources.forum_thread_id`, migration 0045), from the item's Comments area ("Connected to …" line + picker) or from the forum/thread page ("Connect a Commons item", with Disconnect), for people who can edit the item. Fixed: Save on the item page didn't save.
+  - Follow-up (Rebecca, 2026-12-20, Q9.5): an item can be connected to several forums and threads at once. Connections now live in `commons_resource_forums` (migration 0046, existing ones copied in; the single `forum_id` / `forum_thread_id` columns are no longer used). The item's Comments area lists every connection with Remove and a "Connect to another forum or thread" picker; cards show "Discussion (N)" linking to the item when there are several.
 
 ❓ Checkpoints for Phase 9
 - **Q9.1** Who can create a forum: anyone, named roles, or admins?
@@ -516,3 +519,8 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-20 · Q8.6 · Polls: any circle member who can edit the notes can poll their own circle's members. Only the circle's named roles and admins can poll named roles, picked stewards, or all stewards.
 - 2026-12-20 · Q8.7 · Topics marked in meeting notes for other circles arrive on those Agendas as suggestions shown "From <circle>"; that circle's named roles or an admin accept or decline them.
 - 2026-12-20 · Q8.8 · Poll results show live to anyone who can read the meeting notes, and to the people asked once they've answered.
+- 2026-12-20 · Q9.1 · Admins can create forums across circles (alliance-wide or for any circle). Within a circle, any member of that circle can create a forum for it. The circle's named roles (and admins) moderate: they can hide posts.
+- 2026-12-20 · Q9.2 · Forum visibility: circle members only, or all stewards. No public forums for now.
+- 2026-12-20 · Q9.3 · New members get on-site bell notices only; email notifications are off by default and each person can turn them on in their profile Settings.
+- 2026-12-20 · Q9.4 (Rebecca, after trying 9a) · Commons items can be connected from the forum side as well, to a whole forum or one thread; once saved, the item's Comments area shows what it's connected to.
+- 2026-12-20 · Q9.5 (Rebecca) · A Commons item can be connected to more than one forum or thread at a time.

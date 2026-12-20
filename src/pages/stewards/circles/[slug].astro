@@ -5,6 +5,8 @@ import CirclesSubnav from "../../../components/CirclesSubnav.astro";
 import ProfilePopup from "../../../components/ProfilePopup.astro";
 import AgendaAddDialog from "../../../components/AgendaAddDialog.astro";
 import DecisionDialog from "../../../components/DecisionDialog.astro";
+import ForumCreateDialog from "../../../components/ForumCreateDialog.astro";
+import { CHAT_LABEL_MAX, CHAT_LINKS_MAX, FORUM_VISIBILITY_LABELS, chatServiceName } from "../../../lib/forums";
 import { agendaHref, decisionsHref, quadrantLabel, quadrantOf, sortByPriority } from "../../../lib/agenda";
 import "../../../styles/agenda.css";
 import RichTextEditor from "../../../components/RichTextEditor.astro";
@@ -26,6 +28,8 @@ import {
   listAgendaItems,
   listCircleDecisions,
   listCircleElements,
+  listChatLinks,
+  listCircleForums,
   listCircleMembers,
   listCircleMeetingNotes,
   listEventsForUser,
@@ -90,12 +94,17 @@ const inviteCandidates = canContribute
 // Decision log, and Resources. Optional add-ons show once added (Welcome included, Q4.5), in the
 // order the circle chose; add-ons can sit side by side. Parent circle sits under the name.
 const elements = await listCircleElements(circle.id);
+// Forum (Roadmap 9.1, 9.6; Q9.1, Q9.2): the circle's boards this person can open, and its outside
+// group chat links (members and admins only, since they're invite links).
+const circleForums = (await listCircleForums(circle.id)).filter((f) => canContribute || f.visibility === "stewards");
+const circleChatLinks = canContribute ? await listChatLinks({ circleId: circle.id }) : [];
 const showWelcome = elements.has("welcome") && circle.welcome_note.trim() !== "";
 const addOnVisible = (key: string) => {
   const e = optionalElement(key);
   const row = elements.get(key);
   if (!e || !row) return false;
   if (key === "welcome") return showWelcome || canEdit;
+  if (e.kind === "forum") return canContribute || circleForums.length > 0;
   // Empty add-ons only show to people who can fill them in.
   return canEdit || e.kind === "soon" || (e.kind === "date" ? !!row.value_date : row.body_html.trim() !== "");
 };
@@ -602,7 +611,59 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
         (() => {
           const e = optionalElement(u.key)!;
           const row = elements.get(u.key)!;
-          return e.kind === "soon" ? (
+          return e.kind === "forum" ? (
+            <section class="circle-section circle-forum" id="el-forum" aria-labelledby="el-forum-heading" data-span={span(u.key)} data-circle-forum>
+              <div class="section-head">
+                <h2 id="el-forum-heading">{e.label}</h2>
+                {canContribute && (
+                  <button type="button" class="btn btn--quiet" data-open-forum-create data-circle-id={circle.id}>+ New forum</button>
+                )}
+              </div>
+              <p class="ad-help">{e.help}</p>
+              {circleForums.length === 0 ? (
+                <p class="meta">No forums yet.{canContribute && " Any member can start one."}</p>
+              ) : (
+                <ul class="circle-forums">
+                  {circleForums.map((f) => (
+                    <li data-circle-forum-item={f.id}>
+                      <a href={`/stewards/forums/${f.id}`}>{f.title}</a>
+                      <span class="meta">
+                        {" "}· {f.thread_count} thread{f.thread_count === 1 ? "" : "s"} · {FORUM_VISIBILITY_LABELS[f.visibility]}
+                        {f.archived_at && " · archived"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {canContribute && (circleChatLinks.length > 0 || canEdit) && (
+                <div class="circle-chats" data-circle-chats>
+                  <h3>Outside group chats</h3>
+                  {circleChatLinks.length === 0 ? (
+                    <p class="meta">None listed yet. Add the invite link if the circle also has a WhatsApp, Signal or other group chat.</p>
+                  ) : (
+                    <ul class="circle-forums">
+                      {circleChatLinks.map((l) => (
+                        <li>
+                          <a href={l.url} target="_blank" rel="noopener noreferrer"><strong>{chatServiceName(l.url)}</strong> · {l.label}</a>
+                          {canEdit && (
+                            <button type="button" class="link-btn" data-remove-circle-chat={l.id} aria-label={`Remove ${l.label}`}>Remove</button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {canEdit && circleChatLinks.length < CHAT_LINKS_MAX && (
+                    <form class="circle-chats__add" data-circle-chat-form data-circle-id={circle.id}>
+                      <label>Invite link <input name="url" type="url" required placeholder="https://signal.group/…" /></label>
+                      <label>Name <span class="meta">(optional)</span> <input name="label" maxlength={CHAT_LABEL_MAX} /></label>
+                      <button type="submit" class="btn btn--quiet">Add link</button>
+                      <p role="status" class="form-error" data-circle-chat-status></p>
+                    </form>
+                  )}
+                </div>
+              )}
+            </section>
+          ) : e.kind === "soon" ? (
             <section class="circle-section circle-soon" id={`el-${e.key}`} aria-labelledby={`el-${e.key}-heading`} data-span={span(u.key)}>
               <h2 id={`el-${e.key}-heading`}>{e.label}</h2>
               <p class="meta">{soonNote(e.help.replace(/\.$/, "").toLowerCase())}</p>
@@ -725,7 +786,34 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   <ProfilePopup />
   {canContribute && <AgendaAddDialog circleId={circle.id} canReview={canEdit} />}
   {canEdit && <DecisionDialog circleId={circle.id} defaultDate={todayDate} openItems={agendaOpen.concat(agendaSuggested)} />}
+  {canContribute && <ForumCreateDialog circles={[{ id: circle.id, name: circle.name }]} allowAlliance={false} />}
 </Base>
+
+<script>
+  // Outside group chat links on the circle's Forum section (Roadmap 9.6).
+  const chatForm = document.querySelector<HTMLFormElement>("[data-circle-chat-form]");
+  const postForum = (payload: Record<string, unknown>) =>
+    fetch("/api/forums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  chatForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(chatForm);
+    const res = await postForum({ action: "add_chat_link", circleId: Number(chatForm.dataset.circleId), url: data.get("url"), label: data.get("label") });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      chatForm.querySelector<HTMLElement>("[data-circle-chat-status]")!.textContent = result.error ?? "Couldn’t add the link.";
+      return;
+    }
+    window.location.reload();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-circle-chat]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await postForum({ action: "remove_chat_link", id: Number(btn.dataset.removeCircleChat) });
+      if (res.ok) window.location.reload();
+      else btn.disabled = false;
+    }),
+  );
+</script>
 
 <script>
   // Meeting notes (Roadmap 7.5): switch between meeting dates; + adds notes for an unscheduled meeting.
@@ -1115,6 +1203,45 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+  }
+
+  .circle-forums {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .circle-forums li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
+  }
+
+  .circle-chats h3 {
+    font-size: var(--text-md);
+    margin: var(--space-4) 0 var(--space-2);
+  }
+
+  .circle-chats__add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-2) var(--space-3);
+    margin-top: var(--space-3);
+  }
+
+  .circle-chats__add label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+  }
+
+  .circle-chats__add .form-error {
+    flex-basis: 100%;
+    margin: 0;
   }
 
   .section-head {

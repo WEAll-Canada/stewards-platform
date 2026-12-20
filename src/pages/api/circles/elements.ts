@@ -104,6 +104,9 @@ export const POST: APIRoute = async ({ request }) => {
     if (element.kind === "soon") {
       return Response.json({ error: `${element.label} is coming soon; there’s nothing to fill in yet.` }, { status: 400 });
     }
+    if (element.kind === "forum") {
+      return Response.json({ error: "Forums are added in the Forum section of the circle page." }, { status: 400 });
+    }
     if (element.kind === "welcome") {
       const text = String(body.text ?? "");
       if (text.length > 4000) return Response.json({ error: "That’s too long. Please shorten it." }, { status: 400 });

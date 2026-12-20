@@ -12,6 +12,8 @@ export type ElementKind =
   | "date"
   /** The circle's welcome statement (stored in circles.welcome_note, plain text). */
   | "welcome"
+  /** The circle's forums and outside chat links (Roadmap 9.1, 9.6). */
+  | "forum"
   /** Built in a later phase: shows a "Coming soon" note until then (Q4.4). */
   | "soon";
 
@@ -56,7 +58,7 @@ export const OPTIONAL_ELEMENTS: CircleElement[] = [
   { key: "resources_budget", label: "Transparency", help: "What resources do we have access to, and how are we accountable for our outputs?", kind: "text" },
   { key: "dependencies", label: "Circle links", help: "Which circles or partners do we rely on or work closely with?", kind: "text" },
   { key: "review_date", label: "Review date", help: "When will we next review this circle's definition?", kind: "date" },
-  { key: "forum", label: "Forum", help: "A discussion board for the circle.", kind: "soon", comingIn: "Phase 9" },
+  { key: "forum", label: "Forum", help: "Discussion boards and outside group chats for the circle.", kind: "forum" },
   { key: "polls", label: "Polls", help: "Gather feedback before a meeting.", kind: "soon", comingIn: "Phase 8" },
 ];
 

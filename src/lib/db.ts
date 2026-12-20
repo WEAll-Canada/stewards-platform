@@ -5681,10 +5681,26 @@ export type CommonsResourceRow = {
   pinned_at: string | null;
   /** Roadmap 6.6: how many comments the item has. */
   comment_count: number;
+  /**
+   * Roadmap 9.2 (Q9.5): how many forums/threads the item is connected to, and the first of them
+   * (for the card's Discussion link).
+   */
+  forum_link_count: number;
+  forum_id: number | null;
+  forum_title: string | null;
+  forum_visibility: "circle" | "stewards" | null;
+  forum_thread_id: number | null;
+  forum_thread_title: string | null;
   circle_name: string;
   circle_slug: string;
   circle_color: string;
 };
+
+/** Connections to forums that aren't archived (and threads that aren't hidden), as "lk" (Q9.5). */
+const LIVE_LINKS = `commons_resource_forums lk
+  JOIN forums fo ON fo.id = lk.forum_id
+  LEFT JOIN forum_threads ft ON ft.id = lk.thread_id
+  WHERE fo.archived_at IS NULL AND (lk.thread_id IS NULL OR ft.hidden_at IS NULL)`;
 
 const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summary, r.body, r.tags,
          r.core_key, r.status, r.update_of_id, t.title AS update_of_title, r.source,
@@ -5693,6 +5709,12 @@ const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summ
          f.file_name, f.content_type AS file_type, f.size_bytes AS file_size,
          r.parent_id, r.is_folder, r.visibility, r.pinned_at,
          (SELECT COUNT(*) FROM commons_comments cc WHERE cc.resource_id = r.id) AS comment_count,
+         (SELECT COUNT(*) FROM ${LIVE_LINKS} AND lk.resource_id = r.id) AS forum_link_count,
+         (SELECT lk.forum_id FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_id,
+         (SELECT fo.title FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_title,
+         (SELECT fo.visibility FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_visibility,
+         (SELECT lk.thread_id FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_thread_id,
+         (SELECT ft.title FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_thread_title,
          rc.name AS circle_name, rc.slug AS circle_slug, rc.color_token AS circle_color
   FROM commons_resources r
   JOIN circles rc ON rc.id = r.circle_id
@@ -7109,4 +7131,503 @@ export async function setPollStatus(input: { pollId: number; status: "open" | "c
     subjectId: String(input.pollId),
     detail: input.question,
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 9a: forums (9.1), resources connected to a board (9.2), outside chat links (9.6).
+// Who may view, post, moderate or manage is decided by forumAccess() in src/lib/forums.ts and
+// checked in the API route (src/pages/api/forums.ts).
+
+export type ForumRow = {
+  id: number;
+  circle_id: number | null;
+  circle_name: string | null;
+  circle_slug: string | null;
+  circle_color: string | null;
+  title: string;
+  description: string;
+  visibility: "circle" | "stewards";
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  archived_at: string | null;
+  thread_count: number;
+  post_count: number;
+  last_post_at: string | null;
+};
+
+const FORUM_SELECT = `SELECT f.id, f.circle_id, c.name AS circle_name, c.slug AS circle_slug, c.color_token AS circle_color,
+         f.title, f.description, f.visibility, f.created_by,
+         COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS created_by_name,
+         f.created_at, f.archived_at,
+         (SELECT COUNT(*) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL) AS thread_count,
+         (SELECT COUNT(*) FROM forum_posts fp JOIN forum_threads t ON t.id = fp.thread_id
+            WHERE t.forum_id = f.id AND t.hidden_at IS NULL AND fp.hidden_at IS NULL) AS post_count,
+         (SELECT MAX(t.last_post_at) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL) AS last_post_at
+  FROM forums f
+  LEFT JOIN circles c ON c.id = f.circle_id
+  LEFT JOIN profiles p ON p.user_id = f.created_by`;
+
+export async function getForum(id: number): Promise<ForumRow | null> {
+  return env.DB.prepare(`${FORUM_SELECT} WHERE f.id = ?`).bind(id).first<ForumRow>();
+}
+
+/**
+ * Forums this person can open (Q9.2): alliance-wide ones, all-steward ones, and circle-only ones
+ * of circles they belong to (admins: all). Each comes with the person's role in its circle.
+ */
+export async function listForumsForUser(
+  userId: number,
+  isAdmin: boolean,
+): Promise<(ForumRow & { my_role: "member" | "lead" | null })[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (
+       SELECT x.*, (SELECT ${CIRCLE_MEMBERSHIP_SQL.replace("ra.user_id = ?", "ra.user_id = ?1")} FROM circles c
+                    LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?1
+                    WHERE c.id = x.circle_id) AS my_role
+       FROM (${FORUM_SELECT}) x
+     ) y
+     WHERE ?2 = 1 OR y.visibility = 'stewards' OR y.my_role IS NOT NULL
+     ORDER BY y.archived_at IS NOT NULL, COALESCE(y.last_post_at, y.created_at) DESC
+     LIMIT 300`,
+  )
+    .bind(userId, isAdmin ? 1 : 0)
+    .all<ForumRow & { my_role: "member" | "lead" | null }>();
+  return results;
+}
+
+/** A circle's forums (newest activity first). Filter by visibility in the caller. */
+export async function listCircleForums(circleId: number): Promise<ForumRow[]> {
+  const { results } = await env.DB.prepare(
+    `${FORUM_SELECT} WHERE f.circle_id = ? ORDER BY f.archived_at IS NOT NULL, COALESCE(last_post_at, f.created_at) DESC`,
+  )
+    .bind(circleId)
+    .all<ForumRow>();
+  return results;
+}
+
+/** Boards a resource of this circle can be connected to (9.2): the circle's and alliance-wide ones. */
+export async function listForumsForResource(circleId: number): Promise<{ id: number; title: string; circle_name: string | null }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT f.id, f.title, c.name AS circle_name FROM forums f LEFT JOIN circles c ON c.id = f.circle_id
+     WHERE f.archived_at IS NULL AND (f.circle_id = ? OR f.circle_id IS NULL)
+     ORDER BY f.circle_id IS NULL, f.title COLLATE NOCASE`,
+  )
+    .bind(circleId)
+    .all<{ id: number; title: string; circle_name: string | null }>();
+  return results;
+}
+
+/**
+ * Make a forum. A circle's forum also adds the Forum section to that circle's page (9.1: the
+ * section shows once a forum is connected to the circle).
+ */
+export async function createForum(input: {
+  circleId: number | null;
+  title: string;
+  description: string;
+  visibility: "circle" | "stewards";
+  actorId: number;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO forums (circle_id, title, description, visibility, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.circleId, input.title, input.description, input.circleId === null ? "stewards" : input.visibility, input.actorId, now, now)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not create the forum");
+  if (input.circleId !== null) {
+    const has = await env.DB.prepare(
+      `SELECT 1 AS ok FROM circle_elements WHERE circle_id = ? AND element_key = 'forum' AND removed_at IS NULL`,
+    )
+      .bind(input.circleId)
+      .first();
+    if (!has) await addCircleElement(input.circleId, "forum", input.actorId);
+  }
+  await logActivity({ actorId: input.actorId, action: "forum.create", subjectType: "forum", subjectId: String(row.id), detail: input.title });
+  return row.id;
+}
+
+export async function updateForum(input: {
+  id: number;
+  title: string;
+  description: string;
+  visibility: "circle" | "stewards";
+  actorId: number;
+}): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE forums SET title = ?, description = ?,
+       visibility = CASE WHEN circle_id IS NULL THEN 'stewards' ELSE ? END, updated_at = ? WHERE id = ?`,
+  )
+    .bind(input.title, input.description, input.visibility, nowIso(), input.id)
+    .run();
+  await logActivity({ actorId: input.actorId, action: "forum.update", subjectType: "forum", subjectId: String(input.id), detail: input.title });
+}
+
+/** Archive (read-only, kept for reference) or bring back a forum. */
+export async function setForumArchived(input: { id: number; archived: boolean; actorId: number; title: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE forums SET archived_at = ?, updated_at = ? WHERE id = ?`)
+    .bind(input.archived ? nowIso() : null, nowIso(), input.id)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.archived ? "forum.archive" : "forum.unarchive",
+    subjectType: "forum",
+    subjectId: String(input.id),
+    detail: input.title,
+  });
+}
+
+export type ForumThreadRow = {
+  id: number;
+  forum_id: number;
+  title: string;
+  created_by: number | null;
+  created_by_name: string;
+  created_by_avatar: string;
+  created_at: string;
+  last_post_at: string;
+  hidden_at: string | null;
+  reply_count: number;
+  last_author_name: string | null;
+  preview: string;
+};
+
+const THREAD_SELECT = `SELECT t.id, t.forum_id, t.title, t.created_by,
+         COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS created_by_name,
+         COALESCE(p.avatar_url, '') AS created_by_avatar,
+         t.created_at, t.last_post_at, t.hidden_at,
+         (SELECT COUNT(*) - 1 FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS reply_count,
+         (SELECT COALESCE(NULLIF(lp.display_name, ''), 'Former steward') FROM forum_posts fp
+            LEFT JOIN profiles lp ON lp.user_id = fp.author_id
+            WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL ORDER BY fp.created_at DESC, fp.id DESC LIMIT 1) AS last_author_name,
+         COALESCE((SELECT fp.body_html FROM forum_posts fp WHERE fp.thread_id = t.id ORDER BY fp.created_at ASC, fp.id ASC LIMIT 1), '') AS preview
+  FROM forum_threads t
+  LEFT JOIN profiles p ON p.user_id = t.created_by`;
+
+/** A board's threads, latest activity first. Hidden ones only for moderators and their author. */
+export async function listForumThreads(
+  forumId: number,
+  viewer: { id: number; canModerate: boolean },
+): Promise<ForumThreadRow[]> {
+  const { results } = await env.DB.prepare(
+    `${THREAD_SELECT}
+     WHERE t.forum_id = ?1 AND (t.hidden_at IS NULL OR ?2 = 1 OR t.created_by = ?3)
+     ORDER BY t.last_post_at DESC, t.id DESC
+     LIMIT 300`,
+  )
+    .bind(forumId, viewer.canModerate ? 1 : 0, viewer.id)
+    .all<ForumThreadRow>();
+  return results.map((r) => ({ ...r, preview: richTextToPlain(r.preview).slice(0, 180), reply_count: Math.max(0, r.reply_count) }));
+}
+
+export async function getForumThread(id: number): Promise<ForumThreadRow | null> {
+  return env.DB.prepare(`${THREAD_SELECT} WHERE t.id = ?`).bind(id).first<ForumThreadRow>();
+}
+
+export type ForumPostRow = {
+  id: number;
+  thread_id: number;
+  author_id: number | null;
+  author_name: string;
+  author_avatar: string;
+  body_html: string;
+  created_at: string;
+  edited_at: string | null;
+  hidden_at: string | null;
+  hidden_by_name: string | null;
+};
+
+/** A thread's posts, oldest first (the first one is the opening message). */
+export async function listForumPosts(threadId: number): Promise<ForumPostRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT fp.id, fp.thread_id, fp.author_id,
+            COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS author_name,
+            COALESCE(p.avatar_url, '') AS author_avatar,
+            fp.body_html, fp.created_at, fp.edited_at, fp.hidden_at,
+            NULLIF(hp.display_name, '') AS hidden_by_name
+     FROM forum_posts fp
+     LEFT JOIN profiles p ON p.user_id = fp.author_id
+     LEFT JOIN profiles hp ON hp.user_id = fp.hidden_by
+     WHERE fp.thread_id = ?
+     ORDER BY fp.created_at ASC, fp.id ASC
+     LIMIT 1000`,
+  )
+    .bind(threadId)
+    .all<ForumPostRow>();
+  return results;
+}
+
+export async function getForumPost(
+  id: number,
+): Promise<{ id: number; thread_id: number; forum_id: number; author_id: number | null; is_first: number } | null> {
+  return env.DB.prepare(
+    `SELECT fp.id, fp.thread_id, t.forum_id, fp.author_id,
+            (fp.id = (SELECT MIN(x.id) FROM forum_posts x WHERE x.thread_id = fp.thread_id)) AS is_first
+     FROM forum_posts fp JOIN forum_threads t ON t.id = fp.thread_id WHERE fp.id = ?`,
+  )
+    .bind(id)
+    .first();
+}
+
+/** Start a thread with its opening message (html already cleaned). */
+export async function createForumThread(input: {
+  forumId: number;
+  title: string;
+  bodyHtml: string;
+  actorId: number;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO forum_threads (forum_id, title, created_by, created_at, last_post_at) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.forumId, input.title, input.actorId, now, now)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not start the thread");
+  await env.DB.prepare(`INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?)`)
+    .bind(row.id, input.actorId, input.bodyHtml, now)
+    .run();
+  await env.DB.prepare(`UPDATE forums SET updated_at = ? WHERE id = ?`).bind(now, input.forumId).run();
+  return row.id;
+}
+
+/**
+ * Reply to a thread (html already cleaned). Everyone who has posted in it (and its starter) gets a
+ * bell notice, except the person replying.
+ */
+export async function addForumReply(input: {
+  threadId: number;
+  threadTitle: string;
+  bodyHtml: string;
+  actorId: number;
+  actorName: string;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.threadId, input.actorId, input.bodyHtml, now)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not save the reply");
+  await env.DB.prepare(`UPDATE forum_threads SET last_post_at = ? WHERE id = ?`).bind(now, input.threadId).run();
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT u.id FROM users u
+     WHERE u.status = 'active' AND u.id <> ?2 AND (
+       u.id IN (SELECT fp.author_id FROM forum_posts fp WHERE fp.thread_id = ?1)
+       OR u.id = (SELECT t.created_by FROM forum_threads t WHERE t.id = ?1))`,
+  )
+    .bind(input.threadId, input.actorId)
+    .all<{ id: number }>();
+  await addNotifications(
+    results.map((r) => r.id),
+    {
+      kind: "forum_reply",
+      eventId: null,
+      message: `${input.actorName} replied in “${input.threadTitle}”.`,
+      href: `/stewards/forums/thread/${input.threadId}#post-${row.id}`,
+    },
+  );
+  return row.id;
+}
+
+/** The author edits their own post (html already cleaned). */
+export async function editForumPost(input: { postId: number; bodyHtml: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_posts SET body_html = ?, edited_at = ? WHERE id = ?`)
+    .bind(input.bodyHtml, nowIso(), input.postId)
+    .run();
+}
+
+/** A moderator hides or unhides a post (Q9.1). */
+export async function setForumPostHidden(input: { postId: number; hidden: boolean; actorId: number }): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_posts SET hidden_at = ?, hidden_by = ? WHERE id = ?`)
+    .bind(input.hidden ? nowIso() : null, input.hidden ? input.actorId : null, input.postId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.hidden ? "forum.post.hide" : "forum.post.unhide",
+    subjectType: "forum_post",
+    subjectId: String(input.postId),
+  });
+}
+
+/** A moderator hides or unhides a whole thread (Q9.1). */
+export async function setForumThreadHidden(input: { threadId: number; hidden: boolean; actorId: number; title: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_threads SET hidden_at = ?, hidden_by = ? WHERE id = ?`)
+    .bind(input.hidden ? nowIso() : null, input.hidden ? input.actorId : null, input.threadId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.hidden ? "forum.thread.hide" : "forum.thread.unhide",
+    subjectType: "forum_thread",
+    subjectId: String(input.threadId),
+    detail: input.title,
+  });
+}
+
+export type LinkedResourceRow = CommonsResourceRow & { link_thread_id: number | null; link_thread_title: string | null };
+
+/**
+ * Commons items connected to a board (every connection in it, threads included) or, with threadId,
+ * to one thread (Q9.5). Check each with canSeeResource before showing.
+ */
+export async function listLinkedResources(forumId: number, threadId: number | null): Promise<LinkedResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT x.*, lk.thread_id AS link_thread_id, ft.title AS link_thread_title
+     FROM commons_resource_forums lk
+     JOIN (${COMMONS_SELECT} WHERE r.status = 'approved') x ON x.id = lk.resource_id
+     LEFT JOIN forum_threads ft ON ft.id = lk.thread_id
+     WHERE lk.forum_id = ?1 AND (?2 IS NULL OR lk.thread_id = ?2) AND (lk.thread_id IS NULL OR ft.hidden_at IS NULL)
+     ORDER BY x.title COLLATE NOCASE, lk.id LIMIT 200`,
+  )
+    .bind(forumId, threadId)
+    .all<LinkedResourceRow>();
+  return results;
+}
+
+export type ResourceForumLink = {
+  forum_id: number;
+  forum_title: string;
+  forum_circle_id: number | null;
+  forum_visibility: "circle" | "stewards";
+  forum_created_by: number | null;
+  thread_id: number | null;
+  thread_title: string | null;
+};
+
+/** Everywhere one Commons item is connected (Q9.5), skipping archived forums and hidden threads. */
+export async function listResourceForumLinks(resourceId: number): Promise<ResourceForumLink[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT lk.forum_id, fo.title AS forum_title, fo.circle_id AS forum_circle_id, fo.visibility AS forum_visibility,
+            fo.created_by AS forum_created_by, lk.thread_id, ft.title AS thread_title
+     FROM ${LIVE_LINKS} AND lk.resource_id = ?
+     ORDER BY fo.title COLLATE NOCASE, lk.thread_id IS NOT NULL, ft.title COLLATE NOCASE LIMIT 50`,
+  )
+    .bind(resourceId)
+    .all<ResourceForumLink>();
+  return results;
+}
+
+export async function countResourceForumLinks(resourceId: number): Promise<number> {
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM commons_resource_forums WHERE resource_id = ?`)
+    .bind(resourceId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Open threads of a board, for the "connect to a thread" pickers. */
+export async function listForumThreadTitles(forumIds: number[]): Promise<{ id: number; forum_id: number; title: string }[]> {
+  if (forumIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT id, forum_id, title FROM forum_threads
+     WHERE forum_id IN (SELECT value FROM json_each(?)) AND hidden_at IS NULL
+     ORDER BY last_post_at DESC LIMIT 300`,
+  )
+    .bind(JSON.stringify(forumIds))
+    .all<{ id: number; forum_id: number; title: string }>();
+  return results;
+}
+
+/**
+ * Approved, non-folder Commons items of these circles, for the "Connect a Commons item" picker on a
+ * forum or thread. Who may connect each one (its editors) is checked by the caller.
+ */
+export async function listConnectableResources(circleIds: number[]): Promise<CommonsResourceRow[]> {
+  if (circleIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT} WHERE r.circle_id IN (SELECT value FROM json_each(?)) AND r.status = 'approved' AND r.is_folder = 0
+     ORDER BY rc.name COLLATE NOCASE, r.title COLLATE NOCASE LIMIT 500`,
+  )
+    .bind(JSON.stringify(circleIds))
+    .all<CommonsResourceRow>();
+  return results;
+}
+
+/** Connect a Commons item to a board or one of its threads (Q9.5: an item can have several). */
+export async function addResourceForumLink(input: {
+  resourceId: number;
+  forumId: number;
+  threadId: number | null;
+  actorId: number;
+  title: string;
+}): Promise<void> {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO commons_resource_forums (resource_id, forum_id, thread_id, created_by) VALUES (?, ?, ?, ?)`,
+  )
+    .bind(input.resourceId, input.forumId, input.threadId, input.actorId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "commons.forum.connect",
+    subjectType: "commons_resource",
+    subjectId: String(input.resourceId),
+    detail: `${input.title} → forum ${input.forumId}${input.threadId ? ` thread ${input.threadId}` : ""}`,
+  });
+}
+
+/** Remove one connection (the whole-forum one when threadId is null). */
+export async function removeResourceForumLink(input: {
+  resourceId: number;
+  forumId: number;
+  threadId: number | null;
+  actorId: number;
+  title: string;
+}): Promise<void> {
+  await env.DB.prepare(
+    `DELETE FROM commons_resource_forums WHERE resource_id = ? AND forum_id = ? AND COALESCE(thread_id, 0) = COALESCE(?, 0)`,
+  )
+    .bind(input.resourceId, input.forumId, input.threadId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "commons.forum.disconnect",
+    subjectType: "commons_resource",
+    subjectId: String(input.resourceId),
+    detail: `${input.title} ✕ forum ${input.forumId}${input.threadId ? ` thread ${input.threadId}` : ""}`,
+  });
+}
+
+export type ChatLinkRow = { id: number; circle_id: number | null; forum_id: number | null; label: string; url: string };
+
+/** Outside group chat links (9.6) for a circle or a forum. */
+export async function listChatLinks(owner: { circleId: number } | { forumId: number }): Promise<ChatLinkRow[]> {
+  const [col, id] = "circleId" in owner ? ["circle_id", owner.circleId] : ["forum_id", owner.forumId];
+  const { results } = await env.DB.prepare(
+    `SELECT id, circle_id, forum_id, label, url FROM chat_links WHERE ${col} = ? ORDER BY id LIMIT 20`,
+  )
+    .bind(id)
+    .all<ChatLinkRow>();
+  return results;
+}
+
+export async function getChatLink(id: number): Promise<ChatLinkRow | null> {
+  return env.DB.prepare(`SELECT id, circle_id, forum_id, label, url FROM chat_links WHERE id = ?`).bind(id).first<ChatLinkRow>();
+}
+
+export async function addChatLink(input: {
+  circleId: number | null;
+  forumId: number | null;
+  label: string;
+  url: string;
+  actorId: number;
+}): Promise<number> {
+  const row = await env.DB.prepare(
+    `INSERT INTO chat_links (circle_id, forum_id, label, url, created_by) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.circleId, input.forumId, input.label, input.url, input.actorId)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not save the link");
+  await logActivity({
+    actorId: input.actorId,
+    action: "chat_link.add",
+    subjectType: input.circleId ? "circle" : "forum",
+    subjectId: String(input.circleId ?? input.forumId),
+    detail: `${input.label}: ${input.url}`,
+  });
+  return row.id;
+}
+
+export async function deleteChatLink(input: { id: number; actorId: number; label: string }): Promise<void> {
+  await env.DB.prepare(`DELETE FROM chat_links WHERE id = ?`).bind(input.id).run();
+  await logActivity({ actorId: input.actorId, action: "chat_link.remove", subjectType: "chat_link", subjectId: String(input.id), detail: input.label });
 }

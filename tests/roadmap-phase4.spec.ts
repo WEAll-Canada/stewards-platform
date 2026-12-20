@@ -109,9 +109,10 @@ test("4.1: every circle page shows the standard sections and the circle's add-on
   // A plain steward gets no Edit links on the add-ons.
   await expect(page.locator("#el-purpose").getByRole("link", { name: "Edit" })).toHaveCount(0);
 
-  // Forum is an optional add-on that shows "Coming soon" until Phase 9 (Q4.4, Q4.5).
+  // Forum is an optional add-on (Q4.5). It was a "Coming soon" slot (Q4.4) until Phase 9a built it.
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-forum")).toContainText("Coming soon");
+  await expect(page.locator("#el-forum")).toContainText("Spring learning series");
+  await expect(page.locator("#el-forum")).not.toContainText("Coming soon");
   await expect(page.locator("#el-priorities")).toContainText("Organize the Knowledge Commons");
 });
 

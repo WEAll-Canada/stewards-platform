@@ -1,0 +1,257 @@
+---
+// One forum (Roadmap 9.1, 9.2, 9.6; Q9.1, Q9.2): its threads (latest activity first), a form to
+// start a thread, links to outside group chats, and the Commons items connected to it.
+// Moderators (the circle's named roles, admins) see hidden threads and can archive; whoever made
+// the forum can also edit its name, description, audience and chat links.
+import Base from "../../../layouts/Base.astro";
+import CommonsIcon from "../../../components/CommonsIcon.astro";
+import RichTextEditor from "../../../components/RichTextEditor.astro";
+import StewardAvatar from "../../../components/StewardAvatar.astro";
+import ForumItems from "../../../components/ForumItems.astro";
+import { forumItems } from "../../../lib/forum-items";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { getCircleRole, getForum, listChatLinks, listForumThreads } from "../../../lib/db";
+import {
+  CHAT_LABEL_MAX,
+  CHAT_LINKS_MAX,
+  FORUM_DESCRIPTION_MAX,
+  FORUM_TITLE_MAX,
+  FORUM_VISIBILITY_LABELS,
+  THREAD_TITLE_MAX,
+  chatServiceName,
+  forumAccess,
+} from "../../../lib/forums";
+import "../../../styles/commons.css";
+import "../../../styles/forums.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const id = Number(Astro.params.id);
+const forum = Number.isInteger(id) && id > 0 ? await getForum(id) : null;
+const isAdmin = hasRole(user, "admin");
+const circleRole = forum?.circle_id ? await getCircleRole(forum.circle_id, user.id) : null;
+const access = forum ? forumAccess(forum, { id: user.id, isAdmin, circleRole }) : null;
+if (!forum || !access?.canView) return new Response("Not found", { status: 404 });
+
+const threads = await listForumThreads(forum.id, { id: user.id, canModerate: access.canModerate });
+const chatLinks = await listChatLinks({ forumId: forum.id });
+// Connected Commons items (9.2), and the ones this person may connect here.
+const items = await forumItems(forum, null, user, access.canPost);
+const when = (iso: string) =>
+  new Date(iso).toLocaleString("en-CA", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+---
+<Base title={`${forum.title} · Forums`} active="connect" user={user}>
+  <article class="forum-page" data-forum-page data-id={forum.id}>
+    <a class="resource-page__back" href="/stewards/forums">← All forums</a>
+    <div class="forum-page__head">
+      <div>
+        <h1><CommonsIcon name="forum" size={26} /> {forum.title}</h1>
+        <p class="forum-card__meta">
+          {forum.circle_name ? (
+            <a class="forum-card__circle" href={`/stewards/circles/${forum.circle_slug}`}>{forum.circle_name}</a>
+          ) : (
+            <span class="forum-card__circle">Whole alliance</span>
+          )}
+          <span data-forum-visibility>{FORUM_VISIBILITY_LABELS[forum.visibility]}</span>
+          <span>Started by {forum.created_by_name} on {forum.created_at.slice(0, 10)}</span>
+          {forum.archived_at && <span class="badge badge--pending" data-forum-archived>Archived</span>}
+        </p>
+      </div>
+      {(access.canManage || access.canModerate) && (
+        <div class="dir-actions">
+          {access.canManage && <button type="button" class="btn btn--quiet" data-open-forum-edit>Edit forum</button>}
+          {access.canModerate && (
+            <button type="button" class="btn btn--quiet" data-forum-archive={forum.archived_at ? "unarchive_forum" : "archive_forum"}>
+              {forum.archived_at ? "Bring back" : "Archive"}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+    {forum.description && <p class="forum-page__desc">{forum.description}</p>}
+    {forum.archived_at && <p class="note">This forum is archived. You can read it, but no new threads or replies can be added.</p>}
+
+    {(chatLinks.length > 0 || access.canManage) && (
+      <section class="chat-links" aria-labelledby="chat-links-h" data-chat-links>
+        <h2 id="chat-links-h">Outside group chats</h2>
+        {chatLinks.length === 0 && <p class="meta">No outside chats listed. Add a WhatsApp, Signal or other group chat invite link if this group uses one.</p>}
+        <ul class="chat-links__list">
+          {chatLinks.map((l) => (
+            <li>
+              <a href={l.url} target="_blank" rel="noopener noreferrer" class="chat-link">
+                <span class="chat-link__service">{chatServiceName(l.url)}</span> {l.label}
+              </a>
+              {access.canManage && (
+                <button type="button" class="link-btn" data-remove-chat-link={l.id} aria-label={`Remove ${l.label}`}>Remove</button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {access.canManage && chatLinks.length < CHAT_LINKS_MAX && (
+          <form class="chat-links__add" data-chat-link-form data-forum-id={forum.id}>
+            <label>Invite link <input name="url" type="url" required placeholder="https://chat.whatsapp.com/…" /></label>
+            <label>Name <span class="meta">(optional)</span> <input name="label" maxlength={CHAT_LABEL_MAX} placeholder="For example: Organizers chat" /></label>
+            <button type="submit" class="btn btn--quiet">Add link</button>
+            <p role="status" class="form-error" data-chat-link-status></p>
+          </form>
+        )}
+      </section>
+    )}
+
+    <ForumItems forumId={forum.id} connected={items.connected} candidates={items.candidates} />
+
+    <section class="forum-threads" aria-labelledby="threads-h">
+      <div class="forums-head">
+        <h2 id="threads-h">Threads</h2>
+        {access.canPost && <button type="button" class="btn btn--primary" data-open-thread-form>+ New thread</button>}
+      </div>
+
+      {access.canPost && (
+        <form class="thread-form stack" data-thread-form hidden>
+          <label>Title <input name="title" required maxlength={THREAD_TITLE_MAX} /></label>
+          <RichTextEditor name="html" label="Message" placeholder="What would you like to discuss?" />
+          <div class="dir-actions">
+            <button type="submit" class="btn btn--primary">Post thread</button>
+            <button type="button" class="btn btn--quiet" data-cancel-thread>Cancel</button>
+          </div>
+          <p role="status" class="form-error" data-thread-status></p>
+        </form>
+      )}
+
+      {threads.length === 0 ? (
+        <p class="note" data-threads-empty>No threads yet.{access.canPost && " Start the first one."}</p>
+      ) : (
+        <ul class="thread-list-forum">
+          {threads.map((t) => (
+            <li class:list={["thread-row", { "thread-row--hidden": !!t.hidden_at }]} data-thread-row={t.id}>
+              <StewardAvatar name={t.created_by_name} avatarUrl={t.created_by_avatar} />
+              <div class="thread-row__main">
+                <a class="thread-row__title" href={`/stewards/forums/thread/${t.id}`}>{t.title}</a>
+                {t.hidden_at && <span class="badge badge--pending">Hidden</span>}
+                <p class="thread-row__preview">{t.preview}</p>
+                <p class="meta">
+                  {t.created_by_name} · {t.reply_count} repl{t.reply_count === 1 ? "y" : "ies"}
+                  {t.reply_count > 0 && t.last_author_name && <> · last reply by {t.last_author_name}</>} · {when(t.last_post_at)}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  </article>
+
+  {access.canManage && (
+    <dialog class="popup forum-dialog" id="forum-edit-dialog">
+      <form class="stack" data-forum-edit-form>
+        <h2>Edit forum</h2>
+        <label>Name <input name="title" required maxlength={FORUM_TITLE_MAX} value={forum.title} /></label>
+        <label>What is it for? <textarea name="description" rows="3" maxlength={FORUM_DESCRIPTION_MAX}>{forum.description}</textarea></label>
+        {forum.circle_id ? (
+          <fieldset class="choice-group">
+            <legend>Who can see and post</legend>
+            <label class="choice"><input type="radio" name="visibility" value="circle" checked={forum.visibility === "circle"} /> <span>{FORUM_VISIBILITY_LABELS.circle}</span></label>
+            <label class="choice"><input type="radio" name="visibility" value="stewards" checked={forum.visibility === "stewards"} /> <span>{FORUM_VISIBILITY_LABELS.stewards}</span></label>
+          </fieldset>
+        ) : (
+          <p class="meta">Forums for the whole alliance are open to all stewards.</p>
+        )}
+        <div class="dir-actions">
+          <button type="submit" class="btn btn--primary">Save</button>
+          <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+        </div>
+        <p role="status" class="form-error" data-forum-edit-status></p>
+      </form>
+    </dialog>
+  )}
+</Base>
+
+<script>
+  const page = document.querySelector<HTMLElement>("[data-forum-page]");
+  const forumId = Number(page?.dataset.id);
+  const post = (payload: Record<string, unknown>) =>
+    fetch("/api/forums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+
+  // New thread
+  const threadForm = document.querySelector<HTMLFormElement>("[data-thread-form]");
+  const openThread = document.querySelector<HTMLButtonElement>("[data-open-thread-form]");
+  openThread?.addEventListener("click", () => {
+    if (!threadForm) return;
+    threadForm.hidden = false;
+    openThread.hidden = true;
+    threadForm.querySelector<HTMLInputElement>("input[name=title]")?.focus();
+  });
+  threadForm?.querySelector("[data-cancel-thread]")?.addEventListener("click", () => {
+    threadForm.hidden = true;
+    if (openThread) openThread.hidden = false;
+  });
+  threadForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = threadForm.querySelector<HTMLElement>("[data-thread-status]")!;
+    const data = new FormData(threadForm);
+    const res = await post({ action: "create_thread", forumId, title: data.get("title"), html: data.get("html") });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t post the thread. Please try again.";
+      return;
+    }
+    window.location.href = result.href;
+  });
+
+  // Edit forum
+  const editDialog = document.querySelector<HTMLDialogElement>("#forum-edit-dialog");
+  const editForm = editDialog?.querySelector<HTMLFormElement>("[data-forum-edit-form]");
+  document.querySelector("[data-open-forum-edit]")?.addEventListener("click", () => editDialog?.showModal());
+  editDialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => editDialog.close());
+  editForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(editForm);
+    const res = await post({
+      action: "update_forum",
+      id: forumId,
+      title: data.get("title"),
+      description: data.get("description"),
+      visibility: data.get("visibility") ?? "stewards",
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      editForm.querySelector<HTMLElement>("[data-forum-edit-status]")!.textContent = result.error ?? "Couldn’t save. Please try again.";
+      return;
+    }
+    window.location.reload();
+  });
+
+  // Archive / bring back
+  document.querySelector<HTMLButtonElement>("[data-forum-archive]")?.addEventListener("click", async (event) => {
+    const btn = event.currentTarget as HTMLButtonElement;
+    if (btn.dataset.forumArchive === "archive_forum" && !confirm("Archive this forum? People can still read it, but no one can post.")) return;
+    btn.disabled = true;
+    const res = await post({ action: btn.dataset.forumArchive, id: forumId });
+    if (res.ok) window.location.reload();
+    else btn.disabled = false;
+  });
+
+  // Outside chat links
+  const linkForm = document.querySelector<HTMLFormElement>("[data-chat-link-form]");
+  linkForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(linkForm);
+    const res = await post({ action: "add_chat_link", forumId, url: data.get("url"), label: data.get("label") });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      linkForm.querySelector<HTMLElement>("[data-chat-link-status]")!.textContent = result.error ?? "Couldn’t add the link.";
+      return;
+    }
+    window.location.reload();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-chat-link]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await post({ action: "remove_chat_link", id: Number(btn.dataset.removeChatLink) });
+      if (res.ok) window.location.reload();
+      else btn.disabled = false;
+    }),
+  );
+</script>

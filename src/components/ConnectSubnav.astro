@@ -1,6 +1,6 @@
 ---
 interface Props {
-  active: "directory" | "match" | "network" | "messages";
+  active: "directory" | "match" | "network" | "messages" | "forums";
 }
 const { active } = Astro.props;
 ---
@@ -40,6 +40,15 @@ const { active } = Astro.props;
     id="tab-messages"
   >
     Messages
+  </a>
+  <a
+    class:list={["tabs__tab", { "is-active": active === "forums" }]}
+    href="/stewards/forums"
+    role="tab"
+    aria-selected={active === "forums"}
+    id="tab-forums"
+  >
+    Forums
   </a>
 </nav>
 

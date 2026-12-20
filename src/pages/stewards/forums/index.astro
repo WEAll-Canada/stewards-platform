@@ -1,0 +1,84 @@
+---
+// Forums (Roadmap 9.1; Q9.1, Q9.2): discussion boards under Connect. Lists every board this
+// steward can open: alliance-wide ones, their circles' boards, and other circles' boards shared
+// with all stewards. "New forum" for admins (any circle or the whole alliance) and circle members
+// (their own circles).
+import Base from "../../../layouts/Base.astro";
+import ConnectSubnav from "../../../components/ConnectSubnav.astro";
+import CommonsIcon from "../../../components/CommonsIcon.astro";
+import ForumCreateDialog from "../../../components/ForumCreateDialog.astro";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { getCircleRole, listCircles, listForumsForUser } from "../../../lib/db";
+import { FORUM_VISIBILITY_LABELS } from "../../../lib/forums";
+import "../../../styles/commons.css";
+import "../../../styles/forums.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const isAdmin = hasRole(user, "admin");
+const forums = await listForumsForUser(user.id, isAdmin);
+const allCircles = await listCircles();
+const creatable = isAdmin
+  ? allCircles
+  : (await Promise.all(allCircles.map(async (c) => ((await getCircleRole(c.id, user.id)) ? c : null)))).filter(
+      (c): c is NonNullable<typeof c> => c !== null,
+    );
+const canCreate = isAdmin || creatable.length > 0;
+
+const groups = [
+  { key: "alliance", title: "Whole alliance", items: forums.filter((f) => f.circle_id === null) },
+  { key: "mine", title: "My circles", items: forums.filter((f) => f.circle_id !== null && f.my_role !== null) },
+  { key: "others", title: "Other circles", items: forums.filter((f) => f.circle_id !== null && f.my_role === null) },
+].filter((g) => g.items.length > 0);
+
+const when = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" }) : "";
+---
+<Base title="Connect · Forums" active="connect" user={user}>
+  <h1>Connect</h1>
+  <p class="lede">Discussion boards for circles and the whole alliance. Start a thread, reply, and keep conversations in one place.</p>
+  <ConnectSubnav active="forums" />
+
+  <div class="forums-head">
+    <h2>Forums</h2>
+    {canCreate && (
+      <button type="button" class="btn btn--primary" data-open-forum-create>+ New forum</button>
+    )}
+  </div>
+  {!canCreate && <p class="meta">Join a circle to start a forum for it.</p>}
+
+  {groups.length === 0 ? (
+    <p class="note" data-forums-empty>No forums yet.{canCreate && " Start the first one with “New forum”."}</p>
+  ) : (
+    groups.map((g) => (
+      <section class="forum-group" aria-labelledby={`forums-${g.key}`} data-forum-group={g.key}>
+        <h3 id={`forums-${g.key}`}>{g.title}</h3>
+        <ul class="forum-list">
+          {g.items.map((f) => (
+            <li class:list={["forum-card", { "forum-card--archived": !!f.archived_at }]} data-forum-card={f.id}>
+              <a class="forum-card__title" href={`/stewards/forums/${f.id}`}>
+                <CommonsIcon name="forum" size={18} /> {f.title}
+              </a>
+              {f.description && <p class="forum-card__desc">{f.description}</p>}
+              <p class="forum-card__meta">
+                {f.circle_name ? (
+                  <a class="forum-card__circle" href={`/stewards/circles/${f.circle_slug}`}>{f.circle_name}</a>
+                ) : (
+                  <span class="forum-card__circle">Whole alliance</span>
+                )}
+                <span>{FORUM_VISIBILITY_LABELS[f.visibility]}</span>
+                <span>{f.thread_count} thread{f.thread_count === 1 ? "" : "s"} · {f.post_count} post{f.post_count === 1 ? "" : "s"}</span>
+                {f.last_post_at && <span>Last activity {when(f.last_post_at)}</span>}
+                {f.archived_at && <span class="badge badge--pending">Archived</span>}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))
+  )}
+
+  {canCreate && <ForumCreateDialog circles={creatable} allowAlliance={isAdmin} />}
+</Base>

@@ -335,6 +335,8 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
             </div>
             {e.kind === "soon" ? (
               <p class="soon">Coming soon (roadmap {e.comingIn}). It shows on the circle page as “Coming soon” until then.</p>
+            ) : e.kind === "forum" ? (
+              <p class="soon">Forums and outside group chat links are added in the Forum section of the <a href={`/stewards/circles/${circle.slug}#el-forum`}>circle page</a>.</p>
             ) : (
               <form class="stack element-form" data-element-form={e.key} data-kind={e.kind}>
                 {e.kind === "welcome" && (

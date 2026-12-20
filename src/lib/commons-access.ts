@@ -57,3 +57,19 @@ export async function readJson(request: Request): Promise<Record<string, unknown
 
 export const notFound = () => Response.json({ error: "Not found." }, { status: 404 });
 export const forbidden = (error = "You can't do that here.") => Response.json({ error }, { status: 403 });
+
+/**
+ * Roadmap 9.2: may this person connect the item to a forum (or disconnect it)? The same people who
+ * can edit it: its circle's members for built-in items, its author, the circle's named roles and admins.
+ */
+export function canConnectResourceToForum(
+  row: Pick<CommonsResourceRow, "status" | "is_folder" | "core_key" | "created_by">,
+  access: Pick<CommonsAccess, "canView" | "canReview"> & { user: { id: number } },
+): boolean {
+  return (
+    access.canView &&
+    row.status === "approved" &&
+    !row.is_folder &&
+    (!!row.core_key || row.created_by === access.user.id || access.canReview)
+  );
+}

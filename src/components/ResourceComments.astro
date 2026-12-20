@@ -14,9 +14,22 @@ interface Props {
   viewerId: number;
   /** The circle's named roles and admins can delete any comment here. */
   canModerate: boolean;
+  /**
+   * Roadmap 9.2 (Q9.5): every forum or thread this item is connected to. canOpen is false when the
+   * viewer can't open that forum (then only its name shows, with no link).
+   */
+  connections?: { forumId: number; forumTitle: string; threadId: number | null; threadTitle: string | null; canOpen: boolean }[];
+  /** People who can edit the item can connect it to these forums or threads, and remove connections. */
+  forumOptions?: { id: number; title: string; circle_name: string | null; threads: { id: number; title: string }[] }[] | null;
 }
 
-const { resourceId, comments, stewards, viewerId, canModerate } = Astro.props;
+const { resourceId, comments, stewards, viewerId, canModerate, connections = [], forumOptions = null } = Astro.props;
+const linkHref = (c: { forumId: number; threadId: number | null }) =>
+  c.threadId ? `/stewards/forums/thread/${c.threadId}` : `/stewards/forums/${c.forumId}`;
+const keyOf = (forumId: number, threadId: number | null) => (threadId ? `t:${forumId}:${threadId}` : `f:${forumId}`);
+const taken = new Set(connections.map((c) => keyOf(c.forumId, c.threadId)));
+const openable = connections.filter((c) => c.canOpen);
+const canChange = forumOptions !== null;
 
 type Part = { text: string; mention?: boolean };
 /** Split a comment into plain text and the "@Name" mentions it really contains. */
@@ -40,11 +53,73 @@ const when = (iso: string) =>
 <section class="comments" id="comments" aria-labelledby="comments-h">
   <div class="comments__head">
     <h2 id="comments-h"><CommonsIcon name="comment" size={20} /> Comments{comments.length > 0 && <span class="comments__count"> ({comments.length})</span>}</h2>
-    <button type="button" class="btn btn--quiet discussion-btn" disabled aria-describedby="discussion-soon">
-      <CommonsIcon name="forum" size={16} /> Discussion
-      <span class="soon" id="discussion-soon">Coming soon</span>
-    </button>
+    {openable.length === 1 && (
+      <a class="btn btn--quiet discussion-btn" href={linkHref(openable[0])} data-discussion-link>
+        <CommonsIcon name="forum" size={16} /> Discussion
+      </a>
+    )}
   </div>
+  {connections.length === 0 ? (
+    <p class="meta connected-forum" data-no-forum>Not connected to a forum yet.</p>
+  ) : (
+    <div class="connected-forums" data-connected-forums>
+      <p class="connected-forum"><CommonsIcon name="forum" size={16} /> <span>Connected to:</span></p>
+      <ul>
+        {connections.map((c) => (
+          <li data-connected-forum={keyOf(c.forumId, c.threadId)}>
+            {c.threadId ? "Thread " : "Forum "}
+            {c.canOpen ? (
+              <a href={linkHref(c)}>{c.threadId ? c.threadTitle : c.forumTitle}</a>
+            ) : (
+              <strong>{c.threadId ? c.threadTitle : c.forumTitle}</strong>
+            )}
+            {c.threadId && (
+              <span class="meta"> in {c.canOpen ? <a href={`/stewards/forums/${c.forumId}`}>{c.forumTitle}</a> : c.forumTitle}</span>
+            )}
+            {!c.canOpen && <span class="meta"> (a forum you can’t open)</span>}
+            {canChange && (
+              <button
+                type="button"
+                class="link-btn"
+                data-remove-connection
+                data-forum={c.forumId}
+                data-thread={c.threadId ?? ""}
+                aria-label={`Remove the connection to ${c.threadId ? c.threadTitle : c.forumTitle}`}
+              >Remove</button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )}
+  {forumOptions && (
+    <details class="connect-forum" data-connect-forum data-resource-id={resourceId}>
+      <summary>{connections.length ? "Connect to another forum or thread" : "Connect to a forum"}</summary>
+      {forumOptions.length === 0 ? (
+        <p class="meta">This circle has no forums yet. Start one from its circle page or Connect → Forums.</p>
+      ) : (
+        <form class="connect-forum__form" data-connect-forum-form data-resource-id={resourceId}>
+          <label>
+            Forum or thread
+            <select name="target" required>
+              <option value="">Choose…</option>
+              {forumOptions.map((f) => (
+                <optgroup label={`${f.title}${f.circle_name ? "" : " (whole alliance)"}`}>
+                  <option value={keyOf(f.id, null)} disabled={taken.has(keyOf(f.id, null))}>{f.title}: the whole forum</option>
+                  {f.threads.map((t) => (
+                    <option value={keyOf(f.id, t.id)} disabled={taken.has(keyOf(f.id, t.id))}>Thread: {t.title}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <button type="submit" class="btn btn--quiet">Connect</button>
+          <p class="meta">An item can be connected to several forums and threads.</p>
+          <p role="status" class="form-error" data-connect-forum-status></p>
+        </form>
+      )}
+    </details>
+  )}
 
   {comments.length === 0 ? (
     <p class="note">No comments yet. Ask a question, suggest an edit or tag someone with @.</p>
@@ -218,6 +293,46 @@ const when = (iso: string) =>
       const json = await res.json().catch(() => ({}));
       alert(json.error || "Something went wrong.");
       b.disabled = false;
+    }),
+  );
+</script>
+
+<script>
+  // Connect this item to forums or threads, or remove a connection (Roadmap 9.2, Q9.5).
+  const send = (payload: Record<string, unknown>) =>
+    fetch("/api/forums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const resourceIdOf = () => Number(document.querySelector<HTMLElement>("[data-connect-forum]")?.dataset.resourceId);
+  document.querySelectorAll<HTMLFormElement>("[data-connect-forum-form]").forEach((form) =>
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const out = form.querySelector<HTMLElement>("[data-connect-forum-status]")!;
+      const [kind, forumId, threadId] = String(new FormData(form).get("target") ?? "").split(":");
+      if (!kind) return;
+      const res = await send({
+        action: "connect_resource",
+        resourceId: Number(form.dataset.resourceId),
+        forumId: Number(forumId),
+        threadId: kind === "t" ? Number(threadId) : null,
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        out.textContent = result.error ?? "Couldn’t save. Please try again.";
+        return;
+      }
+      window.location.reload();
+    }),
+  );
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-connection]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await send({
+        action: "disconnect_resource",
+        resourceId: resourceIdOf(),
+        forumId: Number(btn.dataset.forum),
+        threadId: btn.dataset.thread ? Number(btn.dataset.thread) : null,
+      });
+      if (res.ok) window.location.reload();
+      else btn.disabled = false;
     }),
   );
 </script>

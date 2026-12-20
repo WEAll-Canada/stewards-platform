@@ -15,8 +15,19 @@ import {
   uploadTypeFor,
   visibilityLabel,
 } from "../../../lib/commons";
-import { canSeeResource, circleAccess } from "../../../lib/commons-access";
-import { getCommonsResource, getCoreResource, listCommonsComments, listCommonsResources, listMentionableStewards } from "../../../lib/db";
+import { canConnectResourceToForum, canSeeResource, circleAccess } from "../../../lib/commons-access";
+import {
+  getCircleRole,
+  getCommonsResource,
+  getCoreResource,
+  listCommonsComments,
+  listCommonsResources,
+  listForumThreadTitles,
+  listForumsForResource,
+  listMentionableStewards,
+  listResourceForumLinks,
+} from "../../../lib/db";
+import { forumAccess } from "../../../lib/forums";
 import { MEETING_TYPES } from "../../../lib/meeting-notes";
 import { agendaHref, decisionsHref } from "../../../lib/agenda";
 import "../../../styles/commons.css";
@@ -49,6 +60,21 @@ const canEdit = isMember && r.status !== "merged" && (isCore || isOwner || canRe
 const canRename = !isCore || canReview;
 const canDelete = !isCore && (isOwner || canReview);
 const canChangePrivacy = !isFolder && (!isCore || canReview);
+// Roadmap 9.2 (Q9.5): every forum or thread this item is connected to, and the boards and threads the
+// people who can edit it may connect it to (the circle's forums and the whole alliance's).
+const connections = [];
+for (const l of await listResourceForumLinks(r.id)) {
+  const canOpen = forumAccess(
+    { circle_id: l.forum_circle_id, visibility: l.forum_visibility, created_by: l.forum_created_by, archived_at: null },
+    { id: user.id, isAdmin, circleRole: l.forum_circle_id ? await getCircleRole(l.forum_circle_id, user.id) : null },
+  ).canView;
+  connections.push({ forumId: l.forum_id, forumTitle: l.forum_title, threadId: l.thread_id, threadTitle: l.thread_title, canOpen });
+}
+const connectable = !isFolder && canConnectResourceToForum(r, access) ? await listForumsForResource(r.circle_id) : null;
+const threadTitles = connectable ? await listForumThreadTitles(connectable.map((f) => f.id)) : [];
+const forumOptions = connectable
+  ? connectable.map((f) => ({ ...f, threads: threadTitles.filter((t) => t.forum_id === f.id) }))
+  : null;
 const tags = parseTags(r.tags);
 const fmt = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
 const top = `/stewards/commons?circle=${circle.slug}`;
@@ -283,7 +309,15 @@ const circleTags = canEdit
       </details>
     )}
     {!isFolder && (
-      <ResourceComments resourceId={r.id} comments={comments} stewards={stewards} viewerId={user.id} canModerate={canReview} />
+      <ResourceComments
+        resourceId={r.id}
+        comments={comments}
+        stewards={stewards}
+        viewerId={user.id}
+        canModerate={canReview}
+        connections={connections}
+        forumOptions={forumOptions}
+      />
     )}
   </article>
 

@@ -23,6 +23,11 @@ interface Props {
 
 const { resource: r, canReview = false, folderHref, childCount = 0, showCircle = false, location = "", inMeetingNotes = false, hidden = false } = Astro.props;
 const pending = r.status === "pending";
+// Roadmap 9.2: a Discussion link when the item is connected to a forum. Members-only boards are
+// linked only where the viewer is likely a member (members-only items, or a named role/admin).
+// With several connections (Q9.5) the link opens the item, which lists them all.
+const showDiscussion =
+  r.forum_link_count > 1 || (!!r.forum_id && !!r.forum_title && (r.forum_visibility === "stewards" || r.visibility === "circle" || canReview));
 const isCore = !!r.core_key;
 const isFolder = !!r.is_folder;
 const external = r.kind === "link" && !pending && !isFolder;
@@ -120,9 +125,17 @@ const pinned = !!r.pinned_at && !pending;
           {r.comment_count > 0 ? r.comment_count : "Comment"}
           <span class="sr-only">{r.comment_count > 0 ? ` comment${r.comment_count === 1 ? "" : "s"} on “${r.title}”` : ` on “${r.title}”`}</span>
         </a>
-        <span class="card__discussion tip tip--start" data-tip="Discussion boards are coming soon" aria-disabled="true">
-          <CommonsIcon name="forum" size={14} /> Discussion <span class="sr-only">(coming soon)</span>
-        </span>
+        {showDiscussion && (
+          r.forum_link_count > 1 ? (
+            <a class="card__discussion tip tip--start" href={`/stewards/commons/${r.id}#comments`} data-tip={`Connected to ${r.forum_link_count} forums and threads`} data-card-discussion>
+              <CommonsIcon name="forum" size={14} /> Discussion ({r.forum_link_count})<span class="sr-only"> places for “{r.title}”</span>
+            </a>
+          ) : (
+            <a class="card__discussion tip tip--start" href={r.forum_thread_id && r.forum_thread_title ? `/stewards/forums/thread/${r.forum_thread_id}` : `/stewards/forums/${r.forum_id}`} data-tip={r.forum_thread_title ? `Discuss in “${r.forum_thread_title}”` : `Discuss in “${r.forum_title}”`} data-card-discussion>
+              <CommonsIcon name="forum" size={14} /> Discussion<span class="sr-only"> about “{r.title}” in {r.forum_thread_title ?? r.forum_title}</span>
+            </a>
+          )
+        )}
       </p>
     )}
   </div>

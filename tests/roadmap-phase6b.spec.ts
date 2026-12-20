@@ -61,12 +61,13 @@ test("6.6 / Q6.8: comments with @mentions notify the people mentioned", async ({
   expect(res.status()).toBe(200);
   owenComment = (await res.json()).id;
 
-  // The comment shows on the page, with the mentions highlighted and the Discussion placeholder.
+  // The comment shows on the page, with the mentions highlighted. (The Discussion button was a
+  // "Coming soon" placeholder until Phase 9a connected Commons items to forums.)
   const html = await page(request, owen, `/stewards/commons/${circleOnly}`);
   expect(html).toContain(`id="comment-${owenComment}"`);
   expect(html).toContain('<span class="mention">@Platform Admin</span>');
   expect(html).toContain('<span class="mention">@Alex Steward</span>');
-  expect(html).toContain("Coming soon");
+  expect(html).not.toContain("Discussion boards are coming soon");
 
   // The admin's notice links to the comment; Alex's says he can't open it and hides the title.
   const adminDash = await page(request, admin, "/stewards/dashboard");
