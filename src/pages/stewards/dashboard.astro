@@ -19,7 +19,11 @@ import {
   listAgendaSuggestionsToApprove,
   listCommonsReviewsFor,
   listRecentForumThreadsFor,
+  countPendingFaqSuggestions,
+  getOnboardingFacts,
 } from "../../lib/db";
+import MeetSuggestions from "../../components/MeetSuggestions.astro";
+import { onboardingHidden, onboardingSteps } from "../../lib/onboarding";
 import { NAMED_ROLE_LABELS, formatTermDate } from "../../lib/circle-roles";
 import { isToday, isUpcoming } from "../../lib/events";
 import { DASHBOARD_PANELS, panelInfo, type PanelKey } from "../../lib/dashboard-panels";
@@ -63,6 +67,8 @@ const pendingPods = wantAssigned && isAdmin ? await countPendingPods() : 0;
 const commonsReviews = wantAssigned ? await listCommonsReviewsFor(viewer) : [];
 const waitingPolls = wantAssigned || shows("polls") ? await listPollsWaitingFor(user.id) : [];
 const agendaToApprove = wantAssigned || shows("agenda") ? await listAgendaSuggestionsToApprove(viewer) : [];
+// 14.2 (Q14.1): suggested FAQ answers wait for an admin.
+const faqSuggestions = wantAssigned && isAdmin ? await countPendingFaqSuggestions() : 0;
 const pendingApplications = dash?.pendingApplications ?? 0;
 const pendingCircleJoins = dash?.pendingCircleJoins ?? 0;
 const assignedCount =
@@ -76,6 +82,7 @@ const assignedCount =
   endedTerms.length +
   waitingPolls.length +
   agendaToApprove.length +
+  faqSuggestions +
   commonsReviews.reduce((n, r) => n + r.waiting, 0);
 
 // Upcoming events. Paused and cancelled events (Q5.11) stay on the Events page but not here.
@@ -106,6 +113,14 @@ const shortDate = (iso: string) => {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const circleVariant = (token: string | null | undefined) => token || "sky";
 const layoutJson = JSON.stringify(layout);
+
+// 14.1 (Q14.3): the "Getting started" checklist, until the steward hides it.
+const onboardingFacts = await getOnboardingFacts(user.id);
+const checklistHidden = onboardingHidden(onboardingFacts);
+const checklist = onboardingSteps(onboardingFacts);
+const checklistDone = checklist.filter((s) => s.done).length;
+// Collapsed, the timeline shows only the next step to do; "Show all steps" opens every node.
+const nextStep = checklist.find((s) => !s.done) ?? null;
 ---
 <Base title="Dashboard" active="dashboard" user={user}>
   <header class="dash-intro">
@@ -154,12 +169,67 @@ const layoutJson = JSON.stringify(layout);
         );
       })}
     </ul>
+    {checklistHidden && (
+      <p class="dash-tray__checklist">
+        <button type="button" class="link-button" data-onboarding-act="show">Show the Getting started checklist again</button>
+      </p>
+    )}
     <p class="dash-tray__none" data-dash-none-hidden hidden={layout.some((l) => l.hidden)}>Every panel is showing.</p>
     <p class="dash-tray__reset">
       <button type="button" class="link-button" data-dash-reset>Reset to the standard layout</button>
       <span class="dash-tray__status" data-dash-status role="status" aria-live="polite"></span>
     </p>
   </section>
+
+  {!checklistHidden && (
+    <section class="onboarding" data-onboarding aria-labelledby="onboarding-heading">
+      <div class="onboarding__head">
+        <h2 id="onboarding-heading">
+          {checklistDone === checklist.length ? "You’re all set" : "Getting started"}
+        </h2>
+        <p class="onboarding__count" data-onboarding-count>{checklistDone} of {checklist.length} done</p>
+        <button type="button" class="btn btn--quiet onboarding__hide" data-onboarding-act="hide">
+          {checklistDone === checklist.length ? "Hide checklist" : "Hide for now"}
+        </button>
+      </div>
+      <ol class="timeline" id="onboarding-timeline" data-onboarding-timeline data-expanded="false">
+        {checklist.map((step, i) => {
+          const isNext = step.key === nextStep?.key;
+          return (
+            <li
+              class:list={["timeline__node", { "is-done": step.done, "is-next": isNext }]}
+              data-onboarding-step={step.key}
+              data-done={step.done ? "1" : "0"}
+              aria-current={isNext ? "step" : undefined}
+            >
+              <span class="timeline__dot" aria-hidden="true">{step.done ? "✓" : i + 1}</span>
+              <span class="timeline__body">
+                {isNext && <span class="timeline__next">Next up<span class="timeline__count"> · step {i + 1} of {checklist.length}</span></span>}
+                <a class="timeline__label" href={step.href}>{step.label}</a>
+                <span class="onboarding__sr">{step.done ? " (done)" : " (to do)"}</span>
+                <span class="timeline__hint">{step.hint}</span>
+                {isNext && <a class="btn btn--primary timeline__go" href={step.href}>Go</a>}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      <button
+        type="button"
+        class="timeline__toggle"
+        data-timeline-toggle
+        aria-controls="onboarding-timeline"
+        aria-expanded="false"
+        hidden={!nextStep}
+      >
+        Show all steps
+      </button>
+      <p class="onboarding__meet">
+        Want to meet people? <a href="/stewards/connect#meet">See stewards and pods who share your interests</a>.
+      </p>
+      <p class="onboarding__status" role="status" data-onboarding-status></p>
+    </section>
+  )}
 
   <div class:list={["dash-layout", "dash-panels", { "is-customizing": customizing }]} data-dash-panels data-layout={layoutJson}>
     {visible.length === 0 && (
@@ -269,6 +339,12 @@ const layoutJson = JSON.stringify(layout);
                       <a href={`/stewards/circles/${agendaToApprove[0].circle_slug}/agenda#suggested-heading`}>Review →</a>
                     </li>
                   )}
+                  {faqSuggestions > 0 && (
+                    <li data-assigned-faq>
+                      {faqSuggestions === 1 ? "A suggested FAQ answer is" : `${faqSuggestions} suggested FAQ answers are`} waiting for your approval.{" "}
+                      <a href="/stewards/faq#suggestions">Review →</a>
+                    </li>
+                  )}
                   {commonsReviews.map((r) => (
                     <li data-assigned-commons={r.circle_slug}>
                       {r.waiting === 1 ? "A Commons item" : `${r.waiting} Commons items`} in <strong>{r.circle_name}</strong>{" "}
@@ -372,6 +448,13 @@ const layoutJson = JSON.stringify(layout);
             )
           )}
 
+          {p.key === "meet" && (
+            <>
+              <p class="dpanel__sub">Stewards who share your interests, for a buddy call</p>
+              <MeetSuggestions viewer={viewer} limit={p.size === "wide" ? 6 : 3} />
+            </>
+          )}
+
           {p.key === "reminders" && (
             reminders.items.length === 0 ? (
               <p class="feed-empty">
@@ -454,9 +537,278 @@ const layoutJson = JSON.stringify(layout);
       );
     })}
   </div>
+
+  <script is:inline>
+    // 14.1: open or close the timeline (remembered in this browser).
+    (() => {
+      const list = document.querySelector("[data-onboarding-timeline]");
+      const toggle = document.querySelector("[data-timeline-toggle]");
+      if (!list || !toggle) return;
+      const set = (open) => {
+        list.setAttribute("data-expanded", open ? "true" : "false");
+        toggle.setAttribute("aria-expanded", open ? "true" : "false");
+        toggle.textContent = open ? "Show next step only" : "Show all steps";
+      };
+      try { set(localStorage.getItem("onboarding-timeline") === "open"); } catch {}
+      toggle.addEventListener("click", () => {
+        const open = list.getAttribute("data-expanded") !== "true";
+        set(open);
+        try { localStorage.setItem("onboarding-timeline", open ? "open" : "closed"); } catch {}
+      });
+    })();
+
+    // 14.1: hide or show the Getting started checklist. Inline so it works as soon as it's on the page.
+    document.addEventListener("click", async (event) => {
+      const btn = event.target instanceof Element ? event.target.closest("[data-onboarding-act]") : null;
+      if (!btn) return;
+      const status = document.querySelector("[data-onboarding-status]");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/onboarding", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: btn.getAttribute("data-onboarding-act") }),
+        });
+        if (res.ok) {
+          location.reload();
+          return;
+        }
+        if (status) status.textContent = "Couldn’t save that. Please try again.";
+      } catch {
+        if (status) status.textContent = "Couldn’t save that. Check your connection and try again.";
+      }
+      btn.disabled = false;
+    });
+  </script>
 </Base>
 
 <style>
+  /* 14.1 Getting started checklist */
+  .onboarding {
+    border: 2px solid var(--color-ink);
+    border-radius: var(--radius-md);
+    padding: var(--space-4) var(--space-5);
+    margin-bottom: var(--space-6);
+    background: var(--color-surface);
+  }
+
+  .onboarding__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .onboarding__head h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .onboarding__count {
+    margin: 0;
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .onboarding__hide {
+    margin-left: auto;
+  }
+
+  /* Timeline: nodes joined by a line. Collapsed, only the next-up node shows. */
+  .timeline {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    position: relative;
+  }
+
+  .timeline::before {
+    content: "";
+    position: absolute;
+    top: 1rem;
+    left: 10%;
+    right: 10%;
+    height: 3px;
+    background: var(--color-surface-subtle);
+  }
+
+  .timeline__node {
+    position: relative;
+    display: grid;
+    align-content: start;
+    justify-items: center;
+    text-align: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+  }
+
+  .timeline__dot {
+    position: relative;
+    z-index: 1;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    border: 2px solid var(--color-ink);
+    background: var(--color-surface);
+    display: grid;
+    place-items: center;
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .timeline__node.is-done .timeline__dot {
+    background: var(--color-success);
+    border-color: var(--color-success);
+    color: var(--color-surface);
+  }
+
+  .timeline__node.is-next .timeline__dot {
+    background: var(--color-yellow);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-yellow) 35%, transparent);
+  }
+
+  .timeline__body {
+    display: grid;
+    align-content: start;
+    gap: 0.2rem;
+    justify-items: center;
+  }
+
+  .timeline__label {
+    font-weight: 700;
+  }
+
+  .timeline__node.is-done .timeline__label {
+    color: var(--color-muted);
+  }
+
+  .timeline__hint,
+  .timeline__next {
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .timeline__next {
+    font-weight: 700;
+    color: var(--color-ink);
+  }
+
+  .timeline[data-expanded="true"] .timeline__count {
+    display: none;
+  }
+
+  .timeline__go {
+    margin-top: var(--space-1);
+  }
+
+  /* Collapsed: just the next-up node, laid out across the panel. */
+  .timeline[data-expanded="false"] {
+    grid-template-columns: 1fr;
+  }
+
+  .timeline[data-expanded="false"]::before {
+    display: none;
+  }
+
+  .timeline[data-expanded="false"] .timeline__node:not(.is-next) {
+    display: none;
+  }
+
+  .timeline[data-expanded="false"] .timeline__node.is-next {
+    grid-template-columns: auto 1fr;
+    justify-items: start;
+    text-align: left;
+    align-items: start;
+    gap: var(--space-3);
+    padding: 0;
+  }
+
+  .timeline[data-expanded="false"] .timeline__body {
+    justify-items: start;
+  }
+
+  /* With everything done there's no next step: show the whole timeline. */
+  .timeline[data-expanded="false"]:not(:has(.is-next)) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .timeline[data-expanded="false"]:not(:has(.is-next))::before {
+    display: block;
+  }
+
+  .timeline[data-expanded="false"]:not(:has(.is-next)) .timeline__node {
+    display: grid;
+  }
+
+  .timeline__toggle {
+    margin-top: var(--space-3);
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .timeline__toggle[hidden] {
+    display: none;
+  }
+
+  /* Phones: the open timeline runs top to bottom. */
+  @media (max-width: 40rem) {
+    .timeline[data-expanded="true"] {
+      grid-template-columns: 1fr;
+      gap: var(--space-4);
+    }
+
+    .timeline[data-expanded="true"]::before {
+      top: 1rem;
+      bottom: 1rem;
+      left: calc(1rem - 1px);
+      right: auto;
+      width: 3px;
+      height: auto;
+    }
+
+    .timeline[data-expanded="true"] .timeline__node {
+      grid-template-columns: auto 1fr;
+      justify-items: start;
+      text-align: left;
+      padding: 0;
+      gap: var(--space-3);
+    }
+
+    .timeline[data-expanded="true"] .timeline__body {
+      justify-items: start;
+    }
+  }
+
+  .onboarding__meet {
+    margin: var(--space-4) 0 0;
+    font-size: var(--text-sm);
+  }
+
+  .onboarding__status:empty {
+    display: none;
+  }
+
+  .onboarding__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .dash-tray__checklist {
+    margin: var(--space-3) 0 0;
+  }
+
   .dash-intro {
     display: flex;
     flex-wrap: wrap;

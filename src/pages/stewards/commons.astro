@@ -51,6 +51,11 @@ const folderId = Number(Astro.url.searchParams.get("folder")) || null;
           <span>Search</span>
         </button>
       )}
+      {/* Roadmap Q14.5: the FAQ stays its own page, linked from the Commons. */}
+      <a class="tool-btn tip tip--end" href="/stewards/faq" data-tip="Common questions about the platform (stewards can suggest edits)" data-commons-faq>
+        <CommonsIcon name="list" size={18} />
+        <span>FAQ</span>
+      </a>
       <a
         class="tool-btn tip tip--end"
         href={PUBLIC_RESOURCES_URL}

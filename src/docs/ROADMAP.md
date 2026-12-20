@@ -68,7 +68,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 11 | Alliance email, next stage (operator-dependent) | ☐ not started |
 | 12 | AI features: cross-circle topics, knowledge graph, search, email highlights (operator-dependent) | ☐ not started |
 | 13 | Admin monitoring, security, ToR, undo | ☐ not started |
-| 14 | Onboarding, FAQ editing, ways to meet, fundraising | ☐ not started |
+| 14 | Onboarding, FAQ editing, ways to meet, fundraising | ✅ built 2026-12-20 (14.1–14.3, Q14.1, Q14.3–Q14.5; 14.4 fundraising stays parked; timeline view Q14.6), staging yes |
 
 Status values: ☐ not started · 🔄 in progress (note the item) · ⏸ waiting on operator · ✅ done (date, staging yes/no).
 
@@ -414,10 +414,10 @@ Prerequisite: an AI binding (for example Workers AI) in `wrangler.jsonc`, alread
 
 ### Phase 14: Onboarding, FAQ editing, ways to meet, fundraising
 
-- [ ] **14.1 Guided onboarding** for new members after activation: a short checklist (complete profile, set preferences, explore circles, join a pod, read the joining guide).
-- [ ] **14.2 FAQ editable by stewards:** stewards can suggest edits to existing answers. Admins approve (or edits go live straight away: ❓Q14.1). Optionally merge the FAQ into the Commons as a resource hub.
-- [ ] **14.3 More ways to meet:** "buddy call" suggestions for people with shared interests (uses `src/lib/matching.ts`). Possibly done through pods (Phase 5).
-- [ ] **14.4 Fundraising:** parked. ❓Q14.2 when it comes up (a circle with its own tools; no banking integration).
+- [x] **14.1 Guided onboarding** for new members after activation: a short checklist (complete profile, set preferences, explore circles, join a pod, read the joining guide).
+- [x] **14.2 FAQ editable by stewards:** stewards can suggest edits to existing answers. Admins approve (or edits go live straight away: ❓Q14.1). Optionally merge the FAQ into the Commons as a resource hub.
+- [x] **14.3 More ways to meet:** "buddy call" suggestions for people with shared interests (uses `src/lib/matching.ts`). Possibly done through pods (Phase 5).
+- [ ] **14.4 Fundraising:** parked (left parked 2026-12-20; nothing built). ❓Q14.2 when it comes up (a circle with its own tools; no banking integration).
 
 ---
 
@@ -530,3 +530,8 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-20 · Q10.1 · A new steward's dashboard starts with three panels: Assigned items, Alliance updates and Upcoming events. Every other panel (Circle updates, Messages, Forums, Polls waiting for me, Agenda items to approve, Reminders) starts hidden and can be turned on.
 - 2026-12-20 · Q10.2 · Panels can be moved, hidden, and switched between narrow (half width) and wide (full width). The layout is saved per person.
 - 2026-12-20 · Q10.3 · The old "Circle notifications" box moves into the Assigned items panel, and Reminders becomes a panel of its own that can be moved or hidden like the rest. (Admins' "Needs attention" also goes into Assigned items.)
+- 2026-12-20 · Q14.1 · FAQ edit suggestions from stewards wait for an admin to approve them (shown in admins' Assigned items); the old answer stays up until then. Admins' own edits go live straight away.
+- 2026-12-20 · Q14.3 · The getting-started checklist is a "Getting started" panel at the top of the Dashboard. Items tick themselves off as the steward does them; it can be hidden once done or skipped.
+- 2026-12-20 · Q14.4 · Buddy calls: a "People you might like to meet" panel suggests a few stewards with shared interests (with the reason) and a Message button with a ready-made invitation to a call, plus open pods that match their interests.
+- 2026-12-20 · Q14.5 · The FAQ stays its own page, with a link to it from the Commons (no merge).
+- 2026-12-20 · Q14.6 (Rebecca, after seeing 14.1) · The Getting started steps show as nodes along a timeline. By default only the next step to do shows (with a Go button); "Show all steps" opens the whole timeline (remembered in that browser). On phones the open timeline runs top to bottom.

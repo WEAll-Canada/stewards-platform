@@ -1,4 +1,5 @@
 ---
+import { markOnboardingStep } from "../../lib/db";
 import Base from "../../layouts/Base.astro";
 import OrgAffiliationsField from "../../components/OrgAffiliationsField.astro";
 import OrgCreateDialog from "../../components/OrgCreateDialog.astro";
@@ -32,6 +33,8 @@ if (!profile) return Astro.redirect("/stewards/dashboard");
 const selectedInterests = new Set((profile.interests || "").split("|").filter(Boolean));
 const tabParam = Astro.url.searchParams.get("tab");
 const activeTab = tabParam === "settings" ? "settings" : "profile";
+// 14.1: "Set your preferences" on the Getting started checklist.
+if (activeTab === "settings") await markOnboardingStep(user.id, "settings");
 const previewSrc = resolveAvatarSrc(profile.avatar_url, profile.display_name);
 const sectors = withFallbackLabels(await getSurveyLabels("sector"), SECTORS);
 const interests = withFallbackLabels(await getSurveyLabels("interest"), INTERESTS);

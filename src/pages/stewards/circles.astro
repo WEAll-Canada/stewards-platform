@@ -1,4 +1,5 @@
 ---
+import { markOnboardingStep } from "../../lib/db";
 import Base from "../../layouts/Base.astro";
 import CirclesSubnav from "../../components/CirclesSubnav.astro";
 import WeAllCircle from "../../components/WeAllCircle.astro";
@@ -25,6 +26,8 @@ import {
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
+// 14.1: "Explore the circles" on the Getting started checklist.
+await markOnboardingStep(user.id, "circles");
 
 const isAdmin = hasRole(user, "admin");
 const circles = await listCirclesForUser(user.id);

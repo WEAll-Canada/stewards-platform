@@ -1,0 +1,140 @@
+---
+// Roadmap 14.3 (Q14.4): "People you might like to meet". A few stewards who share the viewer's
+// interests (with the reason) and a Message button that opens the message pop-up with a ready-made
+// invitation to a buddy call, plus open pods that match their interests. Used on the Dashboard's
+// "meet" panel and on the Connect page.
+import PersonName from "./PersonName.astro";
+import { getProfileBundle, listBuddyCandidates, listPodsForUser } from "../lib/db";
+import { buddyInvite, splitInterests, suggestBuddies, suggestPods } from "../lib/matching";
+
+interface Props {
+  viewer: { id: number; isAdmin: boolean };
+  /** How many people to suggest. */
+  limit?: number;
+}
+
+const { viewer, limit = 4 } = Astro.props;
+const profile = await getProfileBundle(viewer.id);
+const interests = splitInterests(profile?.interests ?? "");
+const people = interests.length
+  ? suggestBuddies(
+      await listBuddyCandidates(viewer.id),
+      { id: viewer.id, interests, sector: profile?.sector ?? "", regions: profile?.regions ?? "" },
+      limit,
+    )
+  : [];
+const today = new Date().toISOString().slice(0, 10);
+const pods = interests.length ? suggestPods(await listPodsForUser(viewer), interests, today) : [];
+---
+<div class="meet" data-meet>
+  {interests.length === 0 ? (
+    <p class="meet__empty" data-meet-no-interests>
+      Add your interests to <a href="/stewards/profile">your profile</a> and we’ll suggest stewards and pods
+      that share them.
+    </p>
+  ) : (
+    <>
+      {people.length === 0 ? (
+        <p class="meet__empty">No new suggestions right now. <a href="/stewards/directory?sort=shared">Browse the directory</a>.</p>
+      ) : (
+        <ul class="meet__people">
+          {people.map((p) => (
+            <li data-meet-person={p.id}>
+              <PersonName id={p.id} name={p.display_name} size="sm" />
+              <p class="meet__why">{p.reasons.join(" · ")}</p>
+              <button
+                type="button"
+                class="btn btn--quiet meet__msg"
+                data-buddy-invite={JSON.stringify({
+                  id: p.id,
+                  name: p.display_name,
+                  avatarSrc: `/api/avatar/${p.id}`,
+                  body: buddyInvite(p.display_name, p.shared_interests),
+                })}
+              >
+                Message
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3 class="meet__sub">Pods for your interests</h3>
+      {pods.length === 0 ? (
+        <p class="meet__empty">No open pods match your interests yet. <a href="/stewards/events#pods">See all pods</a> or start one.</p>
+      ) : (
+        <ul class="meet__pods">
+          {pods.map((pod) => (
+            <li data-meet-pod={pod.id}>
+              <a href="/stewards/events#pods"><strong>{pod.name}</strong></a>
+              <span class="meet__why">Matches your interest: {pod.matched_interest}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  )}
+</div>
+
+<script is:inline>
+  // Inline (not bundled) so the button works as soon as it's on the page. The message pop-up
+  // itself (MessagePopup.astro) listens for "message-popup:open".
+  if (!window.__buddyInviteBound) {
+    window.__buddyInviteBound = true;
+    document.addEventListener("click", (event) => {
+      const btn = event.target instanceof Element ? event.target.closest("[data-buddy-invite]") : null;
+      if (!btn) return;
+      try {
+        const detail = JSON.parse(btn.getAttribute("data-buddy-invite") || "{}");
+        document.dispatchEvent(new CustomEvent("message-popup:open", { detail }));
+      } catch {}
+    });
+  }
+</script>
+
+<style>
+  .meet__people,
+  .meet__pods {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .meet__people li {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .meet__people .meet__why {
+    grid-column: 1;
+  }
+
+  .meet__msg {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .meet__pods li {
+    display: grid;
+    gap: 0.1rem;
+  }
+
+  .meet__why {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .meet__sub {
+    font-size: var(--text-base);
+    margin: var(--space-4) 0 var(--space-2);
+  }
+
+  .meet__empty {
+    margin: 0;
+    color: var(--color-muted);
+  }
+</style>

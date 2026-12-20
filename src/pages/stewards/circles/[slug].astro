@@ -1,4 +1,5 @@
 ---
+import { markOnboardingStep } from "../../../lib/db";
 import PersonName from "../../../components/PersonName.astro";
 import Base from "../../../layouts/Base.astro";
 import CircleResources from "../../../components/CircleResources.astro";
@@ -43,6 +44,8 @@ import { MEETING_TYPES, MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS, circleTemp
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
+// 14.1: looking at a circle also ticks "Explore the circles".
+await markOnboardingStep(user.id, "circles");
 
 const slug = Astro.params.slug ?? "";
 const circle = await getCircleBySlug(slug, user.id);

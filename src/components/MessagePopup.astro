@@ -110,13 +110,15 @@
     );
 
     document.addEventListener("message-popup:open", (event) => {
-      const detail = (event as CustomEvent<{ id: number; name: string; avatarSrc?: string }>).detail;
+      // body (optional): a ready-made message to start from, e.g. a buddy call invitation (14.3).
+      const detail = (event as CustomEvent<{ id: number; name: string; avatarSrc?: string; body?: string }>).detail;
       toUserId = Number(detail.id);
       nameEl.textContent = detail.name;
       avatar.src = detail.avatarSrc || "";
       avatar.hidden = !detail.avatarSrc;
       form.hidden = false;
       form.reset();
+      if (detail.body) body.value = String(detail.body).slice(0, 4000);
       body.disabled = false;
       send.disabled = false;
       composeActions.hidden = false;

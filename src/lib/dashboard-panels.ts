@@ -10,7 +10,8 @@ export type PanelKey =
   | "forums"
   | "polls"
   | "agenda"
-  | "reminders";
+  | "reminders"
+  | "meet";
 
 export type PanelSize = "narrow" | "wide";
 
@@ -37,6 +38,8 @@ export const DASHBOARD_PANELS: PanelInfo[] = [
   { key: "polls", label: "Polls waiting for me", hint: "Open polls you haven't answered yet", defaultSize: "narrow", shownByDefault: false },
   { key: "agenda", label: "Agenda items to approve", hint: "Suggested topics in circles where you hold a named role", defaultSize: "narrow", shownByDefault: false },
   { key: "reminders", label: "Reminders", hint: "Event reminders and notices (also in the bell)", defaultSize: "narrow", shownByDefault: false },
+  // Roadmap 14.3 (Q14.4): buddy call suggestions.
+  { key: "meet", label: "People you might like to meet", hint: "Stewards and pods that share your interests, for a buddy call", defaultSize: "narrow", shownByDefault: false },
 ];
 
 const PANEL_BY_KEY = new Map(DASHBOARD_PANELS.map((p) => [p.key, p]));

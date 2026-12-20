@@ -5004,6 +5004,214 @@ export async function upsertFaq(input: {
     .run();
 }
 
+export async function getFaq(id: number): Promise<{ id: number; question: string; answer: string } | null> {
+  return (
+    (await env.DB.prepare(`SELECT id, question, answer FROM faqs WHERE id = ?`)
+      .bind(id)
+      .first<{ id: number; question: string; answer: string }>()) ?? null
+  );
+}
+
+// Roadmap 14.2 (Q14.1): suggested FAQ answers, approved by admins.
+export type FaqSuggestionRow = {
+  id: number;
+  faq_id: number;
+  question: string;
+  current_answer: string;
+  answer: string;
+  note: string;
+  suggested_by: number;
+  suggested_by_name: string;
+  status: "pending" | "approved" | "declined";
+  created_at: string;
+};
+
+const FAQ_SUGGESTION_SELECT = `
+  SELECT s.id, s.faq_id, f.question, f.answer AS current_answer, s.answer, s.note, s.suggested_by,
+         COALESCE(NULLIF(p.display_name, ''), u.email, 'A steward') AS suggested_by_name,
+         s.status, s.created_at
+  FROM faq_suggestions s
+  JOIN faqs f ON f.id = s.faq_id
+  LEFT JOIN users u ON u.id = s.suggested_by
+  LEFT JOIN profiles p ON p.user_id = s.suggested_by`;
+
+/** Waiting suggestions: every one for admins, otherwise only the viewer's own. Oldest first. */
+export async function listPendingFaqSuggestions(viewer: { id: number; isAdmin: boolean }): Promise<FaqSuggestionRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${FAQ_SUGGESTION_SELECT}
+       WHERE s.status = 'pending' AND (?1 = 1 OR s.suggested_by = ?2)
+       ORDER BY s.id ASC`,
+    )
+      .bind(viewer.isAdmin ? 1 : 0, viewer.id)
+      .all<FaqSuggestionRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function countPendingFaqSuggestions(): Promise<number> {
+  try {
+    const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM faq_suggestions WHERE status = 'pending'`).first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function createFaqSuggestion(input: {
+  faqId: number;
+  answer: string;
+  note: string;
+  userId: number;
+}): Promise<number> {
+  // One waiting suggestion per person per question: a new one replaces their earlier one.
+  await env.DB.prepare(
+    `DELETE FROM faq_suggestions WHERE faq_id = ? AND suggested_by = ? AND status = 'pending'`,
+  )
+    .bind(input.faqId, input.userId)
+    .run();
+  const row = await env.DB.prepare(
+    `INSERT INTO faq_suggestions (faq_id, answer, note, suggested_by, created_at)
+     VALUES (?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.faqId, input.answer, input.note, input.userId, nowIso())
+    .first<{ id: number }>();
+  return row?.id ?? 0;
+}
+
+export async function getFaqSuggestion(id: number): Promise<FaqSuggestionRow | null> {
+  return (await env.DB.prepare(`${FAQ_SUGGESTION_SELECT} WHERE s.id = ?`).bind(id).first<FaqSuggestionRow>()) ?? null;
+}
+
+/**
+ * An admin approves (the suggested answer replaces the old one) or declines a waiting suggestion.
+ * The person who suggested it gets a bell notice. Returns false if it was already reviewed.
+ */
+export async function reviewFaqSuggestion(input: {
+  id: number;
+  decision: "approve" | "decline";
+  adminId: number;
+}): Promise<boolean> {
+  const s = await getFaqSuggestion(input.id);
+  if (!s || s.status !== "pending") return false;
+  const now = nowIso();
+  const status = input.decision === "approve" ? "approved" : "declined";
+  const stmts = [
+    env.DB.prepare(
+      `UPDATE faq_suggestions SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'`,
+    ).bind(status, input.adminId, now, s.id),
+  ];
+  if (input.decision === "approve") {
+    stmts.push(
+      env.DB.prepare(`UPDATE faqs SET answer = ?, updated_by = ?, updated_at = ? WHERE id = ?`).bind(
+        s.answer,
+        s.suggested_by,
+        now,
+        s.faq_id,
+      ),
+    );
+  }
+  if (s.suggested_by !== input.adminId) {
+    const message = (
+      input.decision === "approve"
+        ? `Your suggested FAQ answer was approved: “${s.question}”`
+        : `Your suggested FAQ answer wasn’t used this time: “${s.question}”`
+    ).slice(0, 300);
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO notifications (user_id, kind, event_id, message, href) VALUES (?, 'faq', NULL, ?, ?)`,
+      ).bind(s.suggested_by, message, `/stewards/faq#faq-${s.faq_id}`),
+    );
+  }
+  await env.DB.batch(stmts);
+  await logActivity({
+    actorId: input.adminId,
+    action: input.decision === "approve" ? "faq.suggestion_approved" : "faq.suggestion_declined",
+    subjectType: "faq",
+    subjectId: String(s.faq_id),
+    detail: `${input.decision === "approve" ? "Approved" : "Declined"} ${s.suggested_by_name}’s suggested answer for “${s.question}”.`,
+  });
+  return true;
+}
+
+// Roadmap 14.1 (Q14.3): the Dashboard's "Getting started" checklist.
+export type OnboardingFacts = {
+  /** Steps recorded in onboarding_steps (settings, circles, guide, hidden). */
+  steps: Set<string>;
+  hasPhoto: boolean;
+  hasBio: boolean;
+  hasInterests: boolean;
+  inPod: boolean;
+  inCircle: boolean;
+};
+
+export async function getOnboardingFacts(userId: number): Promise<OnboardingFacts> {
+  const [stepsRes, row] = await Promise.all([
+    env.DB.prepare(`SELECT step FROM onboarding_steps WHERE user_id = ?`)
+      .bind(userId)
+      .all<{ step: string }>()
+      .catch(() => ({ results: [] as { step: string }[] })),
+    env.DB.prepare(
+      `SELECT COALESCE(p.avatar_url, '') AS avatar_url,
+              trim(COALESCE(p.bio, '') || COALESCE(p.about, '')) <> '' AS has_bio,
+              trim(COALESCE(p.interests, '')) <> '' AS has_interests,
+              EXISTS (SELECT 1 FROM pod_members m WHERE m.user_id = ?1) AS in_pod,
+              EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = ?1) AS in_circle
+       FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.id = ?1`,
+    )
+      .bind(userId)
+      .first<{ avatar_url: string; has_bio: number; has_interests: number; in_pod: number; in_circle: number }>(),
+  ]);
+  return {
+    steps: new Set(stepsRes.results.map((r) => r.step)),
+    hasPhoto: Boolean(row?.avatar_url),
+    hasBio: Boolean(row?.has_bio),
+    hasInterests: Boolean(row?.has_interests),
+    inPod: Boolean(row?.in_pod),
+    inCircle: Boolean(row?.in_circle),
+  };
+}
+
+/** Record that a steward did a checklist step (visiting a page). Safe to call on every visit. */
+export async function markOnboardingStep(userId: number, step: string): Promise<void> {
+  try {
+    await env.DB.prepare(`INSERT OR IGNORE INTO onboarding_steps (user_id, step, done_at) VALUES (?, ?, ?)`)
+      .bind(userId, step.slice(0, 40), nowIso())
+      .run();
+  } catch {
+    // The checklist must never break the page it's recorded on.
+  }
+}
+
+export async function clearOnboardingStep(userId: number, step: string): Promise<void> {
+  await env.DB.prepare(`DELETE FROM onboarding_steps WHERE user_id = ? AND step = ?`).bind(userId, step).run();
+}
+
+// Roadmap 14.3 (Q14.4): people a steward might like to meet. Active stewards in the directory who
+// accept messages (people, not partner organizations), not the viewer and not people they're
+// already connected with (either way).
+export async function listBuddyCandidates(userId: number): Promise<MatchCandidateRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name, p.bio, p.location, p.partner_org, p.regions, p.sector,
+            p.interests, p.interest_other, p.about, p.avatar_url
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     JOIN preferences pref ON pref.user_id = u.id
+     WHERE u.status = 'active' AND pref.allow_directory = 1 AND pref.allow_messages = 1
+       AND p.visibility != 'private' AND u.id <> ?1
+       AND COALESCE(p.profile_type, 'steward') = 'steward'
+       AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.from_user_id = ?1 AND c.to_user_id = u.id)
+       AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.to_user_id = ?1 AND c.from_user_id = u.id)
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  )
+    .bind(userId)
+    .all<MatchCandidateRow>();
+  return results;
+}
+
 /** Record a steward page view (skip admin routes — Festival excludes admin traffic). */
 export async function recordPageView(path: string, userId: number | null): Promise<void> {
   const clean = path.split("?")[0].slice(0, 200);
