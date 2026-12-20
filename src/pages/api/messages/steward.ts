@@ -7,8 +7,9 @@ import {
   isThreadParticipant,
   userCanMessage,
 } from "../../../lib/db";
+import { emailNotify } from "../../../lib/notify-email";
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, url }) => {
   const user = await currentUser(request);
   if (!user || user.status !== "active") {
     return Response.json({ error: "Sign in required." }, { status: 401 });
@@ -49,6 +50,16 @@ export const POST: APIRoute = async ({ request }) => {
     return Response.json({ error: "Conversation not found." }, { status: 404 });
   }
 
-  await addStewardMessage(threadId, user.id, text);
+  const fromName = user.display_name || "A steward";
+  const others = await addStewardMessage(threadId, user.id, text, fromName);
+  // Optional email (Roadmap 9.5): only for people who turned it on in Settings.
+  await emailNotify({
+    kind: "messages",
+    userIds: others,
+    subject: `New message from ${fromName}`,
+    summary: `${fromName} sent you a message on the WEAll Canada Stewards Platform.`,
+    href: `/stewards/messages?thread=${threadId}`,
+    origin: url.origin,
+  });
   return Response.json({ ok: true, threadId });
 };

@@ -1422,27 +1422,163 @@ export async function isThreadParticipant(threadId: number, userId: number): Pro
   return Boolean(row);
 }
 
-export async function addStewardMessage(threadId: number, fromUserId: number, body: string): Promise<void> {
+/**
+ * Add a message. The sender's copy counts as read; everyone else in the conversation gets one bell
+ * notice (Roadmap 9.5), unless they already have an unread one for this conversation.
+ * Returns the ids of the other people in the conversation (for optional emails).
+ */
+export async function addStewardMessage(
+  threadId: number,
+  fromUserId: number,
+  body: string,
+  fromName = "A steward",
+): Promise<number[]> {
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  await env.DB.prepare(
-    `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at) VALUES (?, ?, ?, ?)`,
+  const href = `/stewards/messages?thread=${threadId}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at) VALUES (?, ?, ?, ?)`,
+    ).bind(threadId, fromUserId, body, now),
+    env.DB.prepare(`UPDATE steward_threads SET last_message_at = ? WHERE id = ?`).bind(now, threadId),
+    env.DB.prepare(
+      `UPDATE steward_thread_participants SET last_read_at = ? WHERE thread_id = ? AND user_id = ?`,
+    ).bind(now, threadId, fromUserId),
+    env.DB.prepare(
+      `INSERT INTO notifications (user_id, kind, event_id, message, href)
+       SELECT tp.user_id, 'message', NULL, ?1, ?2
+       FROM steward_thread_participants tp
+       JOIN users u ON u.id = tp.user_id AND u.status = 'active'
+       WHERE tp.thread_id = ?3 AND tp.user_id <> ?4
+         AND NOT EXISTS (SELECT 1 FROM notifications n
+                         WHERE n.user_id = tp.user_id AND n.read_at IS NULL AND n.kind = 'message' AND n.href = ?2)`,
+    ).bind(`New message from ${fromName}.`.slice(0, 300), href, threadId, fromUserId),
+  ]);
+  const { results } = await env.DB.prepare(
+    `SELECT user_id FROM steward_thread_participants WHERE thread_id = ? AND user_id <> ?`,
   )
-    .bind(threadId, fromUserId, body, now)
+    .bind(threadId, fromUserId)
+    .all<{ user_id: number }>();
+  return results.map((r) => r.user_id);
+}
+
+/** Opening a conversation marks it read, and clears its bell notices. */
+export async function markStewardThreadRead(threadId: number, userId: number): Promise<void> {
+  const now = nowIso();
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE steward_thread_participants SET last_read_at = ? WHERE thread_id = ? AND user_id = ?`,
+    ).bind(now, threadId, userId),
+    env.DB.prepare(
+      `UPDATE notifications SET read_at = ? WHERE user_id = ? AND kind = 'message' AND href = ? AND read_at IS NULL`,
+    ).bind(now, userId, `/stewards/messages?thread=${threadId}`),
+  ]);
+}
+
+/** How many conversations have messages from others the person hasn't opened yet (badges, 9.5). */
+export async function countUnreadMessageThreads(userId: number): Promise<number> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM steward_thread_participants me
+       WHERE me.user_id = ?1 AND EXISTS (
+         SELECT 1 FROM steward_messages m
+         WHERE m.thread_id = me.thread_id AND m.from_user_id <> ?1
+           AND (me.last_read_at IS NULL OR m.created_at > me.last_read_at))`,
+    )
+      .bind(userId)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export type MessageableSteward = { id: number; name: string; avatar_url: string };
+
+/** Active stewards who accept messages, for the "New message" picker (Roadmap 9.3). No emails. */
+export async function listMessageableStewards(exceptUserId: number): Promise<MessageableSteward[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name, COALESCE(p.avatar_url, '') AS avatar_url
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     JOIN preferences pref ON pref.user_id = u.id AND pref.allow_messages = 1
+     WHERE u.status = 'active' AND u.id <> ? AND TRIM(COALESCE(p.display_name, '')) <> ''
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  )
+    .bind(exceptUserId)
+    .all<MessageableSteward>();
+  return results;
+}
+
+// Roadmap 9.5: optional email notifications (Q9.3: off unless the person turns them on).
+export type NotificationSettings = { email_messages: boolean; email_forum_replies: boolean; email_mentions: boolean };
+export type EmailNotifyKind = "messages" | "forum_replies" | "mentions";
+
+export async function getNotificationSettings(userId: number): Promise<NotificationSettings> {
+  const row = await env.DB.prepare(
+    `SELECT email_messages, email_forum_replies, email_mentions FROM notification_settings WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<{ email_messages: number; email_forum_replies: number; email_mentions: number }>();
+  return {
+    email_messages: !!row?.email_messages,
+    email_forum_replies: !!row?.email_forum_replies,
+    email_mentions: !!row?.email_mentions,
+  };
+}
+
+export async function saveNotificationSettings(userId: number, s: NotificationSettings): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO notification_settings (user_id, email_messages, email_forum_replies, email_mentions, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (user_id) DO UPDATE SET email_messages = ?2, email_forum_replies = ?3, email_mentions = ?4, updated_at = ?5`,
+  )
+    .bind(userId, s.email_messages ? 1 : 0, s.email_forum_replies ? 1 : 0, s.email_mentions ? 1 : 0, nowIso())
     .run();
-  await env.DB.prepare(`UPDATE steward_threads SET last_message_at = ? WHERE id = ?`).bind(now, threadId).run();
+}
+
+/** Of the given people, the active ones who asked for this kind of email. */
+export async function listEmailNotifyRecipients(
+  kind: EmailNotifyKind,
+  userIds: number[],
+): Promise<{ id: number; email: string }[]> {
+  const ids = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return [];
+  const column = { messages: "email_messages", forum_replies: "email_forum_replies", mentions: "email_mentions" }[kind];
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email FROM users u
+     JOIN notification_settings ns ON ns.user_id = u.id AND ns.${column} = 1
+     WHERE u.status = 'active' AND TRIM(COALESCE(u.email, '')) <> '' AND u.id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify(ids))
+    .all<{ id: number; email: string }>();
+  return results;
 }
 
 export async function listStewardThreads(userId: number): Promise<
-  { id: number; last_message_at: string; other_name: string; other_avatar: string; preview: string }[]
+  {
+    id: number;
+    last_message_at: string;
+    other_id: number | null;
+    other_name: string;
+    other_avatar: string;
+    preview: string;
+    /** Messages from others since the person last opened this conversation. */
+    unread: number;
+  }[]
 > {
   const { results } = await env.DB.prepare(
     `SELECT t.id, t.last_message_at,
+            (SELECT op.user_id FROM steward_thread_participants op
+             WHERE op.thread_id = t.id AND op.user_id != ?1 ORDER BY op.user_id ASC LIMIT 1) AS other_id,
+            (SELECT COUNT(*) FROM steward_messages um
+             WHERE um.thread_id = t.id AND um.from_user_id != ?1
+               AND (me.last_read_at IS NULL OR um.created_at > me.last_read_at)) AS unread,
             COALESCE((
               SELECT COALESCE(p.display_name, u.email)
               FROM steward_thread_participants op
               JOIN users u ON u.id = op.user_id
               LEFT JOIN profiles p ON p.user_id = op.user_id
-              WHERE op.thread_id = t.id AND op.user_id != ?
+              WHERE op.thread_id = t.id AND op.user_id != ?1
               ORDER BY op.user_id ASC
               LIMIT 1
             ), 'Steward') AS other_name,
@@ -1450,7 +1586,7 @@ export async function listStewardThreads(userId: number): Promise<
               SELECT COALESCE(p.avatar_url, '')
               FROM steward_thread_participants op
               LEFT JOIN profiles p ON p.user_id = op.user_id
-              WHERE op.thread_id = t.id AND op.user_id != ?
+              WHERE op.thread_id = t.id AND op.user_id != ?1
               ORDER BY op.user_id ASC
               LIMIT 1
             ), '') AS other_avatar,
@@ -1460,16 +1596,18 @@ export async function listStewardThreads(userId: number): Promise<
               ORDER BY m.created_at DESC, m.id DESC LIMIT 1
             ), '') AS preview
      FROM steward_threads t
-     JOIN steward_thread_participants me ON me.thread_id = t.id AND me.user_id = ?
+     JOIN steward_thread_participants me ON me.thread_id = t.id AND me.user_id = ?1
      ORDER BY t.last_message_at DESC`,
   )
-    .bind(userId, userId, userId)
+    .bind(userId)
     .all<{
       id: number;
       last_message_at: string;
+      other_id: number | null;
       other_name: string;
       other_avatar: string;
       preview: string;
+      unread: number;
     }>();
   return results;
 }
@@ -5475,14 +5613,8 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
   let unreadMessageCount = 0;
 
   for (const t of allThreads.slice(0, 8)) {
-    const last = await env.DB.prepare(
-      `SELECT from_user_id FROM steward_messages
-       WHERE thread_id = ?
-       ORDER BY created_at DESC, id DESC LIMIT 1`,
-    )
-      .bind(t.id)
-      .first<{ from_user_id: number }>();
-    const unread = !!last && last.from_user_id !== userId;
+    // Unread = messages from the other person since this steward last opened it (Roadmap 9.5).
+    const unread = t.unread > 0;
     if (unread) unreadMessageCount += 1;
     activity.push({
       kind: "message",
@@ -7402,7 +7534,7 @@ export async function addForumReply(input: {
   bodyHtml: string;
   actorId: number;
   actorName: string;
-}): Promise<number> {
+}): Promise<{ id: number; notified: number[] }> {
   const now = nowIso();
   const row = await env.DB.prepare(
     `INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
@@ -7419,8 +7551,9 @@ export async function addForumReply(input: {
   )
     .bind(input.threadId, input.actorId)
     .all<{ id: number }>();
+  const notified = results.map((r) => r.id);
   await addNotifications(
-    results.map((r) => r.id),
+    notified,
     {
       kind: "forum_reply",
       eventId: null,
@@ -7428,7 +7561,7 @@ export async function addForumReply(input: {
       href: `/stewards/forums/thread/${input.threadId}#post-${row.id}`,
     },
   );
-  return row.id;
+  return { id: row.id, notified };
 }
 
 /** The author edits their own post (html already cleaned). */

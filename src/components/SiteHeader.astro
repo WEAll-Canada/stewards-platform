@@ -9,9 +9,12 @@ interface Props {
   user?: StewardUser | null;
   userCircles?: { id: number; slug: string; name: string; color_token: string; role: string }[];
   notifications?: { unread: number; items: NotificationRow[] } | null;
+  /** Conversations with unread messages (Roadmap 9.5). */
+  unreadMessages?: number;
 }
 
-const { active, user = null, userCircles = [], notifications = null } = Astro.props;
+const { active, user = null, userCircles = [], notifications = null, unreadMessages = 0 } = Astro.props;
+const unreadLabel = unreadMessages > 0 ? `${unreadMessages} unread conversation${unreadMessages === 1 ? "" : "s"}` : "";
 const isAdmin = user?.roles.includes("admin");
 const canEmail = isAdmin || (await canUseEmail(user ?? null));
 const brandHref = user?.status === "active" ? "/stewards/dashboard" : "/stewards";
@@ -35,12 +38,16 @@ const accountLabel = user?.display_name || user?.email || "Account";
             data-connect-trigger
           >
             Connect
+            {unreadMessages > 0 && <span class="nav-badge" data-unread-messages title={unreadLabel}><span class="nav-badge__sr">, {unreadLabel}</span><span aria-hidden="true">{unreadMessages}</span></span>}
           </a>
           <div class="nav-flyout__panel" role="menu" data-connect-panel hidden>
             <a role="menuitem" href="/stewards/directory">Directory</a>
             <a role="menuitem" href="/stewards/connect">Network search</a>
             <a role="menuitem" href="/stewards/network">Network map</a>
-            <a role="menuitem" href="/stewards/messages">Messages</a>
+            <a role="menuitem" href="/stewards/messages">
+              Messages
+              {unreadMessages > 0 && <span class="nav-badge"><span class="nav-badge__sr">, {unreadLabel}</span><span aria-hidden="true">{unreadMessages}</span></span>}
+            </a>
             <a role="menuitem" href="/stewards/forums">Forums</a>
           </div>
         </div>
@@ -150,6 +157,32 @@ const accountLabel = user?.display_name || user?.email || "Account";
 </header>
 
 <style>
+  .nav-badge__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  .nav-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.15rem;
+    height: 1.15rem;
+    padding: 0 0.3rem;
+    margin-left: 0.3rem;
+    border-radius: 999px;
+    background: var(--color-hot);
+    color: var(--color-ink);
+    font-size: 0.7rem;
+    font-weight: 700;
+    line-height: 1;
+    vertical-align: middle;
+  }
+
   .site-header {
     background: var(--color-surface);
     border-bottom: 1px solid var(--color-surface-subtle);

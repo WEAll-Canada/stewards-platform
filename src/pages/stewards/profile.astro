@@ -5,6 +5,7 @@ import OrgCreateDialog from "../../components/OrgCreateDialog.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser } from "../../lib/auth";
 import {
+  getNotificationSettings,
   getProfileBundle,
   getSiteSettings,
   getSurveyLabels,
@@ -38,6 +39,7 @@ const aboutSettings = await getSiteSettings(["about_prompt"]);
 const aboutPrompt = aboutSettings.about_prompt || DEFAULT_ABOUT.prompt;
 const organizations = await listNetworkOrganizations();
 const initialAffiliations = await listOrgAffiliations(user.id);
+const notify = await getNotificationSettings(user.id);
 ---
 <Base title={activeTab === "settings" ? "Settings" : "Profile"} active="profile" user={user}>
   <h1>Your account</h1>
@@ -218,6 +220,29 @@ const initialAffiliations = await listOrgAffiliations(user.id);
         <button class="btn btn--primary" type="submit">Save settings</button>
         <p id="settings-status" role="status"></p>
       </form>
+
+      <form id="notify-form" class="stack notify-form" style="max-width: 32rem;">
+        <fieldset>
+          <legend>Notifications</legend>
+          <p class="hint">
+            You always get a notice in the bell at the top of the page. You can also get an email when:
+          </p>
+          <label class="check">
+            <input type="checkbox" name="email_messages" checked={notify.email_messages} />
+            Someone sends me a message
+          </label>
+          <label class="check">
+            <input type="checkbox" name="email_forum_replies" checked={notify.email_forum_replies} />
+            Someone replies in a forum thread I started or posted in
+          </label>
+          <label class="check">
+            <input type="checkbox" name="email_mentions" checked={notify.email_mentions} />
+            Someone @mentions me in a comment
+          </label>
+        </fieldset>
+        <button class="btn btn--primary" type="submit">Save notifications</button>
+        <p id="notify-status" role="status"></p>
+      </form>
     </section>
   )}
 </Base>
@@ -247,6 +272,14 @@ const initialAffiliations = await listOrgAffiliations(user.id);
 
   .tab-panel {
     margin-top: var(--space-4);
+  }
+
+  .notify-form {
+    margin-top: var(--space-8);
+  }
+
+  .notify-form .hint {
+    margin: 0 0 var(--space-2);
   }
 
   select {
@@ -435,7 +468,29 @@ const initialAffiliations = await listOrgAffiliations(user.id);
     });
   }
 
-  const settingsForm = document.querySelector<HTMLFormElement>("#settings-form");
+  const notifyForm = document.querySelector<HTMLFormElement>("#notify-form");
+  const notifyStatus = document.querySelector<HTMLParagraphElement>("#notify-status");
+  if (notifyForm && notifyStatus) {
+    notifyForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      notifyStatus.textContent = "Saving…";
+      const checked = (name: string) =>
+        notifyForm.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.checked === true;
+      const res = await fetch("/api/notification-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email_messages: checked("email_messages"),
+          email_forum_replies: checked("email_forum_replies"),
+          email_mentions: checked("email_mentions"),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      notifyStatus.textContent = res.ok ? "Saved." : (data.error ?? "Something went wrong.");
+    });
+  }
+
+    const settingsForm = document.querySelector<HTMLFormElement>("#settings-form");
   const settingsStatus = document.querySelector<HTMLParagraphElement>("#settings-status");
   if (settingsForm && settingsStatus) {
     settingsForm.addEventListener("submit", (event) => {

@@ -1,5 +1,6 @@
 import type { APIRoute } from "astro";
 import { addCommonsComment, deleteCommonsComment, getCommonsComment, getCommonsResource, getMentionTargets } from "../../../lib/db";
+import { emailNotify } from "../../../lib/notify-email";
 import { canSeeResource, circleAccess, forbidden, notFound, readJson, signedInUser } from "../../../lib/commons-access";
 
 const MAX_COMMENT = 4000;
@@ -42,11 +43,21 @@ export const POST: APIRoute = async ({ request }) => {
     return { id: t.id, canSee };
   });
 
+  const authorName = user.display_name || "A steward";
   const id = await addCommonsComment({
     resource: row,
-    author: { id: user.id, name: user.display_name || "A steward" },
+    author: { id: user.id, name: authorName },
     body,
     mentions,
+  });
+  // Optional email (Roadmap 9.5), only to mentioned people who can open the item.
+  await emailNotify({
+    kind: "mentions",
+    userIds: mentions.filter((m) => m.canSee && m.id !== user.id).map((m) => m.id),
+    subject: `${authorName} mentioned you`,
+    summary: `${authorName} mentioned you in a comment on “${row.title}” (${row.circle_name}).`,
+    href: `/stewards/commons/${row.id}#comment-${id}`,
+    origin: new URL(request.url).origin,
   });
   return Response.json({ ok: true, id });
 };

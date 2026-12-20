@@ -27,6 +27,7 @@ import {
   type ForumRow,
   type StewardUser,
 } from "../../lib/db";
+import { emailNotify } from "../../lib/notify-email";
 import {
   CHAT_LABEL_MAX,
   CHAT_LINKS_MAX,
@@ -157,12 +158,22 @@ export const POST: APIRoute = async ({ request }) => {
       if (thread.hidden_at && !loaded.access.canModerate) return forbidden("This thread was hidden by a moderator.");
       const html = cleanPost(body.html);
       if (html instanceof Response) return html;
-      const id = await addForumReply({
+      const actorName = user.display_name || "A steward";
+      const { id, notified } = await addForumReply({
         threadId: thread.id,
         threadTitle: thread.title,
         bodyHtml: html,
         actorId: user.id,
-        actorName: user.display_name || "A steward",
+        actorName,
+      });
+      // Optional email (Roadmap 9.5) to the same people who got the bell notice.
+      await emailNotify({
+        kind: "forum_replies",
+        userIds: notified,
+        subject: `New reply in “${thread.title}”`,
+        summary: `${actorName} replied in the forum thread “${thread.title}”.`,
+        href: `/stewards/forums/thread/${thread.id}#post-${id}`,
+        origin: new URL(request.url).origin,
       });
       return ok({ id });
     }
