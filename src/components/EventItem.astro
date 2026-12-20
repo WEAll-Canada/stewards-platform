@@ -1,4 +1,5 @@
 ---
+import PersonName from "./PersonName.astro";
 // One event in the Events page list (Roadmap 5.1, 5.2, 5.6, 5.8): type, label, audience, circle,
 // RSVP buttons and calendar links. data-* attributes feed the filters.
 import type { EventRow } from "../lib/db";
@@ -96,8 +97,14 @@ const editData = e.can_manage
     <>
       <p class="attendance">
         {e.going_count} going · {e.interested_count} interested · {e.maybe_count} maybe
-        {e.going_names.length > 0 && ` · ${e.going_names.join(", ")}`}
       </p>
+      {e.going_people.length > 0 && (
+        <ul class="going-people" aria-label="Going" data-going-people>
+          {e.going_people.map((p) => (
+            <li><PersonName id={p.id} name={p.name} /></li>
+          ))}
+        </ul>
+      )}
       {e.description && <p>{e.description}</p>}
       <div class="dir-actions">
         <button class="btn btn--primary rsvp-btn" type="button" data-status="going">Going</button>
@@ -132,6 +139,16 @@ const editData = e.can_manage
 </li>
 
 <style>
+  .going-people {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    margin: var(--space-2) 0 0;
+    padding: 0;
+    font-size: var(--text-sm);
+  }
+
   .notes-link {
     margin: var(--space-1) 0 0;
     font-weight: 600;

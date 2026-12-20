@@ -1,4 +1,5 @@
 ---
+import PersonName from "./PersonName.astro";
 // Roadmap 6.6: comments on a Commons resource, with @mentions of stewards (Q6.7–Q6.10).
 // Anyone who can open the resource (signed in) can comment; the author, the circle's named roles
 // and admins can delete. Typing @ offers any steward (Q6.8); they get a notice in the bell.
@@ -127,10 +128,10 @@ const when = (iso: string) =>
     <ol class="comments__list">
       {comments.map((c) => (
         <li class="comment" id={`comment-${c.id}`}>
-          <StewardAvatar name={c.author_name} avatarUrl={c.author_avatar} />
+          <StewardAvatar name={c.author_name} avatarUrl={c.author_avatar} profileId={c.user_id} />
           <div class="comment__main">
             <p class="comment__meta">
-              <strong>{c.author_name}</strong>
+              <strong><PersonName id={c.user_id} name={c.author_name} nameOnly /></strong>
               <time datetime={c.created_at}>{when(c.created_at)}</time>
             </p>
             <p class="comment__body">

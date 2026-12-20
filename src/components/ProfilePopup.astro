@@ -1,7 +1,9 @@
 ---
-// Reusable profile pop-up (Roadmap 3.1, reused in Phase 9.4). Include it once per page.
-// Any element with data-profile='<ProfilePopupData JSON>' opens it on click; the first <img>
-// inside that element is used as the photo. Its Message button swaps to the message pop-up.
+// Reusable profile pop-up (Roadmap 3.1, reused in Phase 9.4). Base.astro includes it once on every
+// signed-in page. Any element with data-profile='<ProfilePopupData JSON>' opens it on click, and so
+// does any element with data-profile-id="<user id>" (details load from /api/profile-card; see
+// PersonName.astro). The first <img> inside that element is used as the photo. Its Message button
+// swaps to the message pop-up.
 import MessagePopup from "./MessagePopup.astro";
 ---
 <dialog class="popup popup--small profile-popup" data-profile-popup aria-labelledby="profile-popup-name">
@@ -138,18 +140,38 @@ import MessagePopup from "./MessagePopup.astro";
 
     dialog.querySelector("[data-pp-close]")?.addEventListener("click", () => dialog.close());
 
-    document.addEventListener("click", (event) => {
-      const trigger = (event.target as Element | null)?.closest<HTMLElement>("[data-profile]");
+    const cache = new Map<string, ProfileData>();
+
+    document.addEventListener("click", async (event) => {
+      const trigger = (event.target as Element | null)?.closest<HTMLElement>("[data-profile], [data-profile-id]");
       if (!trigger) return;
-      let data: ProfileData;
-      try {
-        data = JSON.parse(trigger.dataset.profile || "");
-      } catch {
-        return;
-      }
       event.preventDefault();
+      let data: ProfileData;
+      if (trigger.dataset.profile) {
+        try {
+          data = JSON.parse(trigger.dataset.profile);
+        } catch {
+          return;
+        }
+      } else {
+        const id = trigger.dataset.profileId || "";
+        const known = cache.get(id);
+        if (known) {
+          data = known;
+        } else {
+          try {
+            const res = await fetch(`/api/profile-card?id=${encodeURIComponent(id)}`);
+            if (!res.ok) return;
+            data = (await res.json()) as ProfileData;
+            cache.set(id, data);
+          } catch {
+            return;
+          }
+        }
+      }
       current = data;
-      avatar.src = trigger.querySelector("img")?.src ?? "";
+      const pid = trigger.dataset.profileId;
+      avatar.src = trigger.querySelector("img")?.src ?? (pid ? `/api/avatar/${encodeURIComponent(pid)}` : "");
       nameEl.textContent = data.name;
       roleEl.textContent = data.role;
       regionsEl.textContent = data.regions;

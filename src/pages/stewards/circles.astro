@@ -4,7 +4,6 @@ import CirclesSubnav from "../../components/CirclesSubnav.astro";
 import WeAllCircle from "../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../components/CircleColorSelect.astro";
 import StewardLeadPicker from "../../components/StewardLeadPicker.astro";
-import ProfilePopup from "../../components/ProfilePopup.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser, hasRole } from "../../lib/auth";
 import { getAvailableCircleColors, getCircleColor } from "../../lib/circle-colors";
@@ -301,7 +300,6 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     </div>
   </section>
 
-  <ProfilePopup />
 
   <script id="circle-map-data" type="application/json" is:inline set:html={safePayload}></script>
 </Base>

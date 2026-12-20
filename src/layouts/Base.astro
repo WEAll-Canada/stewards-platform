@@ -3,6 +3,7 @@ import type { StewardUser } from "../lib/db";
 import { countUnreadMessageThreads, getNotificationSummary, listUserCircles, recordPageView } from "../lib/db";
 import "../styles/tokens.css";
 import "../styles/popup.css";
+import ProfilePopup from "../components/ProfilePopup.astro";
 import SiteHeader from "../components/SiteHeader.astro";
 
 interface Props {
@@ -51,6 +52,8 @@ if (user?.status === "active") {
     <main>
       <slot />
     </main>
+    {/* 9.4: one profile pop-up (with its message box) on every signed-in page. */}
+    {user?.status === "active" && <ProfilePopup />}
   </body>
 </html>
 

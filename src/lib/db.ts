@@ -500,6 +500,30 @@ export async function listNamedRolesByUser(): Promise<Map<number, { circle_name:
   return map;
 }
 
+/** One person's named circle roles, for their profile pop-up anywhere on the site (Roadmap 9.4). */
+export async function listNamedRolesForUser(userId: number): Promise<{ circle_name: string; role: NamedRole }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ra.role, c.name AS circle_name
+     FROM circle_role_assignments ra JOIN circles c ON c.id = ra.circle_id
+     WHERE ra.user_id = ?
+     ORDER BY c.name COLLATE NOCASE`,
+  )
+    .bind(userId)
+    .all<{ role: NamedRole; circle_name: string }>();
+  return results;
+}
+
+/** A steward's stored photo value and name (active stewards only), for /api/avatar/<id> (Roadmap 9.4). */
+export async function getStewardAvatar(userId: number): Promise<{ avatar_url: string; display_name: string } | null> {
+  return env.DB.prepare(
+    `SELECT COALESCE(p.avatar_url, '') AS avatar_url, COALESCE(NULLIF(p.display_name, ''), 'Steward') AS display_name
+     FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.id = ? AND u.status = 'active'`,
+  )
+    .bind(userId)
+    .first<{ avatar_url: string; display_name: string }>();
+}
+
 export async function updateAdminPerson(
   userId: number,
   input: {
@@ -3928,6 +3952,8 @@ export type CircleDecisionRow = {
   title: string;
   detail: string;
   decided_at: string;
+  /** Who logged it (Roadmap 9.4: photo + profile pop-up). */
+  created_by: number | null;
   created_by_name: string;
   /** Phase 8a (8.2); null/defaults before migration 0042. */
   revisit: string;
@@ -3942,7 +3968,7 @@ export type CircleDecisionRow = {
 };
 
 const DECISION_SELECT = `
-  SELECT cd.id, cd.title, cd.detail, cd.decided_at,
+  SELECT cd.id, cd.title, cd.detail, cd.decided_at, cd.created_by,
          COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
          cd.revisit, cd.revisit_on, cd.revisit_queued_at, cd.meeting_note_id,
          mn.title AS meeting_note_title, mn.meeting_date AS meeting_note_date, cd.agenda_item_id,
@@ -3963,7 +3989,7 @@ export async function listCircleDecisions(circleId: number): Promise<CircleDecis
   } catch {
     // Before migration 0042: the plain log.
     const { results } = await env.DB.prepare(
-      `SELECT cd.id, cd.title, cd.detail, cd.decided_at,
+      `SELECT cd.id, cd.title, cd.detail, cd.decided_at, cd.created_by,
               COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
               'na' AS revisit, NULL AS revisit_on, NULL AS revisit_queued_at, NULL AS meeting_note_id,
               NULL AS meeting_note_title, NULL AS meeting_note_date, NULL AS agenda_item_id, NULL AS revisit_agenda_id
@@ -4082,6 +4108,8 @@ export type EventRow = {
   interested_count: number;
   maybe_count: number;
   going_names: string[];
+  /** Roadmap 9.4: the same people with ids, for photos beside their names. */
+  going_people: { id: number; name: string }[];
 };
 
 export async function listEventsForUser(userId: number, isAdmin = false): Promise<EventRow[]> {
@@ -4118,7 +4146,7 @@ export async function listEventsForUser(userId: number, isAdmin = false): Promis
   const events: EventRow[] = [];
   for (const row of results) {
     const { results: names } = await env.DB.prepare(
-      `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+      `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
        FROM event_rsvps r
        JOIN users u ON u.id = r.user_id
        LEFT JOIN profiles p ON p.user_id = u.id
@@ -4127,10 +4155,11 @@ export async function listEventsForUser(userId: number, isAdmin = false): Promis
        LIMIT 12`,
     )
       .bind(row.id)
-      .all<{ display_name: string }>();
+      .all<{ id: number; display_name: string }>();
     events.push({
       ...row,
       going_names: names.map((n) => n.display_name),
+      going_people: names.map((n) => ({ id: n.id, name: n.display_name })),
     });
   }
   return events;

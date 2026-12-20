@@ -1,4 +1,5 @@
 ---
+import PersonName from "../../components/PersonName.astro";
 import Base from "../../layouts/Base.astro";
 import EventItem from "../../components/EventItem.astro";
 import CircleColorSelect from "../../components/CircleColorSelect.astro";
@@ -146,7 +147,7 @@ for (const e of events) {
             <div class="meta">
               {formatEventWhen(e)}
               {e.location && ` · ${e.location}`}
-              {` · submitted by ${e.created_by_name}`}
+              {" · submitted by "}<PersonName id={e.created_by} name={e.created_by_name} />
             </div>
             {e.repeat_rule && (
               <div class="meta" data-series>
@@ -334,11 +335,13 @@ for (const e of events) {
               </div>
               <p>{p.description}</p>
               <p class="meta">
-                Started by {p.created_by_name} · {p.member_count} {p.member_count === 1 ? "member" : "members"}
+                Started by <PersonName id={p.created_by} name={p.created_by_name} /> · {p.member_count} {p.member_count === 1 ? "member" : "members"}
                 {p.ends_on && ` · ${closed && !p.circle_id ? "ended" : "ends"} ${p.ends_on}`}
               </p>
               {members.length > 0 && (
-                <p class="meta pod-card__members">{members.map((m) => m.display_name).join(", ")}</p>
+                <ul class="meta pod-card__members" data-pod-member-list>
+                  {members.map((m) => <li><PersonName id={m.user_id} name={m.display_name} /></li>)}
+                </ul>
               )}
               {p.circle_id && p.circle_slug && (
                 <p class="pod-card__circle">
@@ -824,6 +827,14 @@ for (const e of events) {
     border-top: 3px solid var(--color-cyan);
     border-radius: var(--radius-md);
     background: var(--color-surface);
+  }
+
+  .pod-card__members {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    padding: 0;
   }
 
   .pod-card--pending {

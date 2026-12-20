@@ -1,4 +1,5 @@
 ---
+import PersonName from "../../components/PersonName.astro";
 import ConnectSubnav from "../../components/ConnectSubnav.astro";
 import StewardAvatar from "../../components/StewardAvatar.astro";
 import Base from "../../layouts/Base.astro";
@@ -153,9 +154,9 @@ function interestList(raw: string) {
         return (
           <li class="dir-card" id={`steward-${s.id}`} data-id={s.id} data-name={s.display_name || "Steward"}>
             <div class="dir-card__top">
-              <StewardAvatar name={s.display_name || "Steward"} avatarUrl={s.avatar_url} size="md" />
+              <StewardAvatar name={s.display_name || "Steward"} avatarUrl={s.avatar_url} size="md" profileId={s.id} />
               <div class="dir-card__identity">
-                <strong>{s.display_name || "Steward"}</strong>
+                <strong><PersonName id={s.id} name={s.display_name || "Steward"} nameOnly /></strong>
                 {s.bio ? (
                   <p class="dir-card__bio">{s.bio}</p>
                 ) : (
@@ -210,9 +211,9 @@ function interestList(raw: string) {
     <ul class="conn-list">
       {connections.map((c) => (
         <li>
-          <StewardAvatar name={c.display_name} avatarUrl={c.avatar_url} />
+          <StewardAvatar name={c.display_name} avatarUrl={c.avatar_url} profileId={c.other_id} />
           <div>
-            <strong>{c.display_name}</strong>
+            <strong><PersonName id={c.other_id} name={c.display_name} nameOnly /></strong>
             <div class="meta">
               {CONNECTION_STRENGTHS.find((s) => s.value === c.strength)?.label ?? `Strength ${c.strength}`}
               {" · "}

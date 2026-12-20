@@ -1,4 +1,5 @@
 ---
+import PersonName from "./PersonName.astro";
 import type { CommonsResourceRow } from "../lib/db";
 import { CORE_RESOURCES, circleAccentVar, formatBytes, parseTags, previewText, resourceType, uploadTypeFor, visibilityLabel } from "../lib/commons";
 import CommonsIcon from "./CommonsIcon.astro";
@@ -104,7 +105,13 @@ const pinned = !!r.pinned_at && !pending;
         {pending && r.update_of_title && <span class="sr-only"> (suggested addition)</span>}
       </a>
     </h3>
-    {!isCore && byline && <p class="card__meta">{byline}</p>}
+    {!isCore && byline && (
+      r.source !== "meeting_notes" && r.created_by_name ? (
+        <p class="card__meta"><PersonName id={r.created_by} name={r.created_by_name} /> · {date}</p>
+      ) : (
+        <p class="card__meta">{byline}</p>
+      )
+    )}
     {location && <p class="card__meta card__location" data-location hidden><CommonsIcon name="folder" size={14} /> {location}</p>}
     {r.visibility !== "circle" && !isFolder && (
       <p class:list={["card__visibility", `card__visibility--${r.visibility}`]}>

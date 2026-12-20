@@ -1,4 +1,5 @@
 ---
+import PersonName from "../../../../components/PersonName.astro";
 // One forum thread (Roadmap 9.1; Q9.1, Q9.2): the opening message and replies, oldest first, with
 // a reply box. Authors edit their own posts. Moderators (the circle's named roles, admins) hide or
 // unhide posts and the whole thread; hidden posts show as "Hidden by a moderator" to everyone else
@@ -67,10 +68,10 @@ const when = (iso: string) =>
         const mine = p.author_id === user.id;
         return (
           <li class:list={["post", { "post--hidden": hidden, "post--first": i === 0 }]} id={`post-${p.id}`} data-post={p.id}>
-            <StewardAvatar name={p.author_name} avatarUrl={p.author_avatar} />
+            <StewardAvatar name={p.author_name} avatarUrl={p.author_avatar} profileId={p.author_id} />
             <div class="post__main">
               <p class="post__meta">
-                <strong>{p.author_name}</strong>
+                <strong><PersonName id={p.author_id} name={p.author_name} nameOnly /></strong>
                 <time datetime={p.created_at}>{when(p.created_at)}</time>
                 {p.edited_at && <span class="meta">(edited)</span>}
                 {hidden && <span class="badge badge--pending" data-post-hidden>Hidden{p.hidden_by_name ? ` by ${p.hidden_by_name}` : " by a moderator"}</span>}

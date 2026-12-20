@@ -1,8 +1,8 @@
 ---
+import PersonName from "../../../components/PersonName.astro";
 import Base from "../../../layouts/Base.astro";
 import CircleResources from "../../../components/CircleResources.astro";
 import CirclesSubnav from "../../../components/CirclesSubnav.astro";
-import ProfilePopup from "../../../components/ProfilePopup.astro";
 import AgendaAddDialog from "../../../components/AgendaAddDialog.astro";
 import DecisionDialog from "../../../components/DecisionDialog.astro";
 import ForumCreateDialog from "../../../components/ForumCreateDialog.astro";
@@ -576,7 +576,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
                 <li>
                   <a href={decisionsHref(circle.slug, d.id)}><strong>{d.title}</strong></a>
                   <div class="meta">
-                    Decided {d.decided_at.slice(0, 10)} · logged by {d.created_by_name}
+                    Decided {d.decided_at.slice(0, 10)} · logged by <PersonName id={d.created_by} name={d.created_by_name} />
                     {d.revisit_on && ` · revisit ${d.revisit_on}`}
                   </div>
                   {d.detail && <p>{d.detail}</p>}
@@ -783,7 +783,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     </dialog>
   )}
 
-  <ProfilePopup />
   {canContribute && <AgendaAddDialog circleId={circle.id} canReview={canEdit} />}
   {canEdit && <DecisionDialog circleId={circle.id} defaultDate={todayDate} openItems={agendaOpen.concat(agendaSuggested)} />}
   {canContribute && <ForumCreateDialog circles={[{ id: circle.id, name: circle.name }]} allowAlliance={false} />}

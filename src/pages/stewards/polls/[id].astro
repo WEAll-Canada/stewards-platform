@@ -1,4 +1,5 @@
 ---
+import PersonName from "../../../components/PersonName.astro";
 // One poll (Roadmap 8.5; Q8.3, Q8.8). The people asked answer here (the message, bell notice and
 // email all link here) and can change their answer while it's open. Results show to anyone who can
 // read the poll's meeting notes, and to each person asked once they've answered.
@@ -39,7 +40,7 @@ const mine = new Set(access.myAnswer?.optionIds ?? []);
       <span>Asked: {pollAudienceLabel(poll.audience)}</span>
       {poll.status === "closed" ? <span class="badge badge--pending" data-poll-closed>Closed</span> : <span class="badge">Open</span>}
     </div>
-    <p class="meta">Added by {poll.created_by_name ?? "a steward"} on {poll.created_at.slice(0, 10)}</p>
+    <p class="meta">Added by <PersonName id={poll.created_by} name={poll.created_by_name ?? "a steward"} /> on {poll.created_at.slice(0, 10)}</p>
     {poll.details && <p class="poll-details">{poll.details}</p>}
 
     {access.canAnswer ? (

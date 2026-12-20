@@ -1,6 +1,6 @@
 ---
+import PersonName from "../../components/PersonName.astro";
 import ConnectSubnav from "../../components/ConnectSubnav.astro";
-import MessagePopup from "../../components/MessagePopup.astro";
 import StewardAvatar from "../../components/StewardAvatar.astro";
 import Base from "../../layouts/Base.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
@@ -80,7 +80,6 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
     </div>
     <script type="application/json" data-nm-catalog set:html={catalogJson}></script>
   </dialog>
-  <MessagePopup />
 
   <div class="msg-layout">
     <aside class="thread-list">
@@ -112,14 +111,14 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
       {selectedId && selected ? (
         <>
           <header class="thread-pane__header">
-            <StewardAvatar name={selected.other_name} avatarUrl={selected.other_avatar} size="md" />
-            <h2>{selected.other_name}</h2>
+            <StewardAvatar name={selected.other_name} avatarUrl={selected.other_avatar} size="md" profileId={selected.other_id} />
+            <h2><PersonName id={selected.other_id} name={selected.other_name} nameOnly /></h2>
           </header>
           <div class="message-log">
             {messages.map((m) => (
               <div class:list={["bubble", { mine: m.from_user_id === user.id }]}>
                 <div class="bubble__who">
-                  <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} />
+                  <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} profileId={m.from_user_id} />
                   <div class="meta">{m.display_name} · {m.created_at.slice(0, 16).replace("T", " ")}</div>
                 </div>
                 <p>{m.body}</p>

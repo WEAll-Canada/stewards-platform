@@ -1,8 +1,8 @@
 ---
+import PersonName from "../../../components/PersonName.astro";
 import AdminSubnav from "../../../components/AdminSubnav.astro";
 import Base from "../../../layouts/Base.astro";
 import { canUseEmail, currentUser, hasRole } from "../../../lib/auth";
-import StewardAvatar from "../../../components/StewardAvatar.astro";
 import {
   extractEmailAddress,
   findStewardsByEmails,
@@ -150,13 +150,16 @@ function parseStats(raw: string) {
                   <h2>{selected.thread.subject}</h2>
                   <p class="meta sender-line">
                     {stewardFor(selected.thread.from_addr) ? (
-                      <a class="sender-link" href={`/stewards/directory#steward-${stewardFor(selected.thread.from_addr)!.id}`}>
-                        <StewardAvatar
+                      <>
+                        <PersonName
+                          id={stewardFor(selected.thread.from_addr)!.id}
                           name={stewardFor(selected.thread.from_addr)!.display_name}
-                          avatarUrl={stewardFor(selected.thread.from_addr)!.avatar_url}
+                          size="sm"
                         />
-                        <span>{stewardFor(selected.thread.from_addr)!.display_name}</span>
-                      </a>
+                        <a class="sender-link" href={`/stewards/directory#steward-${stewardFor(selected.thread.from_addr)!.id}`}>
+                          Directory card
+                        </a>
+                      </>
                     ) : (
                       selected.thread.from_addr || "Unknown sender"
                     )}
@@ -183,7 +186,7 @@ function parseStats(raw: string) {
                       {m.direction === "outbound"
                         ? `Outbound · ${m.admin_name || m.from_addr}`
                         : stewardFor(m.from_addr)
-                          ? <>Inbound · <a href={`/stewards/directory#steward-${stewardFor(m.from_addr)!.id}`}>{stewardFor(m.from_addr)!.display_name}</a></>
+                          ? <>Inbound · <PersonName id={stewardFor(m.from_addr)!.id} name={stewardFor(m.from_addr)!.display_name} photoOnly /> <a href={`/stewards/directory#steward-${stewardFor(m.from_addr)!.id}`}>{stewardFor(m.from_addr)!.display_name}</a></>
                           : `Inbound · ${m.from_addr}`}
                       {" · "}
                       {formatWhen(m.created_at)}

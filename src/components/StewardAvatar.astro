@@ -5,23 +5,54 @@ interface Props {
   name: string;
   avatarUrl?: string | null;
   size?: "sm" | "md";
+  /** Roadmap 9.4: when set, the photo is a button that opens this steward's profile pop-up. */
+  profileId?: number | null;
 }
 
-const { name, avatarUrl = "", size = "sm" } = Astro.props;
+const { name, avatarUrl = "", size = "sm", profileId = null } = Astro.props;
+const clickable = typeof profileId === "number" && profileId > 0;
 const src = resolveAvatarSrc(avatarUrl, name || "Steward");
 const dim = size === "md" ? 48 : 40;
 ---
-<img
-  class:list={["steward-avatar", `steward-avatar--${size}`]}
-  src={src}
-  alt=""
-  width={dim}
-  height={dim}
-  loading="lazy"
-  decoding="async"
-/>
+{clickable ? (
+  <button type="button" class="steward-avatar__btn" data-profile-id={profileId} aria-label={`${name || "Steward"}: open profile`}>
+    <img
+      class:list={["steward-avatar", `steward-avatar--${size}`]}
+      src={src}
+      alt=""
+      width={dim}
+      height={dim}
+      loading="lazy"
+      decoding="async"
+    />
+  </button>
+) : (
+  <img
+    class:list={["steward-avatar", `steward-avatar--${size}`]}
+    src={src}
+    alt=""
+    width={dim}
+    height={dim}
+    loading="lazy"
+    decoding="async"
+  />
+)}
 
 <style>
+  .steward-avatar__btn {
+    display: block;
+    flex-shrink: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    cursor: pointer;
+  }
+
+  .steward-avatar__btn:focus-visible {
+    outline: 2px solid var(--color-cyan);
+    outline-offset: 2px;
+  }
   .steward-avatar {
     display: block;
     border-radius: 50%;

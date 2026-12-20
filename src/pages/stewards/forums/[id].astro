@@ -1,4 +1,5 @@
 ---
+import PersonName from "../../../components/PersonName.astro";
 // One forum (Roadmap 9.1, 9.2, 9.6; Q9.1, Q9.2): its threads (latest activity first), a form to
 // start a thread, links to outside group chats, and the Commons items connected to it.
 // Moderators (the circle's named roles, admins) see hidden threads and can archive; whoever made
@@ -55,7 +56,7 @@ const when = (iso: string) =>
             <span class="forum-card__circle">Whole alliance</span>
           )}
           <span data-forum-visibility>{FORUM_VISIBILITY_LABELS[forum.visibility]}</span>
-          <span>Started by {forum.created_by_name} on {forum.created_at.slice(0, 10)}</span>
+          <span>Started by <PersonName id={forum.created_by} name={forum.created_by_name ?? "Former steward"} /> on {forum.created_at.slice(0, 10)}</span>
           {forum.archived_at && <span class="badge badge--pending" data-forum-archived>Archived</span>}
         </p>
       </div>
@@ -126,13 +127,13 @@ const when = (iso: string) =>
         <ul class="thread-list-forum">
           {threads.map((t) => (
             <li class:list={["thread-row", { "thread-row--hidden": !!t.hidden_at }]} data-thread-row={t.id}>
-              <StewardAvatar name={t.created_by_name} avatarUrl={t.created_by_avatar} />
+              <StewardAvatar name={t.created_by_name} avatarUrl={t.created_by_avatar} profileId={t.created_by} />
               <div class="thread-row__main">
                 <a class="thread-row__title" href={`/stewards/forums/thread/${t.id}`}>{t.title}</a>
                 {t.hidden_at && <span class="badge badge--pending">Hidden</span>}
                 <p class="thread-row__preview">{t.preview}</p>
                 <p class="meta">
-                  {t.created_by_name} · {t.reply_count} repl{t.reply_count === 1 ? "y" : "ies"}
+                  <PersonName id={t.created_by} name={t.created_by_name} nameOnly /> · {t.reply_count} repl{t.reply_count === 1 ? "y" : "ies"}
                   {t.reply_count > 0 && t.last_author_name && <> · last reply by {t.last_author_name}</>} · {when(t.last_post_at)}
                 </p>
               </div>

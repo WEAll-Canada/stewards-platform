@@ -57,3 +57,17 @@ export function profilePopupData(card: ProfileCard, role: string, viewerId: numb
 export function profilePopupJson(data: ProfilePopupData): string {
   return JSON.stringify(data).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
 }
+
+/**
+ * Roles across every circle, for pop-ups outside a circle (Roadmap 9.4):
+ * "Policy · Leader & Delegate; Food · Secretary", or "Steward" when the person holds no named role.
+ */
+export function rolesAcrossCircles(list: { circle_name: string; role: NamedRole }[]): string {
+  const byCircle = new Map<string, NamedRole[]>();
+  for (const r of list) byCircle.set(r.circle_name, [...(byCircle.get(r.circle_name) ?? []), r.role]);
+  const parts = [...byCircle].map(([circle, rs]) => {
+    const labels = sortRoles(rs.map((role) => ({ role }))).map((r) => NAMED_ROLE_LABELS[r.role]);
+    return `${circle} · ${labels.join(" & ")}`;
+  });
+  return parts.join("; ") || "Steward";
+}

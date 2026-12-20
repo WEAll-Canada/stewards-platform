@@ -1,4 +1,5 @@
 ---
+import PersonName from "../../../components/PersonName.astro";
 import Base from "../../../layouts/Base.astro";
 import CommonsIcon from "../../../components/CommonsIcon.astro";
 import TagInput from "../../../components/TagInput.astro";
@@ -134,7 +135,7 @@ const circleTags = canEdit
       {r.kind === "link" && !isFolder && <span class="badge"><CommonsIcon name="external" size={14} /> Hosted elsewhere</span>}
       {r.status === "pending" && <span class="badge badge--pending"><CommonsIcon name="clock" size={14} /> Waiting for review</span>}
       {r.status === "merged" && <span class="badge">Added to {r.update_of_title}</span>}
-      {!isCore && r.created_by_name && <span>{r.source === "meeting_notes" ? "Suggested from meeting notes by" : "Added by"} {r.created_by_name} · {fmt(r.created_at)}</span>}
+      {!isCore && r.created_by_name && <span>{r.source === "meeting_notes" ? "Suggested from meeting notes by" : "Added by"} <PersonName id={r.created_by} name={r.created_by_name} /> · {fmt(r.created_at)}</span>}
       {r.updated_at !== r.created_at && <span>Updated {fmt(r.updated_at)}</span>}
     </div>
 
