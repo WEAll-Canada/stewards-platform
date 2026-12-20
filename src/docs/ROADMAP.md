@@ -61,7 +61,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 4 | New-circle process and sociocratic elements menu | ✅ done 2026-12-18: 4a (4.1 side menu, 4.2 element list, Q4.7 order / side by side / clusters) staging yes; 4b (4.3–4.6, meeting notes templates Q4.8–Q4.10) staging yes |
 | 5 | Events overhaul: types, approvals, pods, calendar | ✅ done 2026-12-18: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes; 5b (5.4 pods, 5.8 pod filter) staging yes; 5c (5.7 subscribe, 5.10 reminders, editing with "this one or all", pause and cancel, Q5.9–Q5.12) staging yes |
 | 6 | Commons structure: folders, privacy levels, standard documents | ✅ done 2026-12-18: 6a (6.1–6.5, 6.8, Q6.1–Q6.6) staging yes; 6b (6.6 comments with @mentions, 6.7 Discussion placeholder, Q6.7–Q6.10) staging yes |
-| 7 | Meeting notes generated from events | ☐ not started |
+| 7 | Meeting notes generated from events | ✅ built 2026-12-20 (7.1–7.7, Q7.1–Q7.4; 7.6 is a "Coming soon" slot until Phase 8.3), staging yes |
 | 8 | Agenda, decision log and polls | ☐ not started |
 | 9 | Forums and messaging upgrades | ☐ not started |
 | 10 | Dashboard bento panels | ☐ not started |
@@ -283,19 +283,19 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
 
 ### Phase 7: Meeting notes generated from events
 
-- [ ] **7.1 Auto-generate a notes document for each circle event** when it's created (or ❓Q7.1: when it starts):
+- [x] **7.1 Auto-generate a notes document for each circle event** when it's created (or ❓Q7.1: when it starts):
   - filed in that circle's **Meeting notes** folder in the Commons (Phase 6.3), and retrievable there
   - linked both ways from the event
-- [ ] **7.2 Template filled from:**
+- [x] **7.2 Template filled from:**
   - the circle's meeting notes template (Phase 4.4)
   - the event's details (title, date, type, location, link, attendees/RSVPs)
   - the **current Agenda** items for that circle (Phase 8; until then, an empty Agenda section)
   - Different templates per event type: internal / external / loose (❓Q7.2 shows proposed templates).
-- [ ] **7.3 Visibility inherited** from the event (circle only / all stewards), shown on the note and enforced.
-- [ ] **7.4 Editing:** the **scribe** (per Q0.3) fills it in; who else can edit per ❓Q7.3. Rich text (per Q0.1). Saves automatically, with "last edited by … at …".
-- [ ] **7.5 Switch between meeting dates** on the circle page's Meeting notes section (newest first, date picker), plus a **+** to add notes for a meeting that wasn't scheduled as an event.
-- [ ] **7.6 Insert decision button** inside notes (built in Phase 8.3; leave the slot).
-- [ ] **7.7 Retire or connect** the existing "From meeting notes" scan (Commons) so it reads these notes too.
+- [x] **7.3 Visibility inherited** from the event (circle only / all stewards), shown on the note and enforced.
+- [x] **7.4 Editing:** the **scribe** (per Q0.3) fills it in; who else can edit per ❓Q7.3. Rich text (per Q0.1). Saves automatically, with "last edited by … at …".
+- [x] **7.5 Switch between meeting dates** on the circle page's Meeting notes section (newest first, date picker), plus a **+** to add notes for a meeting that wasn't scheduled as an event.
+- [x] **7.6 Insert decision button** inside notes (built in Phase 8.3; leave the slot).
+- [x] **7.7 Retire or connect** the existing "From meeting notes" scan (Commons) so it reads these notes too.
 
 ❓ Checkpoints for Phase 7
 - **Q7.1** Create the notes document when the event is created, or on the day of the meeting?
@@ -504,3 +504,7 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-18 · Q6.10 · A comment can be deleted by its author, the circle's named roles (Leader, Delegate, Facilitator, Secretary) or an admin.
 - 2026-12-19 · Q4.11 (Rebecca, revisiting circle elements) · Standard: "Aims" is renamed "Purpose/Aim" everywhere (the cluster and menu entry is "Purpose/Aim & Domain"); Domain's question is now "What are the areas of activity?". Optional add-ons: "Purpose / Driver" and "Constraints" merge into "Authority" ("What can this circle decide on its own, and where are the limits?"; existing Constraints text is added below the Purpose text under "Limits", migration 0039); "Dependencies & links" → "Circle links"; "Key responsibilities" asks "What do we have responsibility for?"; "Key resources & budget" → "Transparency" ("What resources do we have access to, and how are we accountable for our outputs?").
 - 2026-12-19 · Q4.12 (Rebecca) · Every circle page shows a non-editable "Created" date just above Parent circle (Central included). It's the date the circle was added to the site unless an admin sets the real start date on the Edit page (admins only, for circles older than the site; can be reset; migration 0040 `circles.founded_on`). Optional add-ons can also be removed with a × beside each one in the Edit page's side menu (as well as "Remove from page" in its section). "Policies & agreements" is renamed "Policies".
+- 2026-12-20 · Q7.1 · Already answered by Q4.8: notes are made on the day, when the scheduled meeting starts (not when the event is created).
+- 2026-12-20 · Q7.2 · Yes: notes start from the circle's template for the event type (Internal / External / Loose, as built in 4.4; circles can still edit them), with the event's details (title, date, type, place, link, who's going) at the top and the current Agenda in the Agenda section once Phase 8 exists.
+- 2026-12-20 · Q7.3 · Any circle member can edit their circle's meeting notes (the Secretary leads as scribe), plus admins. Every save shows "last edited by … at …".
+- 2026-12-20 · Q7.4 · Yes: pod meetings get notes from the Loose template, kept with the pod (shown on the meeting and on the Events page's Pods tab). Pod members, the starter and admins can edit.

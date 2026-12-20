@@ -3,7 +3,8 @@
 // Every circle has one template per meeting type (Internal, External, Loose: the Phase 5 event
 // types) and can add custom templates with its own name. Until a circle changes a standard
 // template, the text below is used. Phase 7 makes notes from the matching template when a
-// scheduled meeting starts, and adds "Save as template" to the notes editor.
+// scheduled meeting starts (buildMeetingNotesHtml below), and adds "Save as template" to the
+// notes editor.
 
 export type MeetingType = "internal" | "external" | "loose";
 export type TemplateKind = MeetingType | "custom";
@@ -124,3 +125,53 @@ export function plainTextToTemplateHtml(text: string): string {
     .map((block) => `<p>${block.split("\n").map(esc).join("<br>")}</p>`)
     .join("");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 7: notes made from events (Q7.1–Q7.4).
+
+const escHtml = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** The event details put at the top of new notes (Q7.2). */
+export type MeetingDetails = {
+  title: string;
+  /** Already formatted, e.g. "2026-12-21 17:00–18:00 UTC". */
+  when: string;
+  typeLabel: string;
+  subLabel?: string;
+  location?: string;
+  going?: string[];
+};
+
+/**
+ * Notes for one meeting: a "Meeting details" block filled from the event, then the template.
+ * The result still goes through cleanRichText() before it's saved.
+ */
+export function buildMeetingNotesHtml(details: MeetingDetails, templateHtml: string): string {
+  const loc = (details.location ?? "").trim();
+  const where = /^https?:\/\//i.test(loc)
+    ? `<a href="${escHtml(loc)}">${escHtml(loc)}</a>`
+    : escHtml(loc);
+  const going = details.going ?? [];
+  const items = [
+    `<li><strong>Meeting:</strong> ${escHtml(details.title)}</li>`,
+    `<li><strong>When:</strong> ${escHtml(details.when)}</li>`,
+    `<li><strong>Type:</strong> ${escHtml(details.typeLabel)}${details.subLabel ? ` · ${escHtml(details.subLabel)}` : ""}</li>`,
+    loc ? `<li><strong>Where:</strong> ${where}</li>` : "",
+    `<li><strong>Going:</strong> ${going.length ? escHtml(going.join(", ")) : "No RSVPs yet"}</li>`,
+  ].join("");
+  return `<h3>Meeting details</h3><ul>${items}</ul>${templateHtml}`;
+}
+
+/** Which notes a person sees: "circle" = members only, "stewards" = every steward (7.3). */
+export type NotesVisibility = "circle" | "stewards";
+
+/** An event's audience, as the notes' visibility (public events still get stewards-only notes). */
+export function notesVisibilityFor(eventVisibility: string): NotesVisibility {
+  return eventVisibility === "circle" ? "circle" : "stewards";
+}
+
+export const NOTES_VISIBILITY_LABELS: Record<NotesVisibility, string> = {
+  circle: "Members only",
+  stewards: "All stewards",
+};

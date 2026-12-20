@@ -21,13 +21,14 @@ import {
   listCircleDecisions,
   listCircleElements,
   listCircleMembers,
+  listCircleMeetingNotes,
   listEventsForUser,
   listProfileCards,
   listUserCircles,
 } from "../../../lib/db";
 import { profilePopupData, profilePopupJson, roleText } from "../../../lib/profile-popup";
 import { cleanRichText } from "../../../lib/rich-text";
-import { circleTemplates } from "../../../lib/meeting-notes";
+import { MEETING_TYPES, MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS, circleTemplates } from "../../../lib/meeting-notes";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -45,6 +46,14 @@ const canContribute = !!circle.membership || hasRole(user, "admin");
 // admins (who can see the circle's Commons) get links to them.
 const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
 const templatesHref = `/stewards/commons/templates/${circle.slug}`;
+// Meeting notes (Roadmap 7.5): newest meeting first. Members and admins see all of them; other
+// stewards only notes for all stewards (7.3). ?notes=<id> picks which one is shown.
+const meetingNotes = (await listCircleMeetingNotes(circle.id)).filter(
+  (n) => canContribute || n.visibility === "stewards",
+);
+const wantedNotes = Number(Astro.url.searchParams.get("notes")) || 0;
+const shownNotes = meetingNotes.find((n) => n.id === wantedNotes) ?? meetingNotes[0] ?? null;
+const todayDate = new Date().toISOString().slice(0, 10);
 const canEdit = circle.membership === "lead" || hasRole(user, "admin");
 const memberIds = new Set(members.map((m) => m.user_id));
 const family = await getCircleFamily(circle.id);
@@ -414,6 +423,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
                   <div>
                     <a href={`/stewards/events#event-${e.id}`}>{e.title}</a>
                     {e.location && <div class="meta">{e.location}</div>}
+                    {e.notes_id && <div class="meta"><a href={`/stewards/meetings/${e.notes_id}`}>Meeting notes →</a></div>}
                   </div>
                 </li>
               ))}
@@ -422,6 +432,42 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
         </section>
       <section class="circle-section" id="meeting-notes" aria-labelledby="meeting-notes-heading">
         <h2 id="meeting-notes-heading">Meeting notes</h2>
+        <div class="notes-bar">
+          {meetingNotes.length > 0 && (
+            <label class="notes-picker">
+              Meeting
+              <select data-notes-picker>
+                {meetingNotes.map((n) => (
+                  <option value={String(n.id)} selected={n.id === shownNotes?.id}>
+                    {n.meeting_date} · {n.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {canContribute && (
+            <button type="button" class="btn btn--accent notes-add" data-open-add-notes aria-label="Add notes for a meeting that wasn’t scheduled">
+              + Add notes
+            </button>
+          )}
+        </div>
+        {meetingNotes.length === 0 ? (
+          <p class="meta" data-no-notes>
+            No meeting notes yet. Notes are made automatically from the circle’s template when each scheduled meeting starts.
+            {canContribute && " Use + Add notes for a meeting that wasn’t scheduled."}
+          </p>
+        ) : (
+          meetingNotes.map((n) => (
+            <div class="notes-preview" data-notes-preview={n.id} hidden={n.id !== shownNotes?.id}>
+              <p class="meta">
+                {MEETING_TYPE_LABELS[n.meeting_type]} · {NOTES_VISIBILITY_LABELS[n.visibility]}
+                {n.updated_by_name && ` · last edited by ${n.updated_by_name}`}
+              </p>
+              <div class="rich-text notes-preview__body" set:html={cleanRichText(n.body_html)} />
+              <p><a href={`/stewards/meetings/${n.id}`} data-open-notes>{canContribute ? "Open and edit these notes →" : "Open these notes →"}</a></p>
+            </div>
+          ))
+        )}
         <h3 class="templates-heading">Templates</h3>
         <ul class="template-list">
           {notesTemplates.map((t) => (
@@ -435,10 +481,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
             </li>
           ))}
         </ul>
-        <p class="meta">
-          Coming soon: the notes themselves, made from the matching template when each scheduled meeting starts.
-          {canContribute && <> <a href={templatesHref}>See or change the templates →</a></>}
-        </p>
+        {canContribute && <p class="meta"><a href={templatesHref}>See or change the templates →</a></p>}
       </section>
               </div>
             ) : u.key === "agenda_decisions" ? (
@@ -588,10 +631,100 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     </dialog>
   )}
 
+  {canContribute && (
+    <dialog class="popup" id="add-notes-dialog">
+      <form class="stack" data-add-notes-form data-circle-id={circle.id}>
+        <h2>Add meeting notes</h2>
+        <p class="meta">For a meeting that wasn’t scheduled as an event. Scheduled meetings get their notes automatically when they start.</p>
+        <label>Meeting name <input name="title" required maxlength="120" value={`${circle.name} meeting`} /></label>
+        <label>Date <input type="date" name="date" required value={todayDate} /></label>
+        <fieldset class="choice-group">
+          <legend>Kind of meeting (picks the template)</legend>
+          {MEETING_TYPES.map((t, i) => (
+            <label class="choice"><input type="radio" name="type" value={t.kind} checked={i === 0} /> <span>{t.label}</span></label>
+          ))}
+        </fieldset>
+        <fieldset class="choice-group">
+          <legend>Who can see the notes</legend>
+          <label class="choice"><input type="radio" name="visibility" value="circle" checked /> <span>Circle members only</span></label>
+          <label class="choice"><input type="radio" name="visibility" value="stewards" /> <span>All stewards</span></label>
+        </fieldset>
+        <div class="dir-actions">
+          <button type="submit" class="btn btn--primary">Add notes</button>
+          <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+        </div>
+        <p role="status" class="form-error" data-add-notes-status></p>
+      </form>
+    </dialog>
+  )}
+
   <ProfilePopup />
 </Base>
 
+<script>
+  // Meeting notes (Roadmap 7.5): switch between meeting dates; + adds notes for an unscheduled meeting.
+  const picker = document.querySelector<HTMLSelectElement>("[data-notes-picker]");
+  picker?.addEventListener("change", () => {
+    document.querySelectorAll<HTMLElement>("[data-notes-preview]").forEach((el) => {
+      el.hidden = el.dataset.notesPreview !== picker.value;
+    });
+    const url = new URL(location.href);
+    url.searchParams.set("notes", picker.value);
+    history.replaceState(null, "", url);
+  });
+  const addDialog = document.querySelector<HTMLDialogElement>("#add-notes-dialog");
+  document.querySelector("[data-open-add-notes]")?.addEventListener("click", () => addDialog?.showModal());
+  addDialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => addDialog.close());
+  const addForm = document.querySelector<HTMLFormElement>("[data-add-notes-form]");
+  addForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = addForm.querySelector<HTMLElement>("[data-add-notes-status]")!;
+    const data = Object.fromEntries(new FormData(addForm));
+    const res = await fetch("/api/meetings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", circleId: Number(addForm.dataset.circleId), ...data }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t add the notes.";
+      return;
+    }
+    location.href = result.href;
+  });
+</script>
+
 <style>
+  .notes-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+
+  .notes-picker {
+    display: grid;
+    gap: 0.2rem;
+    font-size: var(--text-sm);
+    font-weight: 700;
+    flex: 1 1 14rem;
+  }
+
+  .notes-picker select {
+    font: inherit;
+    font-weight: 400;
+  }
+
+  .notes-preview__body {
+    max-height: 16rem;
+    overflow-y: auto;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+  }
+
   .templates-heading {
     font-size: var(--text-sm);
     margin: 0 0 var(--space-1);

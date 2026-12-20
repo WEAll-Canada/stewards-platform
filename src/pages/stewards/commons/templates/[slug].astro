@@ -4,6 +4,7 @@
 // named roles and admins. Internal, External and Loose meeting templates are always there
 // (standard text until the circle changes them); circles can add custom templates.
 // Phase 7 makes notes from the matching template when a scheduled meeting starts.
+// (Notes made from events are in the meeting_notes table; see src/pages/stewards/meetings/[id].astro.)
 import Base from "../../../../layouts/Base.astro";
 import CommonsIcon from "../../../../components/CommonsIcon.astro";
 import RichTextEditor from "../../../../components/RichTextEditor.astro";
@@ -44,9 +45,9 @@ const fmt = (iso: string | null) =>
       <span>{circle.name}</span>
     </div>
     <p class="lede">
-      When a scheduled meeting starts, its notes will be made from the template for that kind of meeting
-      (this arrives with meeting notes in a later update). Internal, External and Loose meetings each have one;
-      the circle can add its own too.
+      When a scheduled meeting starts, its notes are made from the template for that kind of meeting.
+      Internal, External and Loose meetings each have one; the circle can add its own too, or save any
+      meeting’s notes as a template.
       {notesResource && <> Past notes are in the <a href={back}>{notesResource.title}</a> folder.</>}
     </p>
 

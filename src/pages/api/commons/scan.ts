@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 import { CORE_RESOURCES, insideFolder, scanMeetingNotes } from "../../../lib/commons";
 import {
   addCommonsResource,
+  circleMeetingNotesText,
   commonsSuggestionExists,
   ensureCoreResources,
   getCoreResource,
@@ -10,8 +11,8 @@ import {
 import { circleAccess, notFound, readJson, signedInUser } from "../../../lib/commons-access";
 
 /**
- * Read this circle's meeting notes (every document in its Meeting Notes folder, at any depth)
- * and add suggestions to Pending Approval: updates to built-in resources, and proposed new ones.
+ * Read this circle's meeting notes (every document in its Meeting Notes folder, at any depth, plus
+ * the notes made from its meetings in Phase 7) and add suggestions to Pending Approval: updates to built-in resources, and proposed new ones.
  */
 export const POST: APIRoute = async ({ request }) => {
   const user = await signedInUser(request);
@@ -31,6 +32,7 @@ export const POST: APIRoute = async ({ request }) => {
   const notesText = [
     folder?.body ?? "",
     ...rows.filter((r) => r.status === "approved" && !r.is_folder && inFolder.has(r.id)).map((r) => r.body),
+    ...(await circleMeetingNotesText(circleId)),
   ].join("\n");
   const suggestions = scanMeetingNotes(notesText);
 

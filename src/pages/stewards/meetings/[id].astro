@@ -1,0 +1,281 @@
+---
+// One meeting's notes (Roadmap Phase 7; Q7.1–Q7.4).
+// Made from the circle's template when a scheduled meeting starts (or added with the + for a
+// meeting that wasn't scheduled). Circle notes are listed in the circle's Meeting notes section and
+// its Commons Meeting Notes folder; pod notes stay with the pod. Linked both ways with the event.
+// Visibility follows the event (members only / all stewards). Any circle member edits (Q7.3; pod
+// members and the starter for pod notes), plus admins; it saves automatically.
+import Base from "../../../layouts/Base.astro";
+import CommonsIcon from "../../../components/CommonsIcon.astro";
+import RichTextEditor from "../../../components/RichTextEditor.astro";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { ensureDueMeetingNotes, getCoreResource, getMeetingNote, meetingNoteAccess } from "../../../lib/db";
+import { MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS } from "../../../lib/meeting-notes";
+import { cleanRichText } from "../../../lib/rich-text";
+import "../../../styles/commons.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+await ensureDueMeetingNotes();
+const id = Number(Astro.params.id);
+const note = Number.isInteger(id) && id > 0 ? await getMeetingNote(id) : null;
+const access = note ? await meetingNoteAccess(note, { id: user.id, isAdmin: hasRole(user, "admin") }) : null;
+if (!note || !access?.canView) return new Response("Not found", { status: 404 });
+
+const html = cleanRichText(note.body_html);
+const typeLabel = MEETING_TYPE_LABELS[note.meeting_type];
+const folder = note.circle_id && access.canEdit ? await getCoreResource(note.circle_id, "meeting_notes") : null;
+const back = note.circle_slug
+  ? { href: `/stewards/circles/${note.circle_slug}?notes=${note.id}#meeting-notes`, label: `${note.circle_name} · Meeting notes` }
+  : { href: `/stewards/events#pods`, label: `Pod: ${note.pod_name ?? "pod"}` };
+const fmtWhen = (iso: string) =>
+  `${new Date(iso).toLocaleString("en-CA", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} UTC`;
+const editedText = note.updated_by_name
+  ? `Last edited by ${note.updated_by_name} on ${fmtWhen(note.updated_at)}`
+  : "Made from the template, not edited yet";
+---
+<Base title={`${note.title} · Meeting notes`} active={note.circle_id ? "circles" : "events"} user={user}>
+  <article
+    class="resource-page notes-page"
+    data-notes-page
+    data-id={note.id}
+    data-updated-at={note.updated_at}
+    data-slug={note.circle_slug ?? ""}
+    data-type={note.meeting_type}
+    data-type-label={typeLabel}
+  >
+    <a class="resource-page__back" href={back.href}>← {back.label}</a>
+    <h1>{note.title}</h1>
+    <div class="resource-page__meta">
+      <span class="badge"><CommonsIcon name="notes" size={14} /> Meeting notes</span>
+      <span>{note.meeting_date}</span>
+      <span>{typeLabel}</span>
+      <span class="badge" data-notes-visibility title="Follows the event’s audience">
+        <CommonsIcon name={note.visibility === "circle" ? "lock" : "people"} size={14} />
+        {NOTES_VISIBILITY_LABELS[note.visibility]}
+      </span>
+      {note.event_id ? (
+        <a href={`/stewards/events#event-${note.event_id}`} data-event-link>See the event →</a>
+      ) : (
+        <span class="meta">Not a scheduled event</span>
+      )}
+      {folder && note.circle_slug && (
+        <a href={`/stewards/commons?circle=${note.circle_slug}&folder=${folder.id}`}>In the Commons: {folder.title}</a>
+      )}
+    </div>
+    <p class="meta notes-edited" data-notes-edited>{editedText}</p>
+
+    {access.canEdit ? (
+      <>
+        <p class="lede">
+          {note.circle_id
+            ? "Anyone in the circle can add to these notes; the Secretary leads as scribe. Changes save automatically."
+            : "Anyone in the pod can add to these notes. Changes save automatically."}
+        </p>
+        <div class="notes-tools" role="group" aria-label="Notes tools">
+          <button type="button" class="btn btn--quiet" disabled aria-disabled="true" title="Coming soon" aria-label="Insert decision (coming soon)" data-insert-decision>
+            Insert decision <span class="soon">Coming soon</span>
+          </button>
+          {access.canSaveTemplate && (
+            <button type="button" class="btn btn--quiet" data-open-save-template>Save as template…</button>
+          )}
+        </div>
+        <form class="notes-editor" data-notes-form onsubmit="return false">
+          <RichTextEditor name="html" label="Notes" value={html} />
+        </form>
+        <p role="status" class="notes-status" data-notes-status>All changes saved.</p>
+      </>
+    ) : (
+      <div class="rich-text notes-body" set:html={html} />
+    )}
+  </article>
+
+  {access.canSaveTemplate && (
+    <dialog class="popup" id="save-template-dialog">
+      <form class="stack" data-save-template-form>
+        <h2>Save as template</h2>
+        <p class="meta">Future notes start from the template. The “Meeting details” at the top is left out: each meeting fills in its own.</p>
+        <fieldset class="choice-group">
+          <legend>Save as…</legend>
+          <label class="choice">
+            <input type="radio" name="mode" value="replace" checked />
+            <span>This circle’s <strong>{typeLabel}</strong> template (replaces the current one)</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="mode" value="new" />
+            <span>A new template named <input name="name" maxlength="80" placeholder="e.g. Retreat" aria-label="New template name" /></span>
+          </label>
+        </fieldset>
+        <div class="dir-actions">
+          <button type="submit" class="btn btn--primary">Save template</button>
+          <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+        </div>
+        <p role="status" class="form-error" data-save-template-status></p>
+      </form>
+    </dialog>
+  )}
+</Base>
+
+<style>
+  .notes-page {
+    max-width: 52rem;
+  }
+
+  .notes-edited {
+    margin: var(--space-1) 0 var(--space-3);
+  }
+
+  .notes-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+
+  .notes-tools .soon {
+    font-size: var(--text-xs, 0.75rem);
+    font-weight: 600;
+    margin-left: var(--space-1);
+    padding: 0 0.4rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+  }
+
+  .notes-editor :global(.rte__area) {
+    min-height: 24rem;
+    max-height: none;
+  }
+
+  .notes-status {
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+    min-height: 1.5em;
+  }
+
+  .notes-status[data-state="error"] {
+    color: var(--color-danger, #b42318);
+    font-weight: 600;
+  }
+
+  .notes-body :global(h3),
+  .notes-body :global(h4) {
+    font-size: var(--text-md);
+    margin: var(--space-3) 0 var(--space-1);
+  }
+</style>
+
+<script>
+  const page = document.querySelector<HTMLElement>("[data-notes-page]");
+  const area = page?.querySelector<HTMLElement>("[data-rte-area]");
+  const status = page?.querySelector<HTMLElement>("[data-notes-status]");
+  const edited = page?.querySelector<HTMLElement>("[data-notes-edited]");
+
+  if (page && area && status) {
+    const id = Number(page.dataset.id);
+    let base = page.dataset.updatedAt ?? "";
+    let saved = area.innerHTML;
+    let timer: number | undefined;
+    let saving = false;
+    let blocked = false;
+
+    const show = (text: string, state = "") => {
+      status.textContent = text;
+      status.dataset.state = state;
+    };
+
+    async function save(keepalive = false) {
+      window.clearTimeout(timer);
+      const html = area!.innerHTML;
+      if (blocked || html === saved) return;
+      if (saving && !keepalive) {
+        timer = window.setTimeout(() => save(), 800);
+        return;
+      }
+      saving = true;
+      show("Saving…");
+      try {
+        const res = await fetch("/api/meetings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, html, baseUpdatedAt: base }),
+          keepalive,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          saved = html;
+          base = data.updated_at;
+          show("All changes saved.");
+          if (edited) edited.textContent = "Last edited by you just now";
+        } else if (res.status === 409) {
+          blocked = true;
+          show(`${data.error} Copy anything you want to keep, then reload the page to see their version.`, "error");
+        } else {
+          show(data.error ?? "Couldn’t save. Your changes are still here; we’ll try again.", "error");
+          timer = window.setTimeout(() => save(), 5000);
+        }
+      } catch {
+        show("Couldn’t reach the site. Your changes are still here; we’ll try again.", "error");
+        timer = window.setTimeout(() => save(), 5000);
+      } finally {
+        saving = false;
+      }
+    }
+
+    const schedule = () => {
+      if (blocked) return;
+      show("Unsaved changes…");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => save(), 1200);
+    };
+    area.addEventListener("input", schedule);
+    page.querySelector(".rte__toolbar")?.addEventListener("click", () => window.setTimeout(schedule, 0));
+    area.addEventListener("blur", () => save());
+    window.addEventListener("pagehide", () => save(true));
+    window.addEventListener("beforeunload", (event) => {
+      if (!blocked && area.innerHTML !== saved) {
+        save(true);
+        event.preventDefault();
+      }
+    });
+  }
+
+  // Save as template (Q4.8): named roles and admins.
+  const dialog = document.querySelector<HTMLDialogElement>("#save-template-dialog");
+  const tplForm = document.querySelector<HTMLFormElement>("[data-save-template-form]");
+  document.querySelector("[data-open-save-template]")?.addEventListener("click", () => dialog?.showModal());
+  dialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+  tplForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!page || !area) return;
+    const out = tplForm.querySelector<HTMLElement>("[data-save-template-status]")!;
+    const data = new FormData(tplForm);
+    const mode = String(data.get("mode"));
+    const name = String(data.get("name") ?? "").trim();
+    if (mode === "new" && !name) {
+      out.textContent = "Please give the new template a name.";
+      return;
+    }
+    // Leave out this meeting's own details block.
+    const html = area.innerHTML.replace(/^\s*<h3>Meeting details<\/h3>\s*<ul>[\s\S]*?<\/ul>/i, "");
+    const res = await fetch("/api/circles/meeting-templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        mode === "new"
+          ? { action: "create", slug: page.dataset.slug, name, html }
+          : { action: "save", slug: page.dataset.slug, kind: page.dataset.type, html },
+      ),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t save the template.";
+      return;
+    }
+    out.textContent = "";
+    dialog?.close();
+    const s = page.querySelector<HTMLElement>("[data-notes-status]");
+    if (s) s.textContent = mode === "new" ? `Saved as the new template “${name}”.` : `Saved as this circle’s ${page.dataset.typeLabel} template.`;
+  });
+</script>

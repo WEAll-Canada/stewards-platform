@@ -83,6 +83,9 @@ const editData = e.can_manage
     {e.location && ` · ${e.location}`}
     {!past && e.rsvp && e.rsvp !== "cancelled" && ` · your RSVP: ${e.rsvp}`}
   </div>
+  {e.notes_id && (
+    <p class="notes-link"><a href={`/stewards/meetings/${e.notes_id}`} data-notes-link>📝 Meeting notes →</a></p>
+  )}
   {cancelled && (
     <p class="meta state-note">This event was cancelled. It will disappear from the list a week after cancelling.</p>
   )}
@@ -129,6 +132,11 @@ const editData = e.can_manage
 </li>
 
 <style>
+  .notes-link {
+    margin: var(--space-1) 0 0;
+    font-weight: 600;
+  }
+
   .event-item {
     padding-bottom: var(--space-4);
     border-bottom: 1px solid var(--color-surface-subtle);

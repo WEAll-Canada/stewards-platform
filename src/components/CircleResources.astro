@@ -17,9 +17,16 @@ import {
   parseTags,
 } from "../lib/commons";
 import { CENTRAL_CIRCLE_SLUG } from "../lib/circle-roles";
-import { ensureCoreResources, listCommonsResources, listMeetingTemplates, listSharedCommonsResources } from "../lib/db";
+import {
+  ensureCoreResources,
+  listCircleMeetingNotes,
+  listCommonsResources,
+  listMeetingTemplates,
+  listSharedCommonsResources,
+} from "../lib/db";
 import type { CommonsResourceRow } from "../lib/db";
-import { circleTemplates } from "../lib/meeting-notes";
+import { MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS, circleTemplates } from "../lib/meeting-notes";
+import { richTextToPlain } from "../lib/rich-text";
 import "../styles/commons.css";
 
 interface Props {
@@ -77,6 +84,12 @@ const notesIds = meetingNotes ? insideFolder(rows, meetingNotes.id) : new Set<nu
 const showTemplates = memberView && !!meetingNotes && currentId === meetingNotes.id;
 const templates = showTemplates ? circleTemplates(await listMeetingTemplates(circle.id)) : [];
 const templatesHref = `/stewards/commons/templates/${circle.slug}`;
+// Each meeting's notes (Roadmap 7.1), newest first, filed in the Meeting Notes folder.
+const allNotes = memberView && meetingNotes ? await listCircleMeetingNotes(circle.id) : [];
+const notesList = showTemplates ? allNotes : [];
+if (meetingNotes && allNotes.length) {
+  childCount.set(meetingNotes.id, (childCount.get(meetingNotes.id) ?? 0) + allNotes.length);
+}
 
 // Data for search + knowledge graph (approved resources only; folders aren't content).
 const graphData = resources.filter((r) => !r.is_folder).map((r) => ({
@@ -216,6 +229,27 @@ const addingTo = current ? current.title : "the top level";
           </span>
         </article>
       )}
+      {notesList.map((n) => (
+        <article class="card card--core" data-meeting-notes-card={n.id}>
+          <div class="card__preview" aria-hidden="true">
+            <p>{richTextToPlain(n.body_html).slice(0, 220)}</p>
+          </div>
+          <div class="card__foot">
+            <h3 class="card__title">
+              <a class="card__link" href={`/stewards/meetings/${n.id}`}>
+                {n.meeting_date} · {n.title}
+              </a>
+            </h3>
+            <p class="card__meta">
+              {MEETING_TYPE_LABELS[n.meeting_type]} · {NOTES_VISIBILITY_LABELS[n.visibility]}
+              {n.updated_by_name ? ` · edited by ${n.updated_by_name}` : ""}
+            </p>
+          </div>
+          <span class="card__corner tip tip--end" data-tip="Meeting notes">
+            <CommonsIcon name="notes" size={18} />
+          </span>
+        </article>
+      ))}
       {memberView && (
         <>
           <button type="button" class="card card--add" data-open-add data-add-card>
@@ -450,7 +484,7 @@ const addingTo = current ? current.title : "the top level";
       if (pageQuery || card.dataset.here === "1") total += 1;
       card.querySelectorAll<HTMLElement>("[data-location]").forEach((l) => (l.hidden = !pageQuery));
     }
-    document.querySelectorAll<HTMLElement>("[data-add-card], [data-templates-card]").forEach((b) => (b.hidden = !!pageQuery));
+    document.querySelectorAll<HTMLElement>("[data-add-card], [data-templates-card], [data-meeting-notes-card]").forEach((b) => (b.hidden = !!pageQuery));
     if (sharedSection) {
       const any = sharedSection.querySelector("[data-resource-card]:not([hidden])");
       sharedSection.hidden = pageQuery ? !any : inFolder;
@@ -874,7 +908,7 @@ const addingTo = current ? current.title : "the top level";
   function sortCards(mode: string) {
     for (const grid of document.querySelectorAll<HTMLElement>("[data-resource-grid], [data-shared-grid]")) {
       const items = Array.from(grid.querySelectorAll<HTMLElement>(":scope > [data-resource-card]"));
-      const tail = Array.from(grid.querySelectorAll<HTMLElement>(":scope > [data-templates-card], :scope > [data-add-card]"));
+      const tail = Array.from(grid.querySelectorAll<HTMLElement>(":scope > [data-meeting-notes-card], :scope > [data-templates-card], :scope > [data-add-card]"));
       items.sort((a, b) => {
         const pa = a.dataset.pinned ?? "";
         const pb = b.dataset.pinned ?? "";

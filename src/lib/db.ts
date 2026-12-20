@@ -3,6 +3,17 @@ import { env } from "cloudflare:workers";
 import { CORE_RESOURCES } from "./commons";
 import type { TemplateRow } from "./meeting-notes";
 import {
+  MEETING_TYPE_LABELS,
+  buildMeetingNotesHtml,
+  circleTemplates,
+  notesVisibilityFor,
+  standardTemplate,
+  type MeetingType,
+  type NotesVisibility,
+} from "./meeting-notes";
+import { eventSubLabel, formatEventWhen } from "./events";
+import { cleanRichText, richTextToPlain } from "./rich-text";
+import {
   CENTRAL_CIRCLE_SLUG,
   NAMED_ROLE_LABELS,
   NAMED_ROLES,
@@ -3843,6 +3854,8 @@ export type EventRow = {
   cancelled_at: string | null;
   /** 1 if the viewer may edit, pause or cancel it (Q5.9). */
   can_manage: number;
+  /** The meeting notes made from this event (Phase 7), if any. */
+  notes_id: number | null;
   rsvp: string | null;
   going_count: number;
   interested_count: number;
@@ -3852,12 +3865,15 @@ export type EventRow = {
 
 export async function listEventsForUser(userId: number, isAdmin = false): Promise<EventRow[]> {
   await purgeCancelledEvents();
+  // Meetings that just started get their notes now, so the list can link to them (Phase 7).
+  await ensureDueMeetingNotes();
   const { results } = await env.DB.prepare(
     `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
             e.event_type, e.sub_label, e.status, e.circle_id, e.created_by,
             e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
             c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
             e.paused_at, e.cancelled_at,
+            (SELECT mn.id FROM meeting_notes mn WHERE mn.event_id = e.id) AS notes_id,
             (?3 = 1 OR e.created_by = ?1
               OR e.circle_id IN (SELECT circle_id FROM circle_role_assignments WHERE user_id = ?1)
               OR e.pod_id IN (SELECT id FROM pods WHERE created_by = ?1)) AS can_manage,
@@ -4397,13 +4413,16 @@ export async function syncEventReminders(userId: number, now = new Date()): Prom
               '/stewards/events#event-' || e.id, 'reminder_hour:' || e.id
        ${going} AND e.starts_at > ?2 AND e.starts_at <= ?3`,
     ).bind(userId, nowS, in1h),
-    // Follow-up after the meeting. Meeting notes made from events (Phase 7) will be linked here.
+    // Follow-up after the meeting, linking to its notes (Q5.6, Phase 7) when it has some.
     env.DB.prepare(
       `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
        SELECT ?1, 'follow_up', e.id,
-              'How did ' || e.title || ' go? ' || CASE WHEN c.slug IS NOT NULL
-                THEN 'Find its notes on the ' || c.name || ' page.' ELSE 'See what''s coming next.' END,
-              CASE WHEN c.slug IS NOT NULL THEN '/stewards/circles/' || c.slug ELSE '/stewards/events' END,
+              'How did ' || e.title || ' go? ' || CASE
+                WHEN EXISTS (SELECT 1 FROM meeting_notes mn WHERE mn.event_id = e.id) THEN 'Read or add to its meeting notes.'
+                WHEN c.slug IS NOT NULL THEN 'Find its notes on the ' || c.name || ' page.'
+                ELSE 'See what''s coming next.' END,
+              COALESCE((SELECT '/stewards/meetings/' || mn.id FROM meeting_notes mn WHERE mn.event_id = e.id),
+                CASE WHEN c.slug IS NOT NULL THEN '/stewards/circles/' || c.slug ELSE '/stewards/events' END),
               'follow_up:' || e.id
        ${going} AND COALESCE(e.ends_at, e.starts_at) <= ?2 AND COALESCE(e.ends_at, e.starts_at) > ?5`,
     ).bind(userId, nowS, in1h, in24h, ago3d),
@@ -4416,6 +4435,8 @@ export async function getNotificationSummary(
   limit = 8,
 ): Promise<{ unread: number; items: NotificationRow[] }> {
   try {
+    // Notes first, so a follow-up added now can link to them (Phase 7).
+    await ensureDueMeetingNotes();
     await syncEventReminders(userId);
     const { results } = await env.DB.prepare(
       `SELECT id, kind, event_id, message, href, created_at, read_at
@@ -6071,4 +6092,306 @@ export async function deleteCommonsComment(input: { id: number; resourceId: numb
     subjectId: String(input.resourceId),
     detail: input.title.slice(0, 200),
   });
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 7: meeting notes made from events (Q7.1–Q7.4, Q4.8).
+
+/** Notes are made for meetings that started at most this long ago (older events are left alone). */
+const NOTES_LOOKBACK_MS = 14 * 86400000;
+
+/** Pick the circle's template for a meeting type (or the standard text, for pods). */
+async function notesTemplateFor(circleId: number | null, type: MeetingType): Promise<string> {
+  if (!circleId) return standardTemplate(type);
+  const templates = circleTemplates(await listMeetingTemplates(circleId));
+  return templates.find((t) => t.kind === type)?.html ?? standardTemplate(type);
+}
+
+async function goingNames(eventId: number): Promise<string[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+     FROM event_rsvps r JOIN users u ON u.id = r.user_id LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE r.event_id = ? AND r.status = 'going'
+     ORDER BY display_name COLLATE NOCASE LIMIT 60`,
+  )
+    .bind(eventId)
+    .all<{ display_name: string }>();
+  return results.map((r) => r.display_name);
+}
+
+/**
+ * Make notes for every circle or pod meeting that has started (Q7.1 / Q4.8: on the day, when the
+ * meeting starts) and doesn't have notes yet. Safe to call on any page load: each event gets one
+ * set of notes at most (unique index). Paused, cancelled and unapproved events get none.
+ */
+export async function ensureDueMeetingNotes(now = new Date()): Promise<number> {
+  try {
+    const nowS = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const since = new Date(now.getTime() - NOTES_LOOKBACK_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const { results } = await env.DB.prepare(
+      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.location, e.visibility, e.event_type, e.sub_label,
+              e.circle_id, e.pod_id
+       FROM events e
+       WHERE e.starts_at <= ?1 AND e.starts_at > ?2
+         AND e.status = 'approved' AND e.paused_at IS NULL AND e.cancelled_at IS NULL
+         AND (e.circle_id IS NOT NULL OR e.pod_id IS NOT NULL)
+         AND NOT EXISTS (SELECT 1 FROM meeting_notes mn WHERE mn.event_id = e.id)
+       ORDER BY e.starts_at ASC LIMIT 25`,
+    )
+      .bind(nowS, since)
+      .all<{
+        id: number; title: string; starts_at: string; ends_at: string | null; location: string;
+        visibility: string; event_type: MeetingType; sub_label: string; circle_id: number | null; pod_id: number | null;
+      }>();
+    let made = 0;
+    for (const e of results) {
+      // Pod meetings use the Loose template (Q7.4); circle meetings the circle's template for the type.
+      const type: MeetingType = e.circle_id ? e.event_type : "loose";
+      const html = buildMeetingNotesHtml(
+        {
+          title: e.title,
+          when: formatEventWhen(e),
+          typeLabel: MEETING_TYPE_LABELS[e.event_type] ?? "Meeting",
+          subLabel: eventSubLabel(e.sub_label),
+          location: e.location,
+          going: await goingNames(e.id),
+        },
+        await notesTemplateFor(e.circle_id, type),
+      );
+      const res = await env.DB.prepare(
+        `INSERT OR IGNORE INTO meeting_notes
+           (event_id, circle_id, pod_id, title, meeting_date, meeting_type, visibility, body_html, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          e.id,
+          e.circle_id,
+          e.circle_id ? null : e.pod_id,
+          e.title,
+          e.starts_at.slice(0, 10),
+          type,
+          notesVisibilityFor(e.visibility),
+          cleanRichText(html),
+          nowS,
+          nowS,
+        )
+        .run();
+      made += res.meta.changes ?? 0;
+    }
+    return made;
+  } catch {
+    // Never break a page because notes couldn't be made (e.g. before the migration runs).
+    return 0;
+  }
+}
+
+export type MeetingNoteRow = {
+  id: number;
+  event_id: number | null;
+  circle_id: number | null;
+  pod_id: number | null;
+  title: string;
+  meeting_date: string;
+  meeting_type: MeetingType;
+  /** While the event exists, its audience decides (7.3); otherwise the stored copy. */
+  visibility: NotesVisibility;
+  body_html: string;
+  updated_at: string;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  created_by: number | null;
+  circle_name: string | null;
+  circle_slug: string | null;
+  pod_name: string | null;
+  pod_created_by: number | null;
+  event_starts_at: string | null;
+  event_ends_at: string | null;
+};
+
+const NOTES_SELECT = `
+  SELECT mn.id, mn.event_id, mn.circle_id, mn.pod_id, mn.title, mn.meeting_date, mn.meeting_type,
+         CASE WHEN e.id IS NULL THEN mn.visibility WHEN e.visibility = 'circle' THEN 'circle' ELSE 'stewards' END
+           AS visibility,
+         mn.body_html, mn.updated_at, mn.updated_by, mn.created_by,
+         CASE WHEN mn.updated_by IS NULL THEN NULL ELSE COALESCE(NULLIF(up.display_name, ''), uu.email) END
+           AS updated_by_name,
+         c.name AS circle_name, c.slug AS circle_slug, pd.name AS pod_name, pd.created_by AS pod_created_by,
+         e.starts_at AS event_starts_at, e.ends_at AS event_ends_at
+  FROM meeting_notes mn
+  LEFT JOIN events e ON e.id = mn.event_id
+  LEFT JOIN circles c ON c.id = mn.circle_id
+  LEFT JOIN pods pd ON pd.id = mn.pod_id
+  LEFT JOIN users uu ON uu.id = mn.updated_by
+  LEFT JOIN profiles up ON up.user_id = mn.updated_by`;
+
+export async function getMeetingNote(id: number): Promise<MeetingNoteRow | null> {
+  try {
+    return (await env.DB.prepare(`${NOTES_SELECT} WHERE mn.id = ?`).bind(id).first<MeetingNoteRow>()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** A circle's notes, newest meeting first (7.5). */
+export async function listCircleMeetingNotes(circleId: number): Promise<MeetingNoteRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${NOTES_SELECT} WHERE mn.circle_id = ? ORDER BY mn.meeting_date DESC, mn.id DESC LIMIT 300`,
+    )
+      .bind(circleId)
+      .all<MeetingNoteRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** Notes for each pod (Q7.4), newest first, keyed by pod id. */
+export async function listPodMeetingNotes(podIds: number[]): Promise<Map<number, MeetingNoteRow[]>> {
+  const out = new Map<number, MeetingNoteRow[]>();
+  if (podIds.length === 0) return out;
+  try {
+    const { results } = await env.DB.prepare(
+      `${NOTES_SELECT} WHERE mn.pod_id IN (${podIds.map(() => "?").join(",")})
+       ORDER BY mn.meeting_date DESC, mn.id DESC`,
+    )
+      .bind(...podIds)
+      .all<MeetingNoteRow>();
+    for (const r of results) out.set(r.pod_id!, [...(out.get(r.pod_id!) ?? []), r]);
+  } catch {
+    // Before the migration: no notes yet.
+  }
+  return out;
+}
+
+/** The notes made from each of these events, keyed by event id (links from events, 7.1). */
+export async function meetingNoteIdsForEvents(eventIds: number[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  if (eventIds.length === 0) return out;
+  try {
+    for (let i = 0; i < eventIds.length; i += 90) {
+      const chunk = eventIds.slice(i, i + 90);
+      const { results } = await env.DB.prepare(
+        `SELECT id, event_id FROM meeting_notes WHERE event_id IN (${chunk.map(() => "?").join(",")})`,
+      )
+        .bind(...chunk)
+        .all<{ id: number; event_id: number }>();
+      for (const r of results) out.set(r.event_id, r.id);
+    }
+  } catch {
+    // Before the migration: no notes yet.
+  }
+  return out;
+}
+
+/**
+ * Who may do what with a set of notes (Q7.3, Q7.4, 7.3):
+ * - edit: site admins, and members of the circle (any member; the Secretary leads as scribe), or
+ *   for pod notes the pod's members and starter;
+ * - see: everyone who can edit, plus every steward when the notes are for all stewards;
+ * - save as a template: the circle's named roles and admins (as for templates themselves).
+ */
+export async function meetingNoteAccess(
+  note: Pick<MeetingNoteRow, "circle_id" | "pod_id" | "pod_created_by" | "visibility">,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<{ canView: boolean; canEdit: boolean; canSaveTemplate: boolean }> {
+  if (viewer.isAdmin) return { canView: true, canEdit: true, canSaveTemplate: !!note.circle_id };
+  let member = false;
+  let named = false;
+  if (note.circle_id) {
+    const role = await getCircleRole(note.circle_id, viewer.id);
+    member = role !== null;
+    named = role === "lead";
+  } else if (note.pod_id) {
+    member = note.pod_created_by === viewer.id || (await isPodMember(note.pod_id, viewer.id));
+  }
+  return { canView: member || note.visibility === "stewards", canEdit: member, canSaveTemplate: named };
+}
+
+/**
+ * Save edits to notes (7.4: saves automatically). If someone else saved since this person's copy
+ * was loaded (baseUpdatedAt differs), nothing is saved and the newer version is returned, so two
+ * people writing at once don't wipe each other's work. The html must already be cleaned.
+ */
+export async function saveMeetingNote(input: {
+  id: number;
+  html: string;
+  actorId: number;
+  baseUpdatedAt: string | null;
+}): Promise<
+  | { ok: true; updated_at: string }
+  | { ok: false; conflict: { body_html: string; updated_at: string; updated_by_name: string | null } }
+> {
+  const now = nowIso();
+  const res = await env.DB.prepare(
+    `UPDATE meeting_notes SET body_html = ?1, updated_by = ?2, updated_at = ?3
+     WHERE id = ?4 AND (?5 IS NULL OR updated_at = ?5 OR updated_by = ?2)`,
+  )
+    .bind(input.html, input.actorId, now, input.id, input.baseUpdatedAt)
+    .run();
+  if (res.meta.changes) return { ok: true, updated_at: now };
+  const latest = await getMeetingNote(input.id);
+  return {
+    ok: false,
+    conflict: {
+      body_html: latest?.body_html ?? "",
+      updated_at: latest?.updated_at ?? "",
+      updated_by_name: latest?.updated_by_name ?? null,
+    },
+  };
+}
+
+/**
+ * Notes for a meeting that wasn't scheduled as an event (7.5's +), from the circle's template for
+ * the chosen type (pods: the Loose template). Access is checked in the API route.
+ */
+export async function createUnscheduledMeetingNote(input: {
+  circleId: number | null;
+  podId: number | null;
+  title: string;
+  date: string;
+  type: MeetingType;
+  visibility: NotesVisibility;
+  actorId: number;
+}): Promise<number> {
+  const type: MeetingType = input.circleId ? input.type : "loose";
+  const html = buildMeetingNotesHtml(
+    { title: input.title, when: input.date, typeLabel: MEETING_TYPE_LABELS[type], going: [] },
+    await notesTemplateFor(input.circleId, type),
+  ).replace(/<li><strong>Going:<\/strong> No RSVPs yet<\/li>/, "<li><strong>Who came:</strong> </li>");
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO meeting_notes
+       (circle_id, pod_id, title, meeting_date, meeting_type, visibility, body_html, created_by, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.circleId ? null : input.podId,
+      input.title,
+      input.date,
+      type,
+      input.visibility,
+      cleanRichText(html),
+      input.actorId,
+      input.actorId,
+      now,
+      now,
+    )
+    .first<{ id: number }>();
+  const id = row!.id;
+  await logActivity({
+    actorId: input.actorId,
+    action: "meeting_notes.create",
+    subjectType: "meeting_notes",
+    subjectId: String(id),
+    detail: `${input.title} (${input.date})`,
+  });
+  return id;
+}
+
+/** Plain text of a circle's notes, for the "From meeting notes" scan (7.7). */
+export async function circleMeetingNotesText(circleId: number): Promise<string[]> {
+  return (await listCircleMeetingNotes(circleId)).map((n) => richTextToPlain(n.body_html));
 }

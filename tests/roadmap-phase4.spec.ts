@@ -96,7 +96,9 @@ test("4.1: every circle page shows the standard sections and the circle's add-on
   // Standard clusters (Q4.7): Meetings & events beside Meeting notes, Agenda beside Decision log,
   // and the Terms of Reference link just below Aims & Domain.
   await expect(page.locator("#meetings #events")).toBeVisible();
-  await expect(page.locator("#meetings #meeting-notes")).toContainText("Coming soon");
+  // Meeting notes were "Coming soon" until Phase 7 built them: now the section lists notes and templates.
+  await expect(page.locator("#meetings #meeting-notes")).toContainText("Templates");
+  await expect(page.locator("#meetings #meeting-notes")).not.toContainText("Coming soon");
   await expect(page.locator("#agenda-decisions #agenda")).toContainText("Coming soon");
   await expect(page.locator("#agenda-decisions #decisions")).toBeVisible();
   await expect(page.locator("#aims-domain").getByRole("link", { name: /full Terms of Reference/ })).toBeVisible();

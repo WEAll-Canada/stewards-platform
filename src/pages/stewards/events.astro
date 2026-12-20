@@ -9,6 +9,7 @@ import {
   listEventApprovalQueue,
   listEventsForUser,
   listMySubmittedEvents,
+  listPodMeetingNotes,
   listPodMembers,
   listPodsForUser,
   podIsClosed,
@@ -49,6 +50,11 @@ const podRank = (p: { status: string; ends_on: string | null; circle_id: number 
   p.status === "pending" ? 0 : p.status === "approved" && !podIsClosed(p, todayIso) ? 1 : 2;
 const pods = (await listPodsForUser({ id: user.id, isAdmin })).sort((a, b) => podRank(a) - podRank(b) || b.id - a.id);
 const podMembers = await listPodMembers(pods.map((p) => p.id));
+// Pod meeting notes (Q7.4): members, the starter and admins see all; others only notes for all stewards.
+const podNotes = await listPodMeetingNotes(pods.map((p) => p.id));
+const podInsider = (p: (typeof pods)[number]) => isAdmin || !!p.is_member || p.created_by === user.id;
+const visiblePodNotes = (p: (typeof pods)[number]) =>
+  (podNotes.get(p.id) ?? []).filter((n) => podInsider(p) || n.visibility === "stewards");
 const openPods = pods.filter((p) => p.status === "approved" && !podIsClosed(p, todayIso));
 // Any steward can add meetings to any open pod (Q5.8).
 const myOpenPods = openPods;
@@ -358,6 +364,26 @@ for (const e of events) {
                 </div>
               )}
 
+              {(visiblePodNotes(p).length > 0 || (p.status === "approved" && podInsider(p))) && (
+                <div class="pod-card__meetings pod-card__notes">
+                  <h4>Meeting notes</h4>
+                  {visiblePodNotes(p).length === 0 ? (
+                    <p class="meta">No notes yet. Notes are made when each pod meeting starts.</p>
+                  ) : (
+                    <ul>
+                      {visiblePodNotes(p).slice(0, 8).map((n) => (
+                        <li><a href={`/stewards/meetings/${n.id}`}>{n.meeting_date} · {n.title}</a></li>
+                      ))}
+                    </ul>
+                  )}
+                  {p.status === "approved" && podInsider(p) && (
+                    <button class="btn btn--quiet" type="button" data-add-pod-notes data-pod-id={p.id} data-pod-name={p.name}>
+                      + Add notes
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div class="dir-actions">
                 {open && !p.is_member && (
                   <button class="btn btn--primary pod-btn" type="button" data-pod-action="join">Join</button>
@@ -393,6 +419,26 @@ for (const e of events) {
       </ul>
     )}
   </div>
+
+  <dialog id="add-pod-notes-dialog" class="popup">
+    <form class="stack" data-add-pod-notes-form>
+      <h2>Add meeting notes</h2>
+      <p class="meta">For a pod meeting that wasn’t scheduled as an event. Starts from the Loose meeting template.</p>
+      <input type="hidden" name="podId" />
+      <label>Meeting name <input name="title" required maxlength="120" /></label>
+      <label>Date <input type="date" name="date" required value={todayIso} /></label>
+      <fieldset class="choice-group">
+        <legend>Who can see the notes</legend>
+        <label class="choice"><input type="radio" name="visibility" value="circle" checked /> <span>Pod members only</span></label>
+        <label class="choice"><input type="radio" name="visibility" value="stewards" /> <span>All stewards</span></label>
+      </fieldset>
+      <div class="dir-actions">
+        <button type="submit" class="btn btn--primary">Add notes</button>
+        <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+      </div>
+      <p role="status" class="form-error" data-add-pod-notes-status></p>
+    </form>
+  </dialog>
 
   <dialog id="subscribe-dialog" class="popup">
     <div class="stack">
@@ -1543,5 +1589,36 @@ for (const e of events) {
     if (confirm("Make a new link? Calendars using the old link will stop updating until you add the new one.")) {
       void loadFeed(true);
     }
+  });
+</script>
+
+<script>
+  // Pod meeting notes (Q7.4): + Add notes for a pod meeting that wasn't scheduled.
+  const podNotesDialog = document.querySelector<HTMLDialogElement>("#add-pod-notes-dialog");
+  const podNotesForm = document.querySelector<HTMLFormElement>("[data-add-pod-notes-form]");
+  document.querySelectorAll<HTMLButtonElement>("[data-add-pod-notes]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!podNotesForm || !podNotesDialog) return;
+      podNotesForm.podId.value = btn.dataset.podId ?? "";
+      podNotesForm.querySelector<HTMLInputElement>("[name=title]")!.value = `${btn.dataset.podName ?? "Pod"} meetup`;
+      podNotesDialog.showModal();
+    }),
+  );
+  podNotesDialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => podNotesDialog.close());
+  podNotesForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = podNotesForm.querySelector<HTMLElement>("[data-add-pod-notes-status]")!;
+    const data = Object.fromEntries(new FormData(podNotesForm));
+    const res = await fetch("/api/meetings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", ...data, podId: Number(data.podId), type: "loose" }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t add the notes.";
+      return;
+    }
+    location.href = result.href;
   });
 </script>
