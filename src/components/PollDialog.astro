@@ -1,0 +1,137 @@
+---
+// "Add a poll" pop-up for meeting notes (Roadmap 8.5; Q8.3, Q8.4, Q8.6). Opened by any button
+// with data-open-poll. Any member editing the notes can ask the circle's members; named roles and
+// admins (canAskOthers) can also ask named roles, picked stewards or all stewards.
+import { POLL_AUDIENCES, POLL_KINDS, POLL_OPTIONS_MAX, POLL_OPTION_MAX, POLL_QUESTION_MAX, POLL_DETAILS_MAX } from "../lib/polls";
+
+interface Props {
+  meetingNoteId: number;
+  circleName: string;
+  canAskOthers: boolean;
+  stewards: { id: number; name: string }[];
+}
+const { meetingNoteId, circleName, canAskOthers, stewards } = Astro.props;
+const audiences = POLL_AUDIENCES.filter((a) => canAskOthers || !a.namedOnly);
+---
+<dialog class="popup poll-dialog" id="poll-dialog">
+  <form class="stack" data-poll-form data-note-id={meetingNoteId}>
+    <h2>Add a poll</h2>
+    <p class="meta">Gather feedback before the meeting. Everyone you ask gets a message, a notice and an email with a link to answer. Answers show here live.</p>
+    <label>Question <input name="question" required maxlength={POLL_QUESTION_MAX} /></label>
+    <label>More details (optional) <textarea name="details" rows="2" maxlength={POLL_DETAILS_MAX}></textarea></label>
+
+    <fieldset class="choice-group">
+      <legend>Kind of answer</legend>
+      {POLL_KINDS.map((k, i) => (
+        <label class="choice"><input type="radio" name="kind" value={k.key} checked={i === 0} /> <span>{k.label}</span></label>
+      ))}
+    </fieldset>
+
+    <label data-poll-options-field>
+      Choices (one per line, 2 to {POLL_OPTIONS_MAX})
+      <textarea name="options" rows="4" data-max-line={POLL_OPTION_MAX} placeholder={"Yes\nNo\nNeed more information"}></textarea>
+    </label>
+
+    <label class="choice">
+      <input type="checkbox" name="anonymous" />
+      <span>Anonymous (don’t show who answered what)</span>
+    </label>
+
+    <fieldset class="choice-group">
+      <legend>Who to ask</legend>
+      {audiences.map((a, i) => (
+        <label class="choice">
+          <input type="radio" name="audience" value={a.key} checked={i === 0} />
+          <span>{a.key === "members" ? `${circleName}’s members` : a.label}</span>
+        </label>
+      ))}
+    </fieldset>
+
+    {canAskOthers && (
+      <fieldset class="choice-group" data-poll-people hidden>
+        <legend>Pick stewards</legend>
+        <input type="search" placeholder="Search by name" aria-label="Search stewards by name" data-poll-people-search />
+        <div class="poll-people">
+          {stewards.map((s) => (
+            <label class="choice" data-name={s.name.toLowerCase()}>
+              <input type="checkbox" name="people" value={s.id} /> <span>{s.name}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    )}
+
+    <div class="dir-actions">
+      <button type="submit" class="btn btn--primary">Send poll</button>
+      <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+    </div>
+    <p role="status" class="form-error" data-poll-form-status></p>
+  </form>
+</dialog>
+
+<script>
+  const dialog = document.querySelector<HTMLDialogElement>("#poll-dialog");
+  const form = dialog?.querySelector<HTMLFormElement>("[data-poll-form]");
+  const optionsField = form?.querySelector<HTMLElement>("[data-poll-options-field]");
+  const people = form?.querySelector<HTMLElement>("[data-poll-people]");
+
+  const sync = () => {
+    if (!form) return;
+    const data = new FormData(form);
+    if (optionsField) optionsField.hidden = data.get("kind") === "text";
+    if (people) people.hidden = data.get("audience") !== "people";
+  };
+  form?.addEventListener("change", sync);
+
+  form?.querySelector<HTMLInputElement>("[data-poll-people-search]")?.addEventListener("input", (event) => {
+    const q = (event.target as HTMLInputElement).value.trim().toLowerCase();
+    form.querySelectorAll<HTMLElement>("[data-poll-people] [data-name]").forEach((el) => {
+      el.hidden = !!q && !(el.dataset.name ?? "").includes(q);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-poll]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!dialog || !form) return;
+      form.reset();
+      sync();
+      btn.closest("details")?.removeAttribute("open");
+      dialog.showModal();
+    }),
+  );
+  dialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = form.querySelector<HTMLElement>("[data-poll-form-status]")!;
+    const submit = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+    const data = new FormData(form);
+    submit.disabled = true;
+    out.textContent = "Sending…";
+    const res = await fetch("/api/polls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        meetingNoteId: Number(form.dataset.noteId),
+        question: data.get("question"),
+        details: data.get("details"),
+        kind: data.get("kind"),
+        anonymous: data.get("anonymous") === "on",
+        audience: data.get("audience"),
+        options: String(data.get("options") ?? "").split("\n"),
+        peopleIds: data.getAll("people").map(Number),
+      }),
+    });
+    const result = await res.json().catch(() => ({}));
+    submit.disabled = false;
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t send the poll. Please try again.";
+      return;
+    }
+    out.textContent = "";
+    dialog?.close();
+    window.location.hash = "polls";
+    window.location.reload();
+  });
+</script>

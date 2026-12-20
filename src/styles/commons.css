@@ -1556,3 +1556,31 @@
 .mention-list li:hover {
   background: var(--color-surface-subtle);
 }
+
+/* Radio and checkbox rows (used in pop-ups such as Add to agenda, Add a poll and the poll page). */
+.choice-group {
+  border: 1px solid var(--color-surface-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.choice-group legend {
+  font-weight: 700;
+  padding: 0 0.25rem;
+}
+
+.choice {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  font-weight: 400;
+}
+
+.choice > input[type="radio"],
+.choice > input[type="checkbox"] {
+  padding: 0;
+  flex: none;
+}

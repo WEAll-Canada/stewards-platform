@@ -1,0 +1,132 @@
+---
+// One poll (Roadmap 8.5; Q8.3, Q8.8). The people asked answer here (the message, bell notice and
+// email all link here) and can change their answer while it's open. Results show to anyone who can
+// read the poll's meeting notes, and to each person asked once they've answered.
+import Base from "../../../layouts/Base.astro";
+import CommonsIcon from "../../../components/CommonsIcon.astro";
+import { currentUser, hasRole } from "../../../lib/auth";
+import { getPoll, getPollResults, listPollOptions } from "../../../lib/db";
+import { renderPollResults } from "../../../lib/poll-render";
+import { POLL_TEXT_MAX, pollAccess, pollAudienceLabel, pollKindLabel } from "../../../lib/polls";
+import "../../../styles/commons.css";
+import "../../../styles/polls.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const id = Number(Astro.params.id);
+const poll = Number.isInteger(id) && id > 0 ? await getPoll(id) : null;
+const access = poll ? await pollAccess(poll, { id: user.id, isAdmin: hasRole(user, "admin") }) : null;
+if (!poll || !access || (!access.canViewResults && !access.isRecipient)) return new Response("Not found", { status: 404 });
+
+const options = poll.kind === "text" ? [] : await listPollOptions(poll.id);
+const results = access.canViewResults ? await getPollResults(poll) : null;
+const mine = new Set(access.myAnswer?.optionIds ?? []);
+---
+<Base title={`${poll.question} · Poll`} active="circles" user={user}>
+  <article class="resource-page poll-page" data-poll-page data-id={poll.id} data-kind={poll.kind} data-recipients={poll.recipient_count}>
+    {poll.meeting_note_id ? (
+      <a class="resource-page__back" href={`/stewards/meetings/${poll.meeting_note_id}#polls`}>← {poll.meeting_note_title ?? "Meeting notes"}</a>
+    ) : (
+      <a class="resource-page__back" href={`/stewards/circles/${poll.circle_slug}`}>← {poll.circle_name}</a>
+    )}
+    <h1>{poll.question}</h1>
+    <div class="resource-page__meta">
+      <span class="badge"><CommonsIcon name="people" size={14} /> Poll · {poll.circle_name}</span>
+      <span>{pollKindLabel(poll.kind)}</span>
+      <span data-poll-privacy>{poll.anonymous ? "Anonymous: names aren’t shown" : "Named: everyone sees who answered what"}</span>
+      <span>Asked: {pollAudienceLabel(poll.audience)}</span>
+      {poll.status === "closed" ? <span class="badge badge--pending" data-poll-closed>Closed</span> : <span class="badge">Open</span>}
+    </div>
+    <p class="meta">Added by {poll.created_by_name ?? "a steward"} on {poll.created_at.slice(0, 10)}</p>
+    {poll.details && <p class="poll-details">{poll.details}</p>}
+
+    {access.canAnswer ? (
+      <form class="poll-answer stack" data-poll-answer>
+        <h2>{access.answered ? "Your answer (you can change it)" : "Your answer"}</h2>
+        {poll.kind === "text" ? (
+          <label>
+            <span class="sr-only">Your answer</span>
+            <textarea name="text" rows="4" maxlength={POLL_TEXT_MAX} required>{access.myAnswer?.text ?? ""}</textarea>
+          </label>
+        ) : (
+          <fieldset class="choice-group">
+            <legend>{poll.kind === "single" ? "Pick one" : "Pick any that apply"}</legend>
+            {options.map((o) => (
+              <label class="choice">
+                <input type={poll.kind === "single" ? "radio" : "checkbox"} name="option" value={o.id} checked={mine.has(o.id)} />
+                <span>{o.label}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        <div class="dir-actions">
+          <button type="submit" class="btn btn--primary">{access.answered ? "Update my answer" : "Send my answer"}</button>
+        </div>
+        <p role="status" class="form-error" data-poll-answer-status></p>
+      </form>
+    ) : access.isRecipient && poll.status === "closed" ? (
+      <p class="meta">This poll is closed, so answers can’t be added or changed.</p>
+    ) : !access.isRecipient ? (
+      <p class="meta" data-poll-not-asked>You weren’t asked in this poll, so you can see the results but not answer.</p>
+    ) : null}
+
+    <section class="poll-results" aria-labelledby="poll-results-heading">
+      <h2 id="poll-results-heading">Results</h2>
+      {results ? (
+        <div data-poll-results set:html={renderPollResults(results, { kind: poll.kind, recipients: poll.recipient_count })} />
+      ) : (
+        <p class="meta" data-poll-results-hidden>Results show here once you’ve answered.</p>
+      )}
+    </section>
+
+    {access.canClose && (
+      <div class="dir-actions">
+        <button type="button" class="btn btn--quiet" data-poll-status={poll.status === "open" ? "close" : "reopen"}>
+          {poll.status === "open" ? "Close this poll" : "Open it again"}
+        </button>
+      </div>
+    )}
+  </article>
+</Base>
+
+<script>
+  const page = document.querySelector<HTMLElement>("[data-poll-page]");
+  const form = page?.querySelector<HTMLFormElement>("[data-poll-answer]");
+  const id = Number(page?.dataset.id);
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = form.querySelector<HTMLElement>("[data-poll-answer-status]")!;
+    const data = new FormData(form);
+    const res = await fetch("/api/polls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "answer",
+        id,
+        text: data.get("text") ?? "",
+        optionIds: data.getAll("option").map(Number),
+      }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t save your answer. Please try again.";
+      return;
+    }
+    window.location.reload();
+  });
+
+  page?.querySelector<HTMLButtonElement>("[data-poll-status]")?.addEventListener("click", async (event) => {
+    const btn = event.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    const res = await fetch("/api/polls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: btn.dataset.pollStatus, id }),
+    });
+    if (res.ok) window.location.reload();
+    else btn.disabled = false;
+  });
+</script>

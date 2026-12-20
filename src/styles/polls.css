@@ -1,0 +1,158 @@
+/* Polls (Roadmap Phase 8b, 8.5): the poll page and the Polls widget in meeting notes. */
+
+.poll-page {
+  max-width: 48rem;
+}
+
+.poll-details {
+  white-space: pre-line;
+}
+
+.poll-answer,
+.poll-results {
+  margin-top: var(--space-4);
+}
+
+.poll-answer h2,
+.poll-results h2 {
+  font-size: var(--text-lg);
+}
+
+.poll-bars,
+.poll-texts {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.poll-bar {
+  display: grid;
+  grid-template-columns: minmax(8rem, 14rem) 1fr auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.poll-bar__track {
+  height: 0.75rem;
+  border-radius: 999px;
+  background: var(--color-surface-subtle);
+  overflow: hidden;
+}
+
+.poll-bar__fill {
+  display: block;
+  height: 100%;
+  background: var(--color-highlight);
+  transition: width 0.3s ease;
+}
+
+.poll-bar__num {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
+}
+
+.poll-bar__names {
+  grid-column: 1 / -1;
+  font-size: var(--text-sm);
+}
+
+.poll-texts li {
+  background: var(--color-surface-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+}
+
+.poll-texts q {
+  quotes: none;
+}
+
+@media (max-width: 36rem) {
+  .poll-bar {
+    grid-template-columns: 1fr auto;
+  }
+  .poll-bar__track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+/* The Polls widget in meeting notes. */
+.notes-polls {
+  margin-top: var(--space-5);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--commons-card-edge);
+  scroll-margin-top: calc(var(--header-height) + var(--space-4));
+}
+
+.notes-polls > h2 {
+  font-size: var(--text-lg);
+}
+
+.notes-poll {
+  background: var(--color-surface);
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.notes-poll h3 {
+  font-size: var(--text-md);
+  margin: 0 0 var(--space-1);
+}
+
+.widget-menu {
+  position: relative;
+}
+
+.widget-menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.widget-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.widget-menu__list {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 14rem;
+  background: var(--color-surface);
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-md);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+  padding: var(--space-1);
+  display: grid;
+}
+
+.widget-menu__list button {
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm, 4px);
+  cursor: pointer;
+  font: inherit;
+}
+
+.widget-menu__list button:hover,
+.widget-menu__list button:focus-visible {
+  background: var(--color-surface-subtle);
+}
+
+.poll-people {
+  max-height: 12rem;
+  overflow-y: auto;
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-md);
+  padding: var(--space-1) var(--space-2);
+}
+
+.poll-dialog [hidden] {
+  display: none !important;
+}

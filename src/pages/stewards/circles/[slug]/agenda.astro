@@ -3,6 +3,7 @@
 // Topics are sorted by the Eisenhower matrix (urgent + important first). Named roles and admins add
 // items straight away and approve members' suggestions; any member can suggest. Decided items link
 // to their exact Decision log entry (8.3), and decisions due for revisiting come back here (8.4).
+// Topics other circles' meetings suggested arrive as suggestions marked "From <circle>" (8.6, Q8.7).
 import Base from "../../../../layouts/Base.astro";
 import AgendaAddDialog from "../../../../components/AgendaAddDialog.astro";
 import DecisionDialog from "../../../../components/DecisionDialog.astro";
@@ -69,7 +70,11 @@ const fmt = (iso: string) => iso.slice(0, 10);
               <strong>{i.title}</strong>
               {i.details && <p>{i.details}</p>}
               <p class="meta">
-                Suggested by {i.submitted_by_name ?? "a member"} · {fmt(i.created_at)}
+                {i.from_circle_id ? (
+                  <><span class="agenda-from" data-agenda-from>From <a href={`/stewards/circles/${i.from_circle_slug}`}>{i.from_circle_name}</a></span> · suggested by {i.submitted_by_name ?? "a steward"} · {fmt(i.created_at)}</>
+                ) : (
+                  <>Suggested by {i.submitted_by_name ?? "a member"} · {fmt(i.created_at)}</>
+                )}
                 {i.meeting_note_id && <> · from <a href={`/stewards/meetings/${i.meeting_note_id}`}>{i.meeting_note_title}</a></>}
               </p>
               {canReview && (
@@ -103,6 +108,8 @@ const fmt = (iso: string) => iso.slice(0, 10);
                     <p class="meta">
                       {i.source === "revisit" && i.revisit_of_decision_id ? (
                         <>Back for revisiting · <a href={decisionsHref(circle.slug, i.revisit_of_decision_id)}>see the decision</a></>
+                      ) : i.from_circle_id ? (
+                        <><span class="agenda-from" data-agenda-from>From <a href={`/stewards/circles/${i.from_circle_slug}`}>{i.from_circle_name}</a></span> · {fmt(i.created_at)}</>
                       ) : (
                         <>Added by {i.submitted_by_name ?? "someone"} · {fmt(i.created_at)}</>
                       )}

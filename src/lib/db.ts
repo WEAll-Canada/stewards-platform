@@ -6497,6 +6497,13 @@ export type AgendaItemRow = {
   meeting_note_id: number | null;
   meeting_note_title: string | null;
   meeting_note_date: string | null;
+  /** The circle whose Agenda this is (for links from another circle's notes, 8.6). */
+  circle_slug: string;
+  circle_name: string;
+  /** Set when another circle's meeting suggested this topic (8.6, Q8.7): shown "From <circle>". */
+  from_circle_id: number | null;
+  from_circle_name: string | null;
+  from_circle_slug: string | null;
   revisit_of_decision_id: number | null;
   decision_id: number | null;
   submitted_by: number | null;
@@ -6509,11 +6516,15 @@ export type AgendaItemRow = {
 const AGENDA_SELECT = `
   SELECT ai.id, ai.circle_id, ai.title, ai.details, ai.important, ai.urgent, ai.status, ai.source,
          ai.meeting_note_id, mn.title AS meeting_note_title, mn.meeting_date AS meeting_note_date,
+         oc.slug AS circle_slug, oc.name AS circle_name,
+         ai.from_circle_id, fc.name AS from_circle_name, fc.slug AS from_circle_slug,
          ai.revisit_of_decision_id, ai.decision_id, ai.submitted_by,
          CASE WHEN ai.submitted_by IS NULL THEN NULL ELSE COALESCE(NULLIF(sp.display_name, ''), su.email) END AS submitted_by_name,
          CASE WHEN ai.reviewed_by IS NULL THEN NULL ELSE COALESCE(NULLIF(rp.display_name, ''), ru.email) END AS reviewed_by_name,
          ai.created_at, ai.updated_at
   FROM agenda_items ai
+  JOIN circles oc ON oc.id = ai.circle_id
+  LEFT JOIN circles fc ON fc.id = ai.from_circle_id
   LEFT JOIN meeting_notes mn ON mn.id = ai.meeting_note_id
   LEFT JOIN users su ON su.id = ai.submitted_by
   LEFT JOIN profiles sp ON sp.user_id = ai.submitted_by
@@ -6580,13 +6591,15 @@ export async function addAgendaItem(input: {
   meetingNoteId: number | null;
   actorId: number;
   actorName: string;
+  /** Another circle's meeting suggested this (8.6, Q8.7); it always arrives as a suggestion. */
+  fromCircle?: { id: number; name: string } | null;
 }): Promise<number> {
   const now = nowIso();
   const row = await env.DB.prepare(
     `INSERT INTO agenda_items
        (circle_id, title, details, important, urgent, status, source, meeting_note_id, submitted_by,
-        reviewed_by, reviewed_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        reviewed_by, reviewed_at, created_at, updated_at, from_circle_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
   )
     .bind(
       input.circleId,
@@ -6602,6 +6615,7 @@ export async function addAgendaItem(input: {
       input.status === "open" ? now : null,
       now,
       now,
+      input.fromCircle?.id ?? null,
     )
     .first<{ id: number }>();
   const id = row!.id;
@@ -6610,7 +6624,9 @@ export async function addAgendaItem(input: {
     await addNotifications(who, {
       kind: "agenda_suggested",
       eventId: null,
-      message: `${input.actorName} suggested an agenda item: ${input.title}`,
+      message: input.fromCircle
+        ? `${input.fromCircle.name} suggests a topic for your agenda: ${input.title}`
+        : `${input.actorName} suggested an agenda item: ${input.title}`,
       href: agendaHref(input.circleSlug, id),
     });
   }
@@ -6761,4 +6777,336 @@ export async function getCircleBasics(circleId: number): Promise<{ id: number; s
       .bind(circleId)
       .first<{ id: number; slug: string; name: string }>()) ?? null
   );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 8b: polls in meeting notes (8.5; Q8.3, Q8.4, Q8.6, Q8.8).
+// Who may add, answer and see a poll is decided in src/lib/polls.ts and the API route.
+
+export type PollKind = "single" | "multiple" | "text";
+export type PollAudience = "members" | "roles" | "people" | "stewards";
+
+export type PollRow = {
+  id: number;
+  circle_id: number;
+  circle_slug: string;
+  circle_name: string;
+  meeting_note_id: number | null;
+  meeting_note_title: string | null;
+  question: string;
+  details: string;
+  kind: PollKind;
+  anonymous: number;
+  audience: PollAudience;
+  status: "open" | "closed";
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  closed_at: string | null;
+  recipient_count: number;
+  responder_count: number;
+};
+
+export type PollOptionResult = { id: number; label: string; count: number; names: string[] };
+export type PollResults = {
+  responders: number;
+  options: PollOptionResult[];
+  /** Free text answers; name is null when the poll is anonymous. */
+  texts: { answer: string; name: string | null }[];
+};
+
+const POLL_SELECT = `
+  SELECT p.id, p.circle_id, c.slug AS circle_slug, c.name AS circle_name,
+         p.meeting_note_id, mn.title AS meeting_note_title,
+         p.question, p.details, p.kind, p.anonymous, p.audience, p.status, p.created_by,
+         CASE WHEN p.created_by IS NULL THEN NULL ELSE COALESCE(NULLIF(cp.display_name, ''), cu.email) END AS created_by_name,
+         p.created_at, p.closed_at,
+         (SELECT COUNT(*) FROM poll_recipients pr WHERE pr.poll_id = p.id) AS recipient_count,
+         (SELECT COUNT(DISTINCT r.user_id) FROM poll_responses r WHERE r.poll_id = p.id) AS responder_count
+  FROM polls p
+  JOIN circles c ON c.id = p.circle_id
+  LEFT JOIN meeting_notes mn ON mn.id = p.meeting_note_id
+  LEFT JOIN users cu ON cu.id = p.created_by
+  LEFT JOIN profiles cp ON cp.user_id = p.created_by`;
+
+export async function getPoll(id: number): Promise<PollRow | null> {
+  try {
+    return (await env.DB.prepare(`${POLL_SELECT} WHERE p.id = ?`).bind(id).first<PollRow>()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Polls added in one meeting's notes, newest first. */
+export async function listPollsForMeetingNote(noteId: number): Promise<PollRow[]> {
+  try {
+    const { results } = await env.DB.prepare(`${POLL_SELECT} WHERE p.meeting_note_id = ? ORDER BY p.created_at DESC, p.id DESC`)
+      .bind(noteId)
+      .all<PollRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function listPollOptions(pollId: number): Promise<{ id: number; label: string }[]> {
+  const { results } = await env.DB.prepare(`SELECT id, label FROM poll_options WHERE poll_id = ? ORDER BY position, id`)
+    .bind(pollId)
+    .all<{ id: number; label: string }>();
+  return results;
+}
+
+export async function isPollRecipient(pollId: number, userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT 1 AS ok FROM poll_recipients WHERE poll_id = ? AND user_id = ?`)
+    .bind(pollId, userId)
+    .first();
+  return !!row;
+}
+
+/** This person's current answer, or null if they haven't answered. */
+export async function getMyPollAnswer(pollId: number, userId: number): Promise<{ optionIds: number[]; text: string } | null> {
+  const { results } = await env.DB.prepare(
+    `SELECT option_id, text_answer FROM poll_responses WHERE poll_id = ? AND user_id = ? ORDER BY id`,
+  )
+    .bind(pollId, userId)
+    .all<{ option_id: number | null; text_answer: string }>();
+  if (results.length === 0) return null;
+  return {
+    optionIds: results.map((r) => r.option_id).filter((v): v is number => v !== null),
+    text: results.find((r) => r.text_answer)?.text_answer ?? "",
+  };
+}
+
+/** Totals for each option and the free text answers. Names only for named polls (Q8.3). */
+export async function getPollResults(poll: Pick<PollRow, "id" | "anonymous">): Promise<PollResults> {
+  const named = !poll.anonymous;
+  const [opts, rows] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, label FROM poll_options WHERE poll_id = ? ORDER BY position, id`).bind(poll.id),
+    env.DB.prepare(
+      `SELECT r.user_id, r.option_id, r.text_answer, COALESCE(NULLIF(pf.display_name, ''), 'A steward') AS name
+       FROM poll_responses r LEFT JOIN profiles pf ON pf.user_id = r.user_id
+       WHERE r.poll_id = ?
+       ORDER BY ${named ? "r.id" : "r.text_answer COLLATE NOCASE"}`,
+    ).bind(poll.id),
+  ]);
+  const options = (opts.results as { id: number; label: string }[]).map((o) => ({ ...o, count: 0, names: [] as string[] }));
+  const byId = new Map(options.map((o) => [o.id, o]));
+  const people = new Set<number>();
+  const texts: PollResults["texts"] = [];
+  for (const r of rows.results as { user_id: number; option_id: number | null; text_answer: string; name: string }[]) {
+    people.add(r.user_id);
+    const o = r.option_id !== null ? byId.get(r.option_id) : undefined;
+    if (o) {
+      o.count += 1;
+      if (named) o.names.push(r.name);
+    }
+    if (r.text_answer) texts.push({ answer: r.text_answer, name: named ? r.name : null });
+  }
+  return { responders: people.size, options, texts };
+}
+
+/**
+ * Add a poll and send it (Q8.4): works out who's asked, then in one step adds a bell notice for
+ * each of them and, if the creator accepts messages, a message in each person's one-to-one
+ * conversation with the creator (for those who accept messages). Returns the poll id and the
+ * email addresses to send to (the API route sends the emails).
+ */
+export async function createPoll(input: {
+  circleId: number;
+  circleName: string;
+  meetingNoteId: number | null;
+  question: string;
+  details: string;
+  kind: PollKind;
+  anonymous: boolean;
+  audience: PollAudience;
+  peopleIds: number[];
+  options: string[];
+  actorId: number;
+  actorName: string;
+  /** Full link to the poll's page; "{id}" is replaced with the new poll's id. */
+  linkTemplate: string;
+}): Promise<{ id: number; recipients: number; emails: { email: string; name: string }[] }> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO polls (circle_id, meeting_note_id, question, details, kind, anonymous, audience, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.meetingNoteId,
+      input.question,
+      input.details,
+      input.kind,
+      input.anonymous ? 1 : 0,
+      input.audience,
+      input.actorId,
+      now,
+    )
+    .first<{ id: number }>();
+  const id = row!.id;
+  const link = input.linkTemplate.replace("{id}", String(id));
+  const href = `/stewards/polls/${id}`;
+
+  const stmts: D1PreparedStatement[] = [];
+  if (input.kind !== "text") {
+    input.options.forEach((label, i) =>
+      stmts.push(env.DB.prepare(`INSERT INTO poll_options (poll_id, label, position) VALUES (?, ?, ?)`).bind(id, label, i)),
+    );
+  }
+  const activeUser = `JOIN users u ON u.id = x.user_id AND u.status = 'active'`;
+  if (input.audience === "members") {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT ?1, x.user_id FROM circle_members x ${activeUser} WHERE x.circle_id = ?2
+         UNION
+         SELECT ?1, x.user_id FROM circle_role_assignments x ${activeUser}
+         JOIN circles c ON c.id = ?2 AND c.slug = '${CENTRAL_CIRCLE_SLUG}'
+         WHERE x.role IN ('leader', 'delegate') AND x.circle_id <> c.id`,
+      ).bind(id, input.circleId),
+    );
+  } else if (input.audience === "roles") {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT DISTINCT ?1, x.user_id FROM circle_role_assignments x ${activeUser}`,
+      ).bind(id),
+    );
+  } else if (input.audience === "stewards") {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT ?1, u.id FROM users u LEFT JOIN profiles pf ON pf.user_id = u.id
+         WHERE u.status = 'active' AND COALESCE(pf.profile_type, '') <> 'partner'`,
+      ).bind(id),
+    );
+  } else {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT ?1, u.id FROM users u WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?2))`,
+      ).bind(id, JSON.stringify(input.peopleIds.slice(0, 200))),
+    );
+  }
+
+  // Bell notice for everyone asked (except the creator).
+  const notice = `${input.actorName} asks for your input (${input.circleName}): ${input.question}`.slice(0, 300);
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO notifications (user_id, kind, event_id, message, href)
+       SELECT r.user_id, 'poll', NULL, ?, ? FROM poll_recipients r WHERE r.poll_id = ? AND r.user_id <> ?`,
+    ).bind(notice, href, id, input.actorId),
+  );
+
+  // On-site message in each one-to-one conversation with the creator (made if missing).
+  if (await userCanMessage(input.actorId)) {
+    const body = `${input.circleName} poll: ${input.question}\n\nPlease answer here: ${link}`.slice(0, 4000);
+    const pairKey = `min(?1, r.user_id) || ':' || max(?1, r.user_id)`;
+    const hasDm = `EXISTS (
+      SELECT 1 FROM steward_thread_participants a
+      JOIN steward_thread_participants b ON b.thread_id = a.thread_id AND b.user_id = r.user_id
+      WHERE a.user_id = ?1 AND (SELECT COUNT(*) FROM steward_thread_participants n WHERE n.thread_id = a.thread_id) = 2)`;
+    const accepts = `JOIN preferences pm ON pm.user_id = r.user_id AND pm.allow_messages = 1`;
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO steward_threads (dm_key, created_at, last_message_at)
+         SELECT ${pairKey}, ?3, ?3 FROM poll_recipients r ${accepts}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND NOT ${hasDm}`,
+      ).bind(input.actorId, id, now),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO steward_thread_participants (thread_id, user_id)
+         SELECT t.id, ?1 FROM poll_recipients r JOIN steward_threads t ON t.dm_key = ${pairKey}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND t.created_at = ?3`,
+      ).bind(input.actorId, id, now),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO steward_thread_participants (thread_id, user_id)
+         SELECT t.id, r.user_id FROM poll_recipients r JOIN steward_threads t ON t.dm_key = ${pairKey}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND t.created_at = ?3`,
+      ).bind(input.actorId, id, now),
+      env.DB.prepare(
+        `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at)
+         SELECT (SELECT a.thread_id FROM steward_thread_participants a
+                 JOIN steward_thread_participants b ON b.thread_id = a.thread_id AND b.user_id = r.user_id
+                 WHERE a.user_id = ?1
+                   AND (SELECT COUNT(*) FROM steward_thread_participants n WHERE n.thread_id = a.thread_id) = 2
+                 ORDER BY a.thread_id LIMIT 1),
+                ?1, ?4, ?3
+         FROM poll_recipients r ${accepts}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND ${hasDm}`,
+      ).bind(input.actorId, id, now, body),
+      env.DB.prepare(
+        `UPDATE steward_threads SET last_message_at = ?2
+         WHERE id IN (SELECT thread_id FROM steward_messages WHERE from_user_id = ?1 AND created_at = ?2 AND body = ?3)`,
+      ).bind(input.actorId, now, body),
+    );
+  }
+  await env.DB.batch(stmts);
+
+  const { results: emails } = await env.DB.prepare(
+    `SELECT u.email, COALESCE(NULLIF(pf.display_name, ''), u.email) AS name
+     FROM poll_recipients r JOIN users u ON u.id = r.user_id LEFT JOIN profiles pf ON pf.user_id = r.user_id
+     WHERE r.poll_id = ? AND r.user_id <> ? AND TRIM(COALESCE(u.email, '')) <> ''`,
+  )
+    .bind(id, input.actorId)
+    .all<{ email: string; name: string }>();
+  const count =
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM poll_recipients WHERE poll_id = ?`).bind(id).first<{ n: number }>())?.n ?? 0;
+  await logActivity({
+    actorId: input.actorId,
+    action: "poll.create",
+    subjectType: "poll",
+    subjectId: String(id),
+    detail: `${input.question} (${count} asked)`,
+  });
+  return { id, recipients: count, emails };
+}
+
+/** Save (or replace) this person's answer. Options must already be checked against the poll. */
+export async function savePollAnswer(input: { pollId: number; userId: number; optionIds: number[]; text: string }): Promise<void> {
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(`DELETE FROM poll_responses WHERE poll_id = ? AND user_id = ?`).bind(input.pollId, input.userId),
+  ];
+  if (input.optionIds.length > 0) {
+    for (const optionId of input.optionIds) {
+      stmts.push(
+        env.DB.prepare(`INSERT INTO poll_responses (poll_id, user_id, option_id, text_answer, created_at) VALUES (?, ?, ?, '', ?)`).bind(
+          input.pollId,
+          input.userId,
+          optionId,
+          now,
+        ),
+      );
+    }
+  } else {
+    stmts.push(
+      env.DB.prepare(`INSERT INTO poll_responses (poll_id, user_id, option_id, text_answer, created_at) VALUES (?, ?, NULL, ?, ?)`).bind(
+        input.pollId,
+        input.userId,
+        input.text,
+        now,
+      ),
+    );
+  }
+  await env.DB.batch(stmts);
+}
+
+/** Close a poll (no more answers) or open it again. */
+export async function setPollStatus(input: { pollId: number; status: "open" | "closed"; actorId: number; question: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE polls SET status = ?, closed_at = ?, closed_by = ? WHERE id = ?`)
+    .bind(
+      input.status,
+      input.status === "closed" ? nowIso() : null,
+      input.status === "closed" ? input.actorId : null,
+      input.pollId,
+    )
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.status === "closed" ? "poll.close" : "poll.reopen",
+    subjectType: "poll",
+    subjectId: String(input.pollId),
+    detail: input.question,
+  });
 }

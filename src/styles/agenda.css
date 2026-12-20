@@ -155,3 +155,22 @@
   background: var(--color-primary);
   color: var(--color-primary-text);
 }
+
+/* Cross-circle topics (Roadmap 8.6). */
+.agenda-share > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.agenda-share__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: var(--space-1) var(--space-2);
+  max-height: 12rem;
+  overflow-y: auto;
+  margin-top: var(--space-1);
+}
+
+.agenda-from {
+  font-weight: 600;
+}

@@ -62,7 +62,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 5 | Events overhaul: types, approvals, pods, calendar | ✅ done 2026-12-18: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes; 5b (5.4 pods, 5.8 pod filter) staging yes; 5c (5.7 subscribe, 5.10 reminders, editing with "this one or all", pause and cancel, Q5.9–Q5.12) staging yes |
 | 6 | Commons structure: folders, privacy levels, standard documents | ✅ done 2026-12-18: 6a (6.1–6.5, 6.8, Q6.1–Q6.6) staging yes; 6b (6.6 comments with @mentions, 6.7 Discussion placeholder, Q6.7–Q6.10) staging yes |
 | 7 | Meeting notes generated from events | ✅ built 2026-12-20 (7.1–7.7, Q7.1–Q7.4; 7.6 is a "Coming soon" slot until Phase 8.3), staging yes |
-| 8 | Agenda, decision log and polls | 🔄 in progress: 8a (8.1–8.4 Agenda, Decision log, Insert decision, revisit reminders; Q8.1, Q8.2, Q8.5) built 2026-12-20, staging yes; 8b (8.5 polls, 8.6 cross-circle topics; Q8.3, Q8.4 answered) next |
+| 8 | Agenda, decision log and polls | ✅ done 2026-12-20: 8a (8.1–8.4 Agenda, Decision log, Insert decision, revisit reminders; Q8.1, Q8.2, Q8.5) built 2026-12-20, staging yes; 8b (8.5 polls, 8.6 cross-circle topics; Q8.3, Q8.4, Q8.6–Q8.8) staging yes |
 | 9 | Forums and messaging upgrades | ☐ not started |
 | 10 | Dashboard bento panels | ☐ not started |
 | 11 | Alliance email, next stage (operator-dependent) | ☐ not started |
@@ -320,14 +320,14 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
   - If it came from an Agenda item, the Agenda item is marked decided.
   - **Both documents point to each other** with jump links to the exact entry (anchors such as `#decision-12` / `#agenda-7`).
 - [x] **8.4 Revisit reminders:** when a revisit date arrives, the decision reappears on the Agenda (or the circle gets a notification). ❓Q8.2
-- [ ] **8.5 Polls (gather feedback before a meeting):**
+- [x] **8.5 Polls (gather feedback before a meeting):**
   - An optional **widget** from a widget menu inside meeting notes.
   - When adding a poll, the creator picks **who to ask** (circle members, named roles, specific stewards, all stewards).
   - The poll is **sent as a message** to those people.
   - Responses appear **live in the meeting notes poll**.
   - Tables `polls`, `poll_options`, `poll_responses` (indexed).
   - ❓Q8.3, Q8.4
-- [ ] **8.6 Cross-circle topics, the manual part:** in meeting notes, admins/scribes can mark a topic to **also appear on other circles' Agendas** (pick circles), shown there as "From <circle>". (The AI part is in Phase 12.)
+- [x] **8.6 Cross-circle topics, the manual part:** in meeting notes, admins/scribes can mark a topic to **also appear on other circles' Agendas** (pick circles), shown there as "From <circle>". (The AI part is in Phase 12.)
 
 ❓ Checkpoints for Phase 8
 - **Q8.1** Who approves agenda suggestions from plain members: the Leader, any named role, or admins?
@@ -513,3 +513,6 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-20 · Q8.3 · Polls: the creator picks single choice, multiple choice or free text, and chooses per poll whether responses are anonymous or named.
 - 2026-12-20 · Q8.4 · Polls are sent as an on-site message, a bell notice and an email to the chosen people.
 - 2026-12-20 · Q8.5 · Only the circle's named roles (Leader, Delegate, Facilitator, Secretary) and admins add decisions to the Decision log (from meeting notes or the circle page). Plain members no longer log decisions directly; they suggest agenda topics and write meeting notes.
+- 2026-12-20 · Q8.6 · Polls: any circle member who can edit the notes can poll their own circle's members. Only the circle's named roles and admins can poll named roles, picked stewards, or all stewards.
+- 2026-12-20 · Q8.7 · Topics marked in meeting notes for other circles arrive on those Agendas as suggestions shown "From <circle>"; that circle's named roles or an admin accept or decline them.
+- 2026-12-20 · Q8.8 · Poll results show live to anyone who can read the meeting notes, and to the people asked once they've answered.

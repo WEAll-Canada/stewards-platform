@@ -1,12 +1,15 @@
 import type { APIRoute } from "astro";
 import { AGENDA_DETAILS_MAX, AGENDA_TITLE_MAX } from "../../../lib/agenda";
 import { circleAccess, readJson, signedInUser } from "../../../lib/commons-access";
-import { addAgendaItem, changeAgendaItem, getAgendaItem, getCircleBasics, getMeetingNote } from "../../../lib/db";
+import { addAgendaItem, changeAgendaItem, getAgendaItem, getCircleBasics, getMeetingNote, listCircles } from "../../../lib/db";
 
 // A circle's Agenda (Roadmap 8.1; Q8.1).
 // POST { action: "add", circleId, title, details, important, urgent, meetingNoteId? }
 //      Named roles and admins add straight to the Agenda; other circle members suggest an item,
 //      which waits for a named role or an admin. meetingNoteId = added from those meeting notes.
+//      alsoCircleIds (from meeting notes; named roles and admins only, Roadmap 8.6, Q8.7): the topic
+//      is also suggested for those circles' Agendas, shown there "From <circle>" until their named
+//      roles or an admin accept it.
 // POST { action: "approve" | "decline" | "close" | "reopen" | "edit", id, ... }
 //      Named roles and admins only. "edit" takes title, details, important, urgent.
 
@@ -37,6 +40,19 @@ export const POST: APIRoute = async ({ request }) => {
       }
       meetingNoteId = note.id;
     }
+    const alsoIds = [...new Set((Array.isArray(body.alsoCircleIds) ? body.alsoCircleIds : []).map(Number))].filter(
+      (n) => Number.isInteger(n) && n > 0 && n !== circle.id,
+    );
+    if (alsoIds.length > 0 && (!access.canReview || !meetingNoteId)) {
+      return Response.json(
+        { error: "Only the circle’s named roles or an admin can suggest topics to other circles, from meeting notes." },
+        { status: 403 },
+      );
+    }
+    const active = new Map((await listCircles()).map((c) => [c.id, c]));
+    const targets = alsoIds.map((n) => active.get(n)).filter((c): c is { id: number; name: string; slug: string } => !!c).slice(0, 40);
+    if (targets.length !== alsoIds.length) return Response.json({ error: "One of those circles wasn’t found." }, { status: 400 });
+
     const status = access.canReview ? "open" : "suggested";
     const id = await addAgendaItem({
       circleId: circle.id,
@@ -51,7 +67,26 @@ export const POST: APIRoute = async ({ request }) => {
       actorId: user.id,
       actorName: user.display_name || user.email,
     });
-    return Response.json({ ok: true, id, status });
+    const shared: number[] = [];
+    for (const t of targets) {
+      shared.push(
+        await addAgendaItem({
+          circleId: t.id,
+          circleSlug: t.slug,
+          title,
+          details: clean(body.details, AGENDA_DETAILS_MAX),
+          important: body.important === true,
+          urgent: body.urgent === true,
+          status: "suggested",
+          source: "notes",
+          meetingNoteId,
+          actorId: user.id,
+          actorName: user.display_name || user.email,
+          fromCircle: { id: circle.id, name: circle.name },
+        }),
+      );
+    }
+    return Response.json({ ok: true, id, status, shared });
   }
 
   if (!["approve", "decline", "close", "reopen", "edit"].includes(action)) {

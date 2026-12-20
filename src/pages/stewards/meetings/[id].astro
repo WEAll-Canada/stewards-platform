@@ -10,6 +10,7 @@ import CommonsIcon from "../../../components/CommonsIcon.astro";
 import RichTextEditor from "../../../components/RichTextEditor.astro";
 import AgendaAddDialog from "../../../components/AgendaAddDialog.astro";
 import DecisionDialog from "../../../components/DecisionDialog.astro";
+import PollDialog from "../../../components/PollDialog.astro";
 import { agendaHref, decisionsHref, revisitLabel, sortByPriority } from "../../../lib/agenda";
 import { currentUser, hasRole } from "../../../lib/auth";
 import {
@@ -18,13 +19,20 @@ import {
   getMeetingNote,
   listAgendaItems,
   listAgendaItemsForMeetingNote,
+  listCircles,
   listDecisionsForMeetingNote,
+  listMentionableStewards,
+  listPollsForMeetingNote,
+  getPollResults,
   meetingNoteAccess,
 } from "../../../lib/db";
+import { renderPollResults } from "../../../lib/poll-render";
+import { pollAudienceLabel } from "../../../lib/polls";
 import { MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS } from "../../../lib/meeting-notes";
 import { cleanRichText } from "../../../lib/rich-text";
 import "../../../styles/commons.css";
 import "../../../styles/agenda.css";
+import "../../../styles/polls.css";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -55,6 +63,12 @@ const fromMeeting = isCircleNote
 const openItems = canDecide
   ? sortByPriority((await listAgendaItems(note.circle_id!)).filter((i) => i.status === "open" || i.status === "suggested"))
   : [];
+// Polls (Roadmap 8.5; Q8.6, Q8.8): circle notes only. Everyone who can read the notes sees results live.
+const polls = isCircleNote ? await listPollsForMeetingNote(note.id) : [];
+const pollResults = await Promise.all(polls.map((p) => getPollResults(p)));
+const stewards = canDecide && access.canEdit ? await listMentionableStewards() : [];
+// Cross-circle topics (8.6, Q8.7): named roles and admins can also suggest a topic to other circles.
+const otherCircles = canDecide && access.canEdit ? (await listCircles()).filter((c) => c.id !== note.circle_id) : [];
 const editedText = note.updated_by_name
   ? `Last edited by ${note.updated_by_name} on ${fmtWhen(note.updated_at)}`
   : "Made from the template, not edited yet";
@@ -108,6 +122,14 @@ const editedText = note.updated_by_name
               {canDecide ? "Add to agenda" : "Suggest for agenda"}
             </button>
           )}
+          {isCircleNote && (
+            <details class="widget-menu" data-widget-menu>
+              <summary class="btn btn--quiet">Add widget ▾</summary>
+              <div class="widget-menu__list" role="menu">
+                <button type="button" role="menuitem" data-open-poll>Poll: gather feedback before the meeting</button>
+              </div>
+            </details>
+          )}
           {access.canSaveTemplate && (
             <button type="button" class="btn btn--quiet" data-open-save-template>Save as template…</button>
           )}
@@ -119,6 +141,26 @@ const editedText = note.updated_by_name
       </>
     ) : (
       <div class="rich-text notes-body" set:html={html} />
+    )}
+
+    {isCircleNote && (polls.length > 0 || access.canEdit) && (
+      <section class="notes-polls" id="polls" aria-labelledby="polls-heading" data-notes-polls data-note-id={note.id}>
+        <h2 id="polls-heading">Polls</h2>
+        {polls.length === 0 ? (
+          <p class="meta">No polls yet. Use “Add widget” to ask for feedback before the meeting.</p>
+        ) : (
+          polls.map((p, i) => (
+            <div class="notes-poll" data-notes-poll={p.id} data-kind={p.kind} data-recipients={p.recipient_count}>
+              <h3><a href={`/stewards/polls/${p.id}`}>{p.question}</a></h3>
+              <p class="meta">
+                {p.anonymous ? "Anonymous" : "Named"} · asked: {pollAudienceLabel(p.audience)}
+                {p.status === "closed" ? " · closed" : " · open, updating live"}
+              </p>
+              <div data-poll-results set:html={renderPollResults(pollResults[i], { kind: p.kind, recipients: p.recipient_count })} />
+            </div>
+          ))
+        )}
+      </section>
     )}
 
     {isCircleNote && (fromMeeting.decisions.length > 0 || fromMeeting.agenda.length > 0) && (
@@ -143,7 +185,8 @@ const editedText = note.updated_by_name
             <ul class="agenda-mini">
               {fromMeeting.agenda.map((i) => (
                 <li>
-                  <a href={agendaHref(note.circle_slug!, i.id)}>{i.title}</a>
+                  <a href={agendaHref(i.circle_slug, i.id)}>{i.title}</a>
+                  {i.circle_id !== note.circle_id && <span class="meta">for {i.circle_name}’s agenda</span>}
                   {i.status === "suggested" && <span class="badge badge--pending">Waiting for approval</span>}
                   {i.status === "decided" && <span class="meta">Decided</span>}
                 </li>
@@ -155,7 +198,10 @@ const editedText = note.updated_by_name
     )}
   </article>
   {isCircleNote && access.canEdit && (
-    <AgendaAddDialog circleId={note.circle_id!} canReview={canDecide} meetingNoteId={note.id} />
+    <AgendaAddDialog circleId={note.circle_id!} canReview={canDecide} meetingNoteId={note.id} otherCircles={otherCircles} />
+  )}
+  {isCircleNote && access.canEdit && (
+    <PollDialog meetingNoteId={note.id} circleName={note.circle_name ?? "This circle"} canAskOthers={canDecide} stewards={stewards} />
   )}
   {canDecide && (
     <DecisionDialog circleId={note.circle_id!} meetingNoteId={note.id} defaultDate={note.meeting_date} openItems={openItems} />
@@ -251,6 +297,8 @@ const editedText = note.updated_by_name
 </style>
 
 <script>
+  import { renderPollResults } from "../../../lib/poll-render";
+
   const page = document.querySelector<HTMLElement>("[data-notes-page]");
   const area = page?.querySelector<HTMLElement>("[data-rte-area]");
   const status = page?.querySelector<HTMLElement>("[data-notes-status]");
@@ -323,6 +371,23 @@ const editedText = note.updated_by_name
         event.preventDefault();
       }
     });
+  }
+
+  // Live poll results (Roadmap 8.5): refresh every 15 seconds while the page is open and visible.
+  const pollsBox = document.querySelector<HTMLElement>("[data-notes-polls]");
+  if (pollsBox && pollsBox.querySelector("[data-notes-poll]")) {
+    const refresh = async () => {
+      if (document.hidden) return;
+      const res = await fetch(`/api/polls?noteId=${pollsBox.dataset.noteId}`).catch(() => null);
+      if (!res?.ok) return;
+      const data = await res.json().catch(() => null);
+      for (const p of data?.polls ?? []) {
+        const box = pollsBox.querySelector<HTMLElement>(`[data-notes-poll="${p.id}"] [data-poll-results]`);
+        if (box) box.innerHTML = renderPollResults(p.results, { kind: p.kind, recipients: p.recipients });
+      }
+    };
+    window.setInterval(refresh, 15000);
+    document.addEventListener("visibilitychange", refresh);
   }
 
   // Keep any text picked in the notes selected when a tool button is pressed (it fills the title).
