@@ -1,5 +1,6 @@
 ---
-import { currentUser } from "../lib/auth";
+import MeetSuggestions from "./MeetSuggestions.astro";
+import { currentUser, hasRole } from "../lib/auth";
 import { countUnreadMessageThreads } from "../lib/db";
 
 interface Props {
@@ -8,8 +9,20 @@ interface Props {
 const { active } = Astro.props;
 // Roadmap 9.5: unread conversations badge on the Messages tab.
 const viewer = await currentUser(Astro.request);
+// Roadmap 14.3 (Q14.4, Rebecca): "People you might like to meet" sits above the tabs, so it shows
+// on every Connect tab.
 const unread = viewer?.status === "active" ? await countUnreadMessageThreads(viewer.id) : 0;
 ---
+{viewer?.status === "active" && (
+  <section class="meet-section" id="meet" aria-labelledby="meet-heading">
+    <h2 id="meet-heading">People you might like to meet</h2>
+    <p class="meet-section__lede">
+      Stewards who share your interests. Send one a message to suggest a short buddy call, or join a pod.
+    </p>
+    <MeetSuggestions viewer={{ id: viewer.id, isAdmin: hasRole(viewer, "admin") }} limit={4} layout="row" />
+  </section>
+)}
+
 <nav class="tabs" role="tablist" aria-label="Connect sections">
   <a
     class:list={["tabs__tab", { "is-active": active === "directory" }]}
@@ -62,6 +75,23 @@ const unread = viewer?.status === "active" ? await countUnreadMessageThreads(vie
 </nav>
 
 <style>
+  .meet-section {
+    margin: var(--space-6) 0 0;
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .meet-section h2 {
+    margin: 0 0 var(--space-1);
+    font-size: var(--text-lg);
+  }
+
+  .meet-section__lede {
+    margin: 0 0 var(--space-4);
+    color: var(--color-muted);
+  }
+
   /* Same tab pattern as Profile / Settings */
   .tabs {
     display: flex;

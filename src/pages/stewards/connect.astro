@@ -1,8 +1,6 @@
 ---
 import ConnectSubnav from "../../components/ConnectSubnav.astro";
 import StewardAvatar from "../../components/StewardAvatar.astro";
-import MeetSuggestions from "../../components/MeetSuggestions.astro";
-import { hasRole } from "../../lib/auth";
 import Base from "../../layouts/Base.astro";
 import { currentUser } from "../../lib/auth";
 import { getProfileBundle, listMatchCandidates } from "../../lib/db";
@@ -81,16 +79,6 @@ const sampleSearches = [
     ))}
   </div>
 
-  {!query && (
-    <section class="meet-section" id="meet" aria-labelledby="meet-heading">
-      <h2 id="meet-heading">People you might like to meet</h2>
-      <p class="meet-section__lede">
-        Stewards who share your interests. Send one a message to suggest a short buddy call, or join a pod.
-      </p>
-      <MeetSuggestions viewer={{ id: user.id, isAdmin: hasRole(user, "admin") }} limit={6} />
-    </section>
-  )}
-
   {query.length > 0 && query.length < 2 && (
     <p class="note">Type at least 2 characters to search.</p>
   )}
@@ -146,24 +134,6 @@ const sampleSearches = [
 </Base>
 
 <style>
-  .meet-section {
-    margin: var(--space-6) 0;
-    padding: var(--space-4) var(--space-5);
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-md);
-    max-width: 44rem;
-  }
-
-  .meet-section h2 {
-    margin: 0 0 var(--space-1);
-    font-size: var(--text-lg);
-  }
-
-  .meet-section__lede {
-    margin: 0 0 var(--space-4);
-    color: var(--color-muted);
-  }
-
   .lede {
     color: var(--color-ink-soft);
     max-width: 40rem;

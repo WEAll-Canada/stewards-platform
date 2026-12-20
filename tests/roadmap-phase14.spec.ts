@@ -237,6 +237,12 @@ test("14.3, Q14.4: Connect and the Dashboard panel suggest stewards (not organiz
   expect(connect).toContain("data-buddy-invite");
   expect(connect).toContain('data-meet-pod="1"');
   expect(connect).not.toContain("Halifax Hub");
+  // Rebecca: it sits above the Connect tabs, so every Connect tab shows it.
+  for (const path of ["/stewards/directory", "/stewards/network", "/stewards/messages", "/stewards/forums"]) {
+    const html = await getPage(request, admin, path);
+    expect(html, path).toContain('id="meet"');
+    expect(html.indexOf('id="meet"'), path).toBeLessThan(html.indexOf('aria-label="Connect sections"'));
+  }
 
   // The Dashboard panel starts hidden (Q10.1) and can be turned on.
   const sage = await login(request, "sage@demo.weall.local");
