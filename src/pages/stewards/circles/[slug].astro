@@ -3,6 +3,10 @@ import Base from "../../../layouts/Base.astro";
 import CircleResources from "../../../components/CircleResources.astro";
 import CirclesSubnav from "../../../components/CirclesSubnav.astro";
 import ProfilePopup from "../../../components/ProfilePopup.astro";
+import AgendaAddDialog from "../../../components/AgendaAddDialog.astro";
+import DecisionDialog from "../../../components/DecisionDialog.astro";
+import { agendaHref, decisionsHref, quadrantLabel, quadrantOf, sortByPriority } from "../../../lib/agenda";
+import "../../../styles/agenda.css";
 import RichTextEditor from "../../../components/RichTextEditor.astro";
 import WeAllCircle from "../../../components/WeAllCircle.astro";
 import { resolveAvatarSrc } from "../../../lib/avatars";
@@ -18,6 +22,8 @@ import {
   getCircleFamily,
   getCoreResource,
   listActiveStewardsSimple,
+  ensureDueRevisits,
+  listAgendaItems,
   listCircleDecisions,
   listCircleElements,
   listCircleMembers,
@@ -40,7 +46,12 @@ if (!circle) return Astro.redirect("/stewards/circles");
 
 const myCircles = await listUserCircles(user.id);
 const members = await listCircleMembers(circle.id);
+await ensureDueRevisits();
 const decisions = await listCircleDecisions(circle.id);
+// Agenda (Roadmap 8.1): open items by priority; members see how many suggestions are waiting.
+const agendaItems = await listAgendaItems(circle.id);
+const agendaOpen = sortByPriority(agendaItems.filter((i) => i.status === "open"));
+const agendaSuggested = agendaItems.filter((i) => i.status === "suggested");
 const canContribute = !!circle.membership || hasRole(user, "admin");
 // Meeting notes templates (Roadmap 4.4, Q4.8): listed in the Meeting notes section. Members and
 // admins (who can see the circle's Commons) get links to them.
@@ -55,6 +66,7 @@ const wantedNotes = Number(Astro.url.searchParams.get("notes")) || 0;
 const shownNotes = meetingNotes.find((n) => n.id === wantedNotes) ?? meetingNotes[0] ?? null;
 const todayDate = new Date().toISOString().slice(0, 10);
 const canEdit = circle.membership === "lead" || hasRole(user, "admin");
+const agendaWaiting = canContribute ? agendaSuggested.length : 0;
 const memberIds = new Set(members.map((m) => m.user_id));
 const family = await getCircleFamily(circle.id);
 const myRoles = members.find((m) => m.user_id === user.id)?.roles ?? [];
@@ -380,6 +392,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
               </div>
             </details>
             {canApproveAd && (
+              <>
               <form class="ad-review" id="ad-review" data-version-id={aimsDomain.pending.id}>
                 <label>
                   Note <span class="meta">(optional; shown to the circle if you decline)</span>
@@ -391,6 +404,37 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
                 </div>
                 <p class="form-status" data-ad-review-status role="status"></p>
               </form>
+              {/* Inline, right after the form, so Approve works even if it's clicked before the page's
+                  other scripts have loaded (otherwise the browser just reloads the page). */}
+              <script is:inline>
+                (() => {
+                  const form = document.getElementById("ad-review");
+                  if (!form) return;
+                  form.addEventListener("submit", async (event) => {
+                    event.preventDefault();
+                    const action = event.submitter && event.submitter.value === "decline" ? "decline" : "approve";
+                    const statusEl = form.querySelector("[data-ad-review-status]");
+                    if (statusEl) statusEl.textContent = action === "approve" ? "Approving…" : "Declining…";
+                    const res = await fetch("/api/circles/aims-domain", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action,
+                        versionId: Number(form.dataset.versionId),
+                        note: new FormData(form).get("note"),
+                      }),
+                    });
+                    const json = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      if (statusEl) statusEl.textContent = json.error || "Something went wrong.";
+                      return;
+                    }
+                    location.hash = "aims-domain";
+                    location.reload();
+                  });
+                })();
+              </script>
+              </>
             )}
           </div>
         )}
@@ -486,9 +530,32 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
               </div>
             ) : u.key === "agenda_decisions" ? (
               <div class="cluster" id="agenda-decisions" data-span="6">
-      <section class="circle-section circle-soon" id="agenda" aria-labelledby="agenda-heading">
+      <section class="circle-section" id="agenda" aria-labelledby="agenda-heading">
         <h2 id="agenda-heading">Agenda</h2>
-        <p class="meta">{soonNote("the circle’s agenda, sorted by importance and urgency")}</p>
+        {agendaOpen.length === 0 ? (
+          <p class="meta">Nothing on the agenda right now.</p>
+        ) : (
+          <ul class="agenda-mini" data-agenda-mini>
+            {agendaOpen.slice(0, 5).map((i) => (
+              <li>
+                <span class={`priority-tag priority-tag--${quadrantOf(i)}`}>{quadrantLabel(i)}</span>
+                <a href={agendaHref(circle.slug, i.id)}>{i.title}</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        {agendaOpen.length > 5 && <p class="meta">and {agendaOpen.length - 5} more.</p>}
+        {agendaWaiting > 0 && (
+          <p class="meta" data-agenda-waiting>
+            {agendaWaiting === 1 ? "1 suggestion is" : `${agendaWaiting} suggestions are`} waiting for approval.
+          </p>
+        )}
+        <div class="dir-actions">
+          {canContribute && (
+            <button type="button" class="btn btn--quiet" data-open-agenda-add>{canEdit ? "+ Add to agenda" : "+ Suggest an item"}</button>
+          )}
+          <a href={agendaHref(circle.slug)}>Open the agenda →</a>
+        </div>
       </section>
         <section class="circle-section" id="decisions" aria-labelledby="decisions-heading">
           <h2 id="decisions-heading">Decision log</h2>
@@ -496,27 +563,24 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
             <p class="meta">No decisions recorded yet.</p>
           ) : (
             <ul class="resource-list">
-              {decisions.map((d) => (
+              {decisions.slice(0, 5).map((d) => (
                 <li>
-                  <strong>{d.title}</strong>
+                  <a href={decisionsHref(circle.slug, d.id)}><strong>{d.title}</strong></a>
                   <div class="meta">
                     Decided {d.decided_at.slice(0, 10)} · logged by {d.created_by_name}
+                    {d.revisit_on && ` · revisit ${d.revisit_on}`}
                   </div>
                   {d.detail && <p>{d.detail}</p>}
                 </li>
               ))}
             </ul>
           )}
-          {canContribute && (
-            <form id="decision-form" class="inline-form" data-circle-id={circle.id}>
-              <h3>Log a decision</h3>
-              <label>Title <input name="title" required maxlength="200" /></label>
-              <label>Detail <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
-              <label>Decided on <input name="decidedAt" type="date" /></label>
-              <button class="btn btn--quiet" type="submit">Save decision</button>
-              <p class="form-status" data-decision-status role="status"></p>
-            </form>
-          )}
+          <div class="dir-actions">
+            {canEdit && (
+              <button type="button" class="btn btn--quiet" data-open-decision>Insert decision</button>
+            )}
+            <a href={decisionsHref(circle.slug)}>{decisions.length > 5 ? `See all ${decisions.length} decisions →` : "Open the decision log →"}</a>
+          </div>
         </section>
               </div>
             ) : u.key === "resources" ? (
@@ -659,6 +723,8 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   )}
 
   <ProfilePopup />
+  {canContribute && <AgendaAddDialog circleId={circle.id} canReview={canEdit} />}
+  {canEdit && <DecisionDialog circleId={circle.id} defaultDate={todayDate} openItems={agendaOpen.concat(agendaSuggested)} />}
 </Base>
 
 <script>
@@ -1230,30 +1296,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     statusEl.textContent = "Invitation sent.";
   });
 
-  const decisionForm = document.querySelector<HTMLFormElement>("#decision-form");
-  decisionForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const statusEl = document.querySelector<HTMLParagraphElement>("[data-decision-status]");
-    if (!statusEl) return;
-    const data = new FormData(decisionForm);
-    statusEl.textContent = "Saving…";
-    const res = await fetch("/api/circles/decisions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        circleId: Number(decisionForm.dataset.circleId),
-        title: data.get("title"),
-        detail: data.get("detail"),
-        decidedAt: data.get("decidedAt"),
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      statusEl.textContent = json.error ?? "Something went wrong.";
-      return;
-    }
-    location.reload();
-  });
   const adDialog = document.querySelector<HTMLDialogElement>("#ad-dialog");
   document.querySelector("#ad-edit-open")?.addEventListener("click", () => adDialog?.showModal());
   document.querySelector("#ad-close")?.addEventListener("click", () => adDialog?.close());
@@ -1283,28 +1325,4 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     location.reload();
   });
 
-  const adReview = document.querySelector<HTMLFormElement>("#ad-review");
-  adReview?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const submitter = (event as SubmitEvent).submitter as HTMLButtonElement | null;
-    const action = submitter?.value === "decline" ? "decline" : "approve";
-    const statusEl = adReview.querySelector<HTMLParagraphElement>("[data-ad-review-status]");
-    if (statusEl) statusEl.textContent = action === "approve" ? "Approving…" : "Declining…";
-    const res = await fetch("/api/circles/aims-domain", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action,
-        versionId: Number(adReview.dataset.versionId),
-        note: new FormData(adReview).get("note"),
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      if (statusEl) statusEl.textContent = json.error ?? "Something went wrong.";
-      return;
-    }
-    location.hash = "aims-domain";
-    location.reload();
-  });
 </script>

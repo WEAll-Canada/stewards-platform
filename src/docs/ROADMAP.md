@@ -62,7 +62,7 @@ Follow these every time this plan is run, in a new chat or the same one.
 | 5 | Events overhaul: types, approvals, pods, calendar | ✅ done 2026-12-18: 5a (5.1–5.3, 5.5 repeats, 5.6, 5.8 except pods, 5.9) staging yes; 5b (5.4 pods, 5.8 pod filter) staging yes; 5c (5.7 subscribe, 5.10 reminders, editing with "this one or all", pause and cancel, Q5.9–Q5.12) staging yes |
 | 6 | Commons structure: folders, privacy levels, standard documents | ✅ done 2026-12-18: 6a (6.1–6.5, 6.8, Q6.1–Q6.6) staging yes; 6b (6.6 comments with @mentions, 6.7 Discussion placeholder, Q6.7–Q6.10) staging yes |
 | 7 | Meeting notes generated from events | ✅ built 2026-12-20 (7.1–7.7, Q7.1–Q7.4; 7.6 is a "Coming soon" slot until Phase 8.3), staging yes |
-| 8 | Agenda, decision log and polls | ☐ not started |
+| 8 | Agenda, decision log and polls | 🔄 in progress: 8a (8.1–8.4 Agenda, Decision log, Insert decision, revisit reminders; Q8.1, Q8.2, Q8.5) built 2026-12-20, staging yes; 8b (8.5 polls, 8.6 cross-circle topics; Q8.3, Q8.4 answered) next |
 | 9 | Forums and messaging upgrades | ☐ not started |
 | 10 | Dashboard bento panels | ☐ not started |
 | 11 | Alliance email, next stage (operator-dependent) | ☐ not started |
@@ -307,19 +307,19 @@ Rework `circles/[slug]/setup.astro` (and the edit page) around a **side menu of 
 
 ### Phase 8: Agenda, decision log and polls
 
-- [ ] **8.1 Agenda (standard document per circle):**
+- [x] **8.1 Agenda (standard document per circle):**
   - Items: title, details, **importance** (high/low), **urgency** (high/low), submitted by, status. Priority follows the **Eisenhower matrix** (urgent+important first, and so on). Show it as a 2×2 view and/or a sorted list.
   - Updated **manually** or **from meeting notes** (an "add to agenda" action inside notes).
   - **Admins and named roles** add items directly. **Plain members** submit suggestions that wait for approval (❓Q8.1 who approves).
   - Decisions not yet made live in the Agenda.
-- [ ] **8.2 Decision log (standard document per circle):** each entry has: decision, details, date decided, meeting (link to notes), and **revisit** = N/A, 1 month, 3 months, 6 months, 1 year, 3 years or 5 years (stored as a computed revisit date). Migrate the existing `circle_decisions` rows in (new columns, not a rebuild).
-- [ ] **8.3 "Insert decision" button:**
+- [x] **8.2 Decision log (standard document per circle):** each entry has: decision, details, date decided, meeting (link to notes), and **revisit** = N/A, 1 month, 3 months, 6 months, 1 year, 3 years or 5 years (stored as a computed revisit date). Migrate the existing `circle_decisions` rows in (new columns, not a rebuild).
+- [x] **8.3 "Insert decision" button:**
   - **In meeting notes:** for the scribe, Leader or Delegate.
   - **In the admin view of a circle page:** for decisions between meetings.
   - Creates a Decision log entry with the revisit field.
   - If it came from an Agenda item, the Agenda item is marked decided.
   - **Both documents point to each other** with jump links to the exact entry (anchors such as `#decision-12` / `#agenda-7`).
-- [ ] **8.4 Revisit reminders:** when a revisit date arrives, the decision reappears on the Agenda (or the circle gets a notification). ❓Q8.2
+- [x] **8.4 Revisit reminders:** when a revisit date arrives, the decision reappears on the Agenda (or the circle gets a notification). ❓Q8.2
 - [ ] **8.5 Polls (gather feedback before a meeting):**
   - An optional **widget** from a widget menu inside meeting notes.
   - When adding a poll, the creator picks **who to ask** (circle members, named roles, specific stewards, all stewards).
@@ -508,3 +508,8 @@ Record every answer here as soon as it's given: `- YYYY-MM-DD · Q#.# · answer`
 - 2026-12-20 · Q7.2 · Yes: notes start from the circle's template for the event type (Internal / External / Loose, as built in 4.4; circles can still edit them), with the event's details (title, date, type, place, link, who's going) at the top and the current Agenda in the Agenda section once Phase 8 exists.
 - 2026-12-20 · Q7.3 · Any circle member can edit their circle's meeting notes (the Secretary leads as scribe), plus admins. Every save shows "last edited by … at …".
 - 2026-12-20 · Q7.4 · Yes: pod meetings get notes from the Loose template, kept with the pod (shown on the meeting and on the Events page's Pods tab). Pod members, the starter and admins can edit.
+- 2026-12-20 · Q8.1 · Agenda suggestions from plain members are approved by any named role of that circle (Leader, Delegate, Facilitator, Secretary) or a site admin.
+- 2026-12-20 · Q8.2 · When a decision's revisit date arrives it goes back on the circle's Agenda automatically, and the circle's named roles get a notice in the bell.
+- 2026-12-20 · Q8.3 · Polls: the creator picks single choice, multiple choice or free text, and chooses per poll whether responses are anonymous or named.
+- 2026-12-20 · Q8.4 · Polls are sent as an on-site message, a bell notice and an email to the chosen people.
+- 2026-12-20 · Q8.5 · Only the circle's named roles (Leader, Delegate, Facilitator, Secretary) and admins add decisions to the Decision log (from meeting notes or the circle page). Plain members no longer log decisions directly; they suggest agenda topics and write meeting notes.

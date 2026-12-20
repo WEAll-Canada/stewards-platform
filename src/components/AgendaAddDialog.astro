@@ -1,0 +1,73 @@
+---
+// "Add to agenda" pop-up (Roadmap 8.1; Q8.1). Opened by any button with data-open-agenda-add.
+// Named roles and admins add straight to the Agenda; other members send a suggestion.
+// With meetingNoteId, the item is marked as added from those meeting notes.
+interface Props {
+  circleId: number;
+  canReview: boolean;
+  meetingNoteId?: number | null;
+}
+const { circleId, canReview, meetingNoteId = null } = Astro.props;
+---
+<dialog class="popup agenda-dialog" id="agenda-add-dialog">
+  <form class="stack" data-agenda-add-form data-circle-id={circleId} data-note-id={meetingNoteId ?? ""}>
+    <h2>{canReview ? "Add to agenda" : "Suggest an agenda item"}</h2>
+    {!canReview && (
+      <p class="meta">A named role (Leader, Delegate, Facilitator or Secretary) or an admin approves suggestions before they go on the agenda.</p>
+    )}
+    <label>Title <input name="title" required maxlength="200" /></label>
+    <label>Details <textarea name="details" rows="3" maxlength="4000"></textarea></label>
+    <fieldset class="choice-group">
+      <legend>Priority</legend>
+      <label class="choice"><input type="checkbox" name="important" /> <span>Important</span></label>
+      <label class="choice"><input type="checkbox" name="urgent" /> <span>Urgent</span></label>
+    </fieldset>
+    <div class="dir-actions">
+      <button type="submit" class="btn btn--primary">{canReview ? "Add to agenda" : "Send suggestion"}</button>
+      <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+    </div>
+    <p role="status" class="form-error" data-agenda-add-status></p>
+  </form>
+</dialog>
+
+<script>
+  const dialog = document.querySelector<HTMLDialogElement>("#agenda-add-dialog");
+  const form = dialog?.querySelector<HTMLFormElement>("[data-agenda-add-form]");
+  document.querySelectorAll<HTMLElement>("[data-open-agenda-add]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!dialog || !form) return;
+      form.reset();
+      // Start from any text selected in the notes.
+      const picked = btn.hasAttribute("data-from-selection") ? (window.getSelection()?.toString().trim() ?? "") : "";
+      if (picked) (form.elements.namedItem("title") as HTMLInputElement).value = picked.slice(0, 200);
+      dialog.showModal();
+    }),
+  );
+  dialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = form.querySelector<HTMLElement>("[data-agenda-add-status]")!;
+    const data = new FormData(form);
+    const res = await fetch("/api/circles/agenda", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "add",
+        circleId: Number(form.dataset.circleId),
+        meetingNoteId: form.dataset.noteId ? Number(form.dataset.noteId) : null,
+        title: data.get("title"),
+        details: data.get("details"),
+        important: data.get("important") === "on",
+        urgent: data.get("urgent") === "on",
+      }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t add it. Please try again.";
+      return;
+    }
+    out.textContent = "";
+    dialog?.close();
+    window.location.reload();
+  });
+</script>

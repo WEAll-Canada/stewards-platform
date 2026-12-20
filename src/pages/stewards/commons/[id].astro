@@ -18,6 +18,7 @@ import {
 import { canSeeResource, circleAccess } from "../../../lib/commons-access";
 import { getCommonsResource, getCoreResource, listCommonsComments, listCommonsResources, listMentionableStewards } from "../../../lib/db";
 import { MEETING_TYPES } from "../../../lib/meeting-notes";
+import { agendaHref, decisionsHref } from "../../../lib/agenda";
 import "../../../styles/commons.css";
 
 const user = await currentUser(Astro.request);
@@ -34,6 +35,11 @@ if (!r || !access || !canSeeResource(r, access)) {
 }
 const isMember = access.canView;
 const circle = { id: r.circle_id, slug: r.circle_slug, name: r.circle_name };
+// The Agenda and Decision Log are kept on their own pages (Roadmap Phase 8). Older copies that
+// still have text written in them stay readable here, with a link to the live page.
+const livePage =
+  r.core_key === "agenda" ? agendaHref(circle.slug) : r.core_key === "decision_log" ? decisionsHref(circle.slug) : null;
+if (livePage && !(r.body ?? "").trim()) return Astro.redirect(livePage);
 
 const canReview = access.canReview;
 const isCore = !!r.core_key;
@@ -91,6 +97,7 @@ const circleTags = canEdit
     <div class="resource-page__meta">
       <span class="badge"><CommonsIcon name={type.icon} size={14} /> {type.label}</span>
       {isCore && <span class="badge"><CommonsIcon name="lock" size={14} /> Standard: can be renamed, not deleted</span>}
+      {livePage && <a href={livePage} data-live-page>{r.core_key === "agenda" ? "Open the live Agenda →" : "Open the live Decision log →"}</a>}
       {!isFolder && (
         <span class:list={["badge", `badge--${r.visibility}`]}>
           <CommonsIcon name={r.visibility === "public" ? "globe" : r.visibility === "stewards" ? "people" : "lock"} size={14} />

@@ -8,11 +8,23 @@
 import Base from "../../../layouts/Base.astro";
 import CommonsIcon from "../../../components/CommonsIcon.astro";
 import RichTextEditor from "../../../components/RichTextEditor.astro";
+import AgendaAddDialog from "../../../components/AgendaAddDialog.astro";
+import DecisionDialog from "../../../components/DecisionDialog.astro";
+import { agendaHref, decisionsHref, revisitLabel, sortByPriority } from "../../../lib/agenda";
 import { currentUser, hasRole } from "../../../lib/auth";
-import { ensureDueMeetingNotes, getCoreResource, getMeetingNote, meetingNoteAccess } from "../../../lib/db";
+import {
+  ensureDueMeetingNotes,
+  getCoreResource,
+  getMeetingNote,
+  listAgendaItems,
+  listAgendaItemsForMeetingNote,
+  listDecisionsForMeetingNote,
+  meetingNoteAccess,
+} from "../../../lib/db";
 import { MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS } from "../../../lib/meeting-notes";
 import { cleanRichText } from "../../../lib/rich-text";
 import "../../../styles/commons.css";
+import "../../../styles/agenda.css";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -32,6 +44,17 @@ const back = note.circle_slug
   : { href: `/stewards/events#pods`, label: `Pod: ${note.pod_name ?? "pod"}` };
 const fmtWhen = (iso: string) =>
   `${new Date(iso).toLocaleString("en-CA", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} UTC`;
+// Agenda and decisions from this meeting (Roadmap 8.1, 8.3). Circle notes only: pods have no agenda.
+// Any member who can edit adds to the agenda (plain members suggest); named roles and admins
+// insert decisions (canSaveTemplate is the same check: the circle's named roles, or an admin).
+const isCircleNote = !!note.circle_id && !!note.circle_slug;
+const canDecide = isCircleNote && access.canSaveTemplate;
+const fromMeeting = isCircleNote
+  ? { decisions: await listDecisionsForMeetingNote(note.id), agenda: await listAgendaItemsForMeetingNote(note.id) }
+  : { decisions: [], agenda: [] };
+const openItems = canDecide
+  ? sortByPriority((await listAgendaItems(note.circle_id!)).filter((i) => i.status === "open" || i.status === "suggested"))
+  : [];
 const editedText = note.updated_by_name
   ? `Last edited by ${note.updated_by_name} on ${fmtWhen(note.updated_at)}`
   : "Made from the template, not edited yet";
@@ -75,9 +98,16 @@ const editedText = note.updated_by_name
             : "Anyone in the pod can add to these notes. Changes save automatically."}
         </p>
         <div class="notes-tools" role="group" aria-label="Notes tools">
-          <button type="button" class="btn btn--quiet" disabled aria-disabled="true" title="Coming soon" aria-label="Insert decision (coming soon)" data-insert-decision>
-            Insert decision <span class="soon">Coming soon</span>
-          </button>
+          {canDecide && (
+            <button type="button" class="btn btn--quiet" data-open-decision data-from-selection data-insert-decision>
+              Insert decision
+            </button>
+          )}
+          {isCircleNote && (
+            <button type="button" class="btn btn--quiet" data-open-agenda-add data-from-selection>
+              {canDecide ? "Add to agenda" : "Suggest for agenda"}
+            </button>
+          )}
           {access.canSaveTemplate && (
             <button type="button" class="btn btn--quiet" data-open-save-template>Save as template…</button>
           )}
@@ -90,7 +120,46 @@ const editedText = note.updated_by_name
     ) : (
       <div class="rich-text notes-body" set:html={html} />
     )}
+
+    {isCircleNote && (fromMeeting.decisions.length > 0 || fromMeeting.agenda.length > 0) && (
+      <section class="notes-links" aria-labelledby="from-meeting-heading" data-from-meeting>
+        <h2 id="from-meeting-heading">From this meeting</h2>
+        {fromMeeting.decisions.length > 0 && (
+          <>
+            <h3>Decisions</h3>
+            <ul class="agenda-mini">
+              {fromMeeting.decisions.map((d) => (
+                <li>
+                  <a href={decisionsHref(note.circle_slug!, d.id)}>{d.title}</a>
+                  <span class="meta">Revisit: {d.revisit_on ? `${revisitLabel(d.revisit)} (${d.revisit_on})` : revisitLabel(d.revisit)}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {fromMeeting.agenda.length > 0 && (
+          <>
+            <h3>Added to the agenda</h3>
+            <ul class="agenda-mini">
+              {fromMeeting.agenda.map((i) => (
+                <li>
+                  <a href={agendaHref(note.circle_slug!, i.id)}>{i.title}</a>
+                  {i.status === "suggested" && <span class="badge badge--pending">Waiting for approval</span>}
+                  {i.status === "decided" && <span class="meta">Decided</span>}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+    )}
   </article>
+  {isCircleNote && access.canEdit && (
+    <AgendaAddDialog circleId={note.circle_id!} canReview={canDecide} meetingNoteId={note.id} />
+  )}
+  {canDecide && (
+    <DecisionDialog circleId={note.circle_id!} meetingNoteId={note.id} defaultDate={note.meeting_date} openItems={openItems} />
+  )}
 
   {access.canSaveTemplate && (
     <dialog class="popup" id="save-template-dialog">
@@ -146,6 +215,21 @@ const editedText = note.updated_by_name
   .notes-editor :global(.rte__area) {
     min-height: 24rem;
     max-height: none;
+  }
+
+  .notes-links {
+    margin-top: var(--space-5);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--commons-card-edge);
+  }
+
+  .notes-links h2 {
+    font-size: var(--text-lg);
+  }
+
+  .notes-links h3 {
+    font-size: var(--text-md);
+    margin: var(--space-2) 0 var(--space-1);
   }
 
   .notes-status {
@@ -240,6 +324,11 @@ const editedText = note.updated_by_name
       }
     });
   }
+
+  // Keep any text picked in the notes selected when a tool button is pressed (it fills the title).
+  document.querySelectorAll<HTMLElement>("[data-from-selection]").forEach((btn) =>
+    btn.addEventListener("mousedown", (event) => event.preventDefault()),
+  );
 
   // Save as template (Q4.8): named roles and admins.
   const dialog = document.querySelector<HTMLDialogElement>("#save-template-dialog");

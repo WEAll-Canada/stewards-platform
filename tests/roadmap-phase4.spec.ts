@@ -99,7 +99,9 @@ test("4.1: every circle page shows the standard sections and the circle's add-on
   // Meeting notes were "Coming soon" until Phase 7 built them: now the section lists notes and templates.
   await expect(page.locator("#meetings #meeting-notes")).toContainText("Templates");
   await expect(page.locator("#meetings #meeting-notes")).not.toContainText("Coming soon");
-  await expect(page.locator("#agenda-decisions #agenda")).toContainText("Coming soon");
+  // The Agenda was a "Coming soon" slot (Q4.4) until Phase 8a built it.
+  await expect(page.locator("#agenda-decisions #agenda")).toContainText("Open the agenda");
+  await expect(page.locator("#agenda-decisions #agenda")).not.toContainText("Coming soon");
   await expect(page.locator("#agenda-decisions #decisions")).toBeVisible();
   await expect(page.locator("#aims-domain").getByRole("link", { name: /full Terms of Reference/ })).toBeVisible();
   // Elements Central Circle hasn't added don't show.

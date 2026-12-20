@@ -175,3 +175,17 @@ export const NOTES_VISIBILITY_LABELS: Record<NotesVisibility, string> = {
   circle: "Members only",
   stewards: "All stewards",
 };
+
+/**
+ * Put the circle's open Agenda items into new notes (Q7.2, Phase 8): they replace the template's
+ * agenda placeholder, or go just under its "Agenda" heading. Templates without one are left alone.
+ */
+export function fillAgendaSection(templateHtml: string, titles: string[]): string {
+  if (titles.length === 0) return templateHtml;
+  const list = `<ol>${titles.map((t) => `<li>${escHtml(t)}</li>`).join("")}</ol>`;
+  const placeholder = /<p>\(The circle’s current agenda items will be filled in here\.\)<\/p>/;
+  if (placeholder.test(templateHtml)) return templateHtml.replace(placeholder, list);
+  const heading = /(<h3>\s*Agenda\s*<\/h3>)/i;
+  if (heading.test(templateHtml)) return templateHtml.replace(heading, `$1${list}`);
+  return templateHtml;
+}

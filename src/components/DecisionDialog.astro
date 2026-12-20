@@ -1,0 +1,88 @@
+---
+// "Insert decision" pop-up (Roadmap 8.3). Opened by any button with data-open-decision; a button
+// with data-agenda-id picks that Agenda item. Named roles and admins only (checked on the server).
+// From meeting notes (meetingNoteId) the decision is linked to the meeting and dated on its day.
+import { REVISIT_OPTIONS } from "../lib/agenda";
+
+interface Props {
+  circleId: number;
+  meetingNoteId?: number | null;
+  defaultDate: string;
+  openItems: { id: number; title: string }[];
+}
+const { circleId, meetingNoteId = null, defaultDate, openItems } = Astro.props;
+---
+<dialog class="popup decision-dialog" id="decision-dialog">
+  <form class="stack" data-decision-form data-circle-id={circleId} data-note-id={meetingNoteId ?? ""}>
+    <h2>Insert decision</h2>
+    <label>What was decided? <input name="title" required maxlength="200" /></label>
+    <label>Details <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
+    <label>Decided on <input name="decidedAt" type="date" value={defaultDate} required /></label>
+    <label>
+      Revisit
+      <select name="revisit">
+        {REVISIT_OPTIONS.map((o) => <option value={o.key}>{o.label}</option>)}
+      </select>
+    </label>
+    <label>
+      Settles an agenda item
+      <select name="agendaItemId" data-decision-agenda>
+        <option value="">None</option>
+        {openItems.map((i) => <option value={String(i.id)}>{i.title}</option>)}
+      </select>
+    </label>
+    <p class="meta">It goes in the circle’s Decision log. When the revisit date comes, it goes back on the Agenda.</p>
+    <div class="dir-actions">
+      <button type="submit" class="btn btn--primary">Save decision</button>
+      <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+    </div>
+    <p role="status" class="form-error" data-decision-status></p>
+  </form>
+</dialog>
+
+<script>
+  const dialog = document.querySelector<HTMLDialogElement>("#decision-dialog");
+  const form = dialog?.querySelector<HTMLFormElement>("[data-decision-form]");
+  document.querySelectorAll<HTMLElement>("[data-open-decision]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!dialog || !form) return;
+      const picked = btn.hasAttribute("data-from-selection") ? (window.getSelection()?.toString().trim() ?? "") : "";
+      const date = (form.elements.namedItem("decidedAt") as HTMLInputElement).value;
+      form.reset();
+      (form.elements.namedItem("decidedAt") as HTMLInputElement).value = date;
+      const title = form.elements.namedItem("title") as HTMLInputElement;
+      const agenda = form.querySelector<HTMLSelectElement>("[data-decision-agenda]")!;
+      agenda.value = btn.dataset.agendaId ?? "";
+      if (btn.dataset.agendaTitle) title.value = btn.dataset.agendaTitle;
+      else if (picked) title.value = picked.slice(0, 200);
+      dialog.showModal();
+    }),
+  );
+  dialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = form.querySelector<HTMLElement>("[data-decision-status]")!;
+    const data = new FormData(form);
+    const res = await fetch("/api/circles/decisions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        circleId: Number(form.dataset.circleId),
+        meetingNoteId: form.dataset.noteId ? Number(form.dataset.noteId) : null,
+        title: data.get("title"),
+        detail: data.get("detail"),
+        decidedAt: data.get("decidedAt"),
+        revisit: data.get("revisit"),
+        agendaItemId: data.get("agendaItemId") ? Number(data.get("agendaItemId")) : null,
+      }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t save the decision. Please try again.";
+      return;
+    }
+    out.textContent = "";
+    dialog?.close();
+    window.location.reload();
+  });
+</script>

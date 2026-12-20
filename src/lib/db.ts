@@ -6,12 +6,14 @@ import {
   MEETING_TYPE_LABELS,
   buildMeetingNotesHtml,
   circleTemplates,
+  fillAgendaSection,
   notesVisibilityFor,
   standardTemplate,
   type MeetingType,
   type NotesVisibility,
 } from "./meeting-notes";
 import { eventSubLabel, formatEventWhen } from "./events";
+import { agendaHref, sortByPriority } from "./agenda";
 import { cleanRichText, richTextToPlain } from "./rich-text";
 import {
   CENTRAL_CIRCLE_SLUG,
@@ -3789,38 +3791,119 @@ export type CircleDecisionRow = {
   detail: string;
   decided_at: string;
   created_by_name: string;
+  /** Phase 8a (8.2); null/defaults before migration 0042. */
+  revisit: string;
+  revisit_on: string | null;
+  revisit_queued_at: string | null;
+  meeting_note_id: number | null;
+  meeting_note_title: string | null;
+  meeting_note_date: string | null;
+  agenda_item_id: number | null;
+  /** The Agenda item made when the revisit date arrived (8.4), if any. */
+  revisit_agenda_id: number | null;
 };
 
+const DECISION_SELECT = `
+  SELECT cd.id, cd.title, cd.detail, cd.decided_at,
+         COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
+         cd.revisit, cd.revisit_on, cd.revisit_queued_at, cd.meeting_note_id,
+         mn.title AS meeting_note_title, mn.meeting_date AS meeting_note_date, cd.agenda_item_id,
+         (SELECT MAX(ai.id) FROM agenda_items ai WHERE ai.revisit_of_decision_id = cd.id) AS revisit_agenda_id
+  FROM circle_decisions cd
+  JOIN users u ON u.id = cd.created_by
+  LEFT JOIN profiles p ON p.user_id = u.id
+  LEFT JOIN meeting_notes mn ON mn.id = cd.meeting_note_id`;
+
 export async function listCircleDecisions(circleId: number): Promise<CircleDecisionRow[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT cd.id, cd.title, cd.detail, cd.decided_at,
-            COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name
-     FROM circle_decisions cd
-     JOIN users u ON u.id = cd.created_by
-     LEFT JOIN profiles p ON p.user_id = u.id
-     WHERE cd.circle_id = ?
-     ORDER BY cd.decided_at DESC, cd.id DESC`,
-  )
-    .bind(circleId)
-    .all<CircleDecisionRow>();
-  return results;
+  try {
+    const { results } = await env.DB.prepare(
+      `${DECISION_SELECT} WHERE cd.circle_id = ? ORDER BY cd.decided_at DESC, cd.id DESC`,
+    )
+      .bind(circleId)
+      .all<CircleDecisionRow>();
+    return results;
+  } catch {
+    // Before migration 0042: the plain log.
+    const { results } = await env.DB.prepare(
+      `SELECT cd.id, cd.title, cd.detail, cd.decided_at,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
+              'na' AS revisit, NULL AS revisit_on, NULL AS revisit_queued_at, NULL AS meeting_note_id,
+              NULL AS meeting_note_title, NULL AS meeting_note_date, NULL AS agenda_item_id, NULL AS revisit_agenda_id
+       FROM circle_decisions cd
+       JOIN users u ON u.id = cd.created_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE cd.circle_id = ?
+       ORDER BY cd.decided_at DESC, cd.id DESC`,
+    )
+      .bind(circleId)
+      .all<CircleDecisionRow>();
+    return results;
+  }
 }
 
+/** Decisions made in one meeting (shown on its notes, 8.3). */
+export async function listDecisionsForMeetingNote(noteId: number): Promise<CircleDecisionRow[]> {
+  try {
+    const { results } = await env.DB.prepare(`${DECISION_SELECT} WHERE cd.meeting_note_id = ? ORDER BY cd.id`)
+      .bind(noteId)
+      .all<CircleDecisionRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Add a Decision log entry (8.2, 8.3). With agendaItemId, that Agenda item (which must be in the
+ * same circle and still open or suggested) is marked decided and the two point to each other.
+ * Permission is checked in the API route. revisitOn is worked out by the caller (lib/agenda.ts).
+ */
 export async function addCircleDecision(input: {
   circleId: number;
   title: string;
   detail: string;
   decidedAt: string;
   createdBy: number;
+  revisit?: string;
+  revisitOn?: string | null;
+  meetingNoteId?: number | null;
+  agendaItemId?: number | null;
 }): Promise<number> {
   const row = await env.DB.prepare(
-    `INSERT INTO circle_decisions (circle_id, title, detail, decided_at, created_by)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO circle_decisions
+       (circle_id, title, detail, decided_at, created_by, revisit, revisit_on, meeting_note_id, agenda_item_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
-    .bind(input.circleId, input.title, input.detail, input.decidedAt, input.createdBy)
+    .bind(
+      input.circleId,
+      input.title,
+      input.detail,
+      input.decidedAt,
+      input.createdBy,
+      input.revisit ?? "na",
+      input.revisitOn ?? null,
+      input.meetingNoteId ?? null,
+      input.agendaItemId ?? null,
+    )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not add decision");
+  if (input.agendaItemId) {
+    await env.DB.prepare(
+      `UPDATE agenda_items SET status = 'decided', decision_id = ?1, updated_at = ?2,
+              reviewed_by = COALESCE(reviewed_by, ?3), reviewed_at = COALESCE(reviewed_at, ?2)
+       WHERE id = ?4 AND circle_id = ?5`,
+    )
+      .bind(row.id, nowIso(), input.createdBy, input.agendaItemId, input.circleId)
+      .run();
+  }
+  await logActivity({
+    actorId: input.createdBy,
+    action: "decision.add",
+    subjectType: "circle_decision",
+    subjectId: String(row.id),
+    detail: input.title,
+  });
   return row.id;
 }
 
@@ -4437,6 +4520,7 @@ export async function getNotificationSummary(
   try {
     // Notes first, so a follow-up added now can link to them (Phase 7).
     await ensureDueMeetingNotes();
+    await ensureDueRevisits();
     await syncEventReminders(userId);
     const { results } = await env.DB.prepare(
       `SELECT id, kind, event_id, message, href, created_at, read_at
@@ -6105,7 +6189,9 @@ const NOTES_LOOKBACK_MS = 14 * 86400000;
 async function notesTemplateFor(circleId: number | null, type: MeetingType): Promise<string> {
   if (!circleId) return standardTemplate(type);
   const templates = circleTemplates(await listMeetingTemplates(circleId));
-  return templates.find((t) => t.kind === type)?.html ?? standardTemplate(type);
+  const html = templates.find((t) => t.kind === type)?.html ?? standardTemplate(type);
+  // The circle's current Agenda goes in the notes' Agenda section (Q7.2, Phase 8).
+  return fillAgendaSection(html, sortByPriority(await openAgendaTitles(circleId)).map((a) => a.title));
 }
 
 async function goingNames(eventId: number): Promise<string[]> {
@@ -6394,4 +6480,285 @@ export async function createUnscheduledMeetingNote(input: {
 /** Plain text of a circle's notes, for the "From meeting notes" scan (7.7). */
 export async function circleMeetingNotesText(circleId: number): Promise<string[]> {
   return (await listCircleMeetingNotes(circleId)).map((n) => richTextToPlain(n.body_html));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 8a: Agenda (8.1) and revisit reminders (8.4). Decisions are above (circle_decisions).
+
+export type AgendaItemRow = {
+  id: number;
+  circle_id: number;
+  title: string;
+  details: string;
+  important: number;
+  urgent: number;
+  status: "suggested" | "open" | "decided" | "declined" | "closed";
+  source: "manual" | "notes" | "revisit";
+  meeting_note_id: number | null;
+  meeting_note_title: string | null;
+  meeting_note_date: string | null;
+  revisit_of_decision_id: number | null;
+  decision_id: number | null;
+  submitted_by: number | null;
+  submitted_by_name: string | null;
+  reviewed_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+const AGENDA_SELECT = `
+  SELECT ai.id, ai.circle_id, ai.title, ai.details, ai.important, ai.urgent, ai.status, ai.source,
+         ai.meeting_note_id, mn.title AS meeting_note_title, mn.meeting_date AS meeting_note_date,
+         ai.revisit_of_decision_id, ai.decision_id, ai.submitted_by,
+         CASE WHEN ai.submitted_by IS NULL THEN NULL ELSE COALESCE(NULLIF(sp.display_name, ''), su.email) END AS submitted_by_name,
+         CASE WHEN ai.reviewed_by IS NULL THEN NULL ELSE COALESCE(NULLIF(rp.display_name, ''), ru.email) END AS reviewed_by_name,
+         ai.created_at, ai.updated_at
+  FROM agenda_items ai
+  LEFT JOIN meeting_notes mn ON mn.id = ai.meeting_note_id
+  LEFT JOIN users su ON su.id = ai.submitted_by
+  LEFT JOIN profiles sp ON sp.user_id = ai.submitted_by
+  LEFT JOIN users ru ON ru.id = ai.reviewed_by
+  LEFT JOIN profiles rp ON rp.user_id = ai.reviewed_by`;
+
+/** Every Agenda item of a circle (all statuses); pages decide what to show to whom. */
+export async function listAgendaItems(circleId: number): Promise<AgendaItemRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${AGENDA_SELECT} WHERE ai.circle_id = ? ORDER BY ai.created_at ASC, ai.id ASC LIMIT 500`,
+    )
+      .bind(circleId)
+      .all<AgendaItemRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function getAgendaItem(id: number): Promise<AgendaItemRow | null> {
+  try {
+    return (await env.DB.prepare(`${AGENDA_SELECT} WHERE ai.id = ?`).bind(id).first<AgendaItemRow>()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Agenda items added from one meeting's notes (shown on the notes, 8.1). */
+export async function listAgendaItemsForMeetingNote(noteId: number): Promise<AgendaItemRow[]> {
+  try {
+    const { results } = await env.DB.prepare(`${AGENDA_SELECT} WHERE ai.meeting_note_id = ? ORDER BY ai.id`)
+      .bind(noteId)
+      .all<AgendaItemRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** User ids of a circle's named roles (Leader, Delegate, Facilitator, Secretary). */
+export async function circleNamedRoleUserIds(circleId: number): Promise<number[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT user_id FROM circle_role_assignments WHERE circle_id = ?`,
+  )
+    .bind(circleId)
+    .all<{ user_id: number }>();
+  return results.map((r) => r.user_id);
+}
+
+/**
+ * Add an Agenda item. status "open" for named roles and admins, "suggested" for plain members
+ * (Q8.1; decided in the API route). A suggestion sends the circle's named roles a notice.
+ */
+export async function addAgendaItem(input: {
+  circleId: number;
+  circleSlug: string;
+  title: string;
+  details: string;
+  important: boolean;
+  urgent: boolean;
+  status: "open" | "suggested";
+  source: "manual" | "notes";
+  meetingNoteId: number | null;
+  actorId: number;
+  actorName: string;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO agenda_items
+       (circle_id, title, details, important, urgent, status, source, meeting_note_id, submitted_by,
+        reviewed_by, reviewed_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.title,
+      input.details,
+      input.important ? 1 : 0,
+      input.urgent ? 1 : 0,
+      input.status,
+      input.source,
+      input.meetingNoteId,
+      input.actorId,
+      input.status === "open" ? input.actorId : null,
+      input.status === "open" ? now : null,
+      now,
+      now,
+    )
+    .first<{ id: number }>();
+  const id = row!.id;
+  if (input.status === "suggested") {
+    const who = (await circleNamedRoleUserIds(input.circleId)).filter((u) => u !== input.actorId);
+    await addNotifications(who, {
+      kind: "agenda_suggested",
+      eventId: null,
+      message: `${input.actorName} suggested an agenda item: ${input.title}`,
+      href: agendaHref(input.circleSlug, id),
+    });
+  }
+  await logActivity({
+    actorId: input.actorId,
+    action: input.status === "open" ? "agenda.add" : "agenda.suggest",
+    subjectType: "agenda_item",
+    subjectId: String(id),
+    detail: input.title,
+  });
+  return id;
+}
+
+/**
+ * Change an Agenda item (named roles and admins; checked in the API route):
+ * approve / decline a suggestion, close (take off the agenda), reopen, or edit its text and priority.
+ */
+export async function changeAgendaItem(input: {
+  item: AgendaItemRow;
+  action: "approve" | "decline" | "close" | "reopen" | "edit";
+  actorId: number;
+  circleSlug: string;
+  title?: string;
+  details?: string;
+  important?: boolean;
+  urgent?: boolean;
+}): Promise<void> {
+  const now = nowIso();
+  const it = input.item;
+  if (input.action === "edit") {
+    await env.DB.prepare(
+      `UPDATE agenda_items SET title = ?, details = ?, important = ?, urgent = ?, updated_at = ? WHERE id = ?`,
+    )
+      .bind(
+        input.title ?? it.title,
+        input.details ?? it.details,
+        (input.important ?? !!it.important) ? 1 : 0,
+        (input.urgent ?? !!it.urgent) ? 1 : 0,
+        now,
+        it.id,
+      )
+      .run();
+  } else {
+    const status =
+      input.action === "approve" || input.action === "reopen" ? "open" : input.action === "decline" ? "declined" : "closed";
+    await env.DB.prepare(
+      `UPDATE agenda_items SET status = ?1, updated_at = ?2,
+              reviewed_by = CASE WHEN ?3 THEN ?4 ELSE reviewed_by END,
+              reviewed_at = CASE WHEN ?3 THEN ?2 ELSE reviewed_at END
+       WHERE id = ?5`,
+    )
+      .bind(status, now, input.action === "approve" || input.action === "decline" ? 1 : 0, input.actorId, it.id)
+      .run();
+    if ((input.action === "approve" || input.action === "decline") && it.submitted_by && it.submitted_by !== input.actorId) {
+      await addNotifications([it.submitted_by], {
+        kind: input.action === "approve" ? "agenda_approved" : "agenda_declined",
+        eventId: null,
+        message:
+          input.action === "approve"
+            ? `Your agenda suggestion is now on the agenda: ${it.title}`
+            : `Your agenda suggestion wasn't added this time: ${it.title}`,
+        href: agendaHref(input.circleSlug, it.id),
+      });
+    }
+  }
+  await logActivity({
+    actorId: input.actorId,
+    action: `agenda.${input.action}`,
+    subjectType: "agenda_item",
+    subjectId: String(it.id),
+    detail: input.title ?? it.title,
+  });
+}
+
+/** Open Agenda items for new meeting notes (Q7.2), highest priority first. */
+export async function openAgendaTitles(circleId: number): Promise<{ title: string; important: number; urgent: number; created_at: string; id: number }[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT id, title, important, urgent, created_at FROM agenda_items
+       WHERE circle_id = ? AND status = 'open'
+       ORDER BY important DESC, urgent DESC, created_at ASC, id ASC LIMIT 40`,
+    )
+      .bind(circleId)
+      .all<{ id: number; title: string; important: number; urgent: number; created_at: string }>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Revisit reminders (8.4, Q8.2): when a decision's revisit date arrives, put it back on its
+ * circle's Agenda (once) and send the circle's named roles a notice. Safe on any page load.
+ */
+export async function ensureDueRevisits(now = new Date()): Promise<number> {
+  try {
+    const today = now.toISOString().slice(0, 10);
+    const { results } = await env.DB.prepare(
+      `SELECT cd.id, cd.circle_id, cd.title, cd.detail, cd.decided_at, c.slug AS circle_slug
+       FROM circle_decisions cd JOIN circles c ON c.id = cd.circle_id
+       WHERE cd.revisit_on IS NOT NULL AND cd.revisit_on <= ? AND cd.revisit_queued_at IS NULL
+       ORDER BY cd.revisit_on ASC LIMIT 25`,
+    )
+      .bind(today)
+      .all<{ id: number; circle_id: number; title: string; detail: string; decided_at: string; circle_slug: string }>();
+    let made = 0;
+    for (const d of results) {
+      const nowS = nowIso();
+      // Claim it first so two page loads at once can't both add it.
+      const claim = await env.DB.prepare(
+        `UPDATE circle_decisions SET revisit_queued_at = ? WHERE id = ? AND revisit_queued_at IS NULL`,
+      )
+        .bind(nowS, d.id)
+        .run();
+      if (!claim.meta.changes) continue;
+      const title = `Revisit: ${d.title}`.slice(0, 200);
+      const row = await env.DB.prepare(
+        `INSERT INTO agenda_items
+           (circle_id, title, details, important, urgent, status, source, revisit_of_decision_id, created_at, updated_at)
+         VALUES (?, ?, ?, 1, 0, 'open', 'revisit', ?, ?, ?) RETURNING id`,
+      )
+        .bind(d.circle_id, title, `Decided ${d.decided_at.slice(0, 10)}. Time to check it still works.`, d.id, nowS, nowS)
+        .first<{ id: number }>();
+      const who = await circleNamedRoleUserIds(d.circle_id);
+      if (who.length) {
+        await env.DB.batch(
+          who.map((uid) =>
+            env.DB.prepare(
+              `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+               VALUES (?, 'decision_revisit', NULL, ?, ?, ?)`,
+            ).bind(uid, `Time to revisit a decision: ${d.title}`.slice(0, 300), agendaHref(d.circle_slug, row!.id), `revisit:${d.id}`),
+          ),
+        );
+      }
+      made++;
+    }
+    return made;
+  } catch {
+    // Never break a page (e.g. before migration 0042).
+    return 0;
+  }
+}
+
+/** A circle's id, slug and name (for links and notices). */
+export async function getCircleBasics(circleId: number): Promise<{ id: number; slug: string; name: string } | null> {
+  return (
+    (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+      .bind(circleId)
+      .first<{ id: number; slug: string; name: string }>()) ?? null
+  );
 }

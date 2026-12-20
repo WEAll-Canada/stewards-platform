@@ -195,7 +195,14 @@ test("circles nav lists memberships and circle detail pages open", async ({ requ
       decidedAt: "2026-11-16",
     },
   });
-  expect(addDecision.status()).toBe(200);
+  // Only named roles and admins add decisions (Roadmap 8.3, Q8.5): Alex is a plain member.
+  expect(addDecision.status()).toBe(403);
+  const admin = await login(request, "admin@weallcanada.local");
+  const adminDecision = await request.post("/api/circles/decisions", {
+    headers: { cookie: admin, "Content-Type": "application/json", ...asVisitor() },
+    data: { circleId: 1, title: `Test decision ${Date.now()}`, detail: "Logged by automated test", decidedAt: "2026-11-16" },
+  });
+  expect(adminDecision.status()).toBe(200);
 });
 
 test("circle leads can edit the circle page and manage members", async ({ request }) => {
