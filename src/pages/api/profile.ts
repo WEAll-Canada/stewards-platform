@@ -1,12 +1,35 @@
 import type { APIRoute } from "astro";
 import { normalizeAvatarInput } from "../../lib/avatars";
-import { currentUser } from "../../lib/auth";
+import { currentUser, hasRole } from "../../lib/auth";
 import {
   getProfileBundle,
   getSurveyLabels,
+  listOrgAffiliations,
+  logActivity,
   setOrgAffiliations,
   updateProfileBundle,
 } from "../../lib/db";
+
+// Plain-word names for the fields an admin can change, used in the Activity log.
+const FIELD_LABELS: Record<string, string> = {
+  display_name: "display name",
+  bio: "short bio",
+  partner_org: "organization",
+  visibility: "visibility",
+  allow_directory: "directory listing",
+  allow_messages: "messages setting",
+  email_updates: "email updates",
+  profile_type: "profile type",
+  contact_links: "contact",
+  regions: "region",
+  map_address: "address",
+  sector: "sector",
+  sector_other: "other sector",
+  interests: "areas of interest",
+  interest_other: "other area of interest",
+  about: "about",
+  avatar_url: "photo",
+};
 import { INTERESTS, SECTORS, normalizeRegion, withFallbackLabels } from "../../lib/survey";
 
 export const POST: APIRoute = async ({ request }) => {
@@ -23,6 +46,28 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   const body = (input ?? {}) as Record<string, unknown>;
+
+  // Admins can edit someone else's profile (Admin → People → Edit profile). Each such edit is logged.
+  let targetId = user.id;
+  if (body.userId !== undefined && body.userId !== null && body.userId !== "") {
+    const requested = Number(body.userId);
+    if (!Number.isInteger(requested) || requested <= 0) {
+      return Response.json({ error: "Missing person." }, { status: 400 });
+    }
+    if (requested !== user.id) {
+      if (!hasRole(user, "admin")) {
+        return Response.json({ error: "Only admins can edit someone else's profile." }, { status: 403 });
+      }
+      targetId = requested;
+    }
+  }
+  const adminEdit = targetId !== user.id;
+  const before = await getProfileBundle(targetId);
+  if (adminEdit && !before) {
+    return Response.json({ error: "That person doesn't have a profile yet." }, { status: 404 });
+  }
+  const orgsBefore = adminEdit ? await listOrgAffiliations(targetId) : [];
+
   const display_name = String(body.display_name ?? "").trim();
   const bio = String(body.bio ?? "").trim();
   const location = String(body.location ?? "").trim();
@@ -57,12 +102,11 @@ export const POST: APIRoute = async ({ request }) => {
     if (!avatar.ok) return Response.json({ error: avatar.error }, { status: 400 });
     avatar_url = avatar.value;
   } else {
-    const existing = await getProfileBundle(user.id);
-    avatar_url = existing?.avatar_url ?? "";
+    avatar_url = before?.avatar_url ?? "";
   }
   const interests = [...new Set(interestsRaw.filter((i) => interestOptions.includes(i)))].slice(0, 3);
 
-  await updateProfileBundle(user.id, {
+  const next = {
     display_name: display_name.slice(0, 100),
     bio: bio.slice(0, 2000),
     location: location.slice(0, 120),
@@ -81,8 +125,10 @@ export const POST: APIRoute = async ({ request }) => {
     interest_other: interest_other.slice(0, 200),
     about: about.slice(0, 4000),
     avatar_url,
-  });
+  };
+  await updateProfileBundle(targetId, next);
 
+  let orgsChanged = false;
   if (Array.isArray(body.org_affiliations)) {
     const affs = body.org_affiliations
       .filter((a): a is { organization_id?: unknown; relationship?: unknown } => Boolean(a && typeof a === "object"))
@@ -90,7 +136,33 @@ export const POST: APIRoute = async ({ request }) => {
         organization_id: Number(a.organization_id),
         relationship: String(a.relationship ?? ""),
       }));
-    await setOrgAffiliations(user.id, affs);
+    await setOrgAffiliations(targetId, affs);
+    if (adminEdit) {
+      const key = (list: { organization_id: number; relationship: string }[]) =>
+        list
+          .map((a) => `${a.organization_id}:${(a.relationship ?? "").trim()}`)
+          .sort()
+          .join("|");
+      orgsChanged = key(orgsBefore) !== key((await listOrgAffiliations(targetId)));
+    }
+  }
+
+  if (adminEdit && before) {
+    const changed = Object.keys(FIELD_LABELS).filter(
+      (k) => String((before as unknown as Record<string, unknown>)[k] ?? "") !== String((next as Record<string, unknown>)[k] ?? ""),
+    );
+    const labels = changed.map((k) => FIELD_LABELS[k]);
+    if (orgsChanged) labels.push("organizations");
+    const name = next.display_name || before.display_name || `steward #${targetId}`;
+    await logActivity({
+      actorId: user.id,
+      action: "profile.admin_edited",
+      subjectType: "user",
+      subjectId: String(targetId),
+      detail: labels.length
+        ? `Edited ${name}'s profile: ${labels.join(", ")}.`
+        : `Saved ${name}'s profile with no changes.`,
+    });
   }
 
   return Response.json({ ok: true });

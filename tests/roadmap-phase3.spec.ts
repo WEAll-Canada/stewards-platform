@@ -105,7 +105,7 @@ test("3.6: a non-member sees no add, edit, invite or log controls on a circle pa
   await expect(page.getByRole("link", { name: /Terms of Reference/ })).toHaveCount(0);
 });
 
-test("Q2.9: every circle shows at most one holder of each named role, older data included", async ({ page }) => {
+test("Q2.9: every circle shows at most one Delegate, Facilitator and Secretary (several Leaders allowed)", async ({ page }) => {
   await signIn(page, "admin@weallcanada.local");
   await page.goto("/stewards/circles");
   const slugs = await page
@@ -118,7 +118,7 @@ test("Q2.9: every circle shows at most one holder of each named role, older data
     const roles = await page
       .locator("#members .member__roles")
       .evaluateAll((els) => els.map((el) => (el.textContent ?? "").split("via ")[0]));
-    for (const role of ["Leader", "Delegate", "Facilitator", "Secretary"]) {
+    for (const role of ["Delegate", "Facilitator", "Secretary"]) {
       const holders = roles.filter((r) => new RegExp(`\\b${role}\\b`).test(r)).length;
       expect(holders, `${href}: ${role}`).toBeLessThanOrEqual(1);
     }

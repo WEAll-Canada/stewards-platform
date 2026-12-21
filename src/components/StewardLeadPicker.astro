@@ -12,6 +12,8 @@ interface Props {
   inputName?: string;
   /** Spoken label for the search box. */
   searchLabel?: string;
+  /** No box around it and no visible heading (the heading is still read out). */
+  bare?: boolean;
 }
 
 const {
@@ -19,13 +21,14 @@ const {
   legend = "Leader (sets up the circle). The first steward you pick becomes Leader; anyone else joins as a member.",
   inputName = "leadUserIds",
   searchLabel = "Search stewards to lead this circle",
+  bare = false,
 } = Astro.props;
 const payload = JSON.stringify(
   stewards.map((s) => ({ id: s.id, name: s.display_name || "Steward" })),
 );
 ---
 
-<fieldset class="lead-picker" data-lead-picker-root data-input-name={inputName}>
+<fieldset class:list={["lead-picker", { "lead-picker--bare": bare }]} data-lead-picker-root data-input-name={inputName}>
   <legend>{legend}</legend>
   <div class="lead-picker__selected" data-lead-selected></div>
   <div class="lead-picker__search">
@@ -52,6 +55,31 @@ const payload = JSON.stringify(
     padding: var(--space-3);
     display: grid;
     gap: var(--space-2);
+  }
+
+  .lead-picker--bare {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+  }
+
+  .lead-picker--bare legend {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  .lead-picker--bare .lead-picker__results {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 5;
+    margin-top: var(--space-1);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.08);
   }
 
   .lead-picker legend {

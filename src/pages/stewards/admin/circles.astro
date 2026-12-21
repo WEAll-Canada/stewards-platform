@@ -19,7 +19,11 @@ const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (!hasRole(user, "admin")) return Astro.redirect("/stewards/dashboard");
 
-const circles = await listAllCirclesSimple();
+// Active circles first (alphabetical), then inactive ones.
+const circles = (await listAllCirclesSimple())
+  .map((c, i) => ({ c, i }))
+  .sort((a, b) => Number(a.c.status === "dormant") - Number(b.c.status === "dormant") || a.i - b.i)
+  .map(({ c }) => c);
 const wanted = Astro.url.searchParams.get("circle") ?? "";
 const selectedSlug = circles.some((c) => c.slug === wanted) ? wanted : (circles[0]?.slug ?? "");
 const circle = selectedSlug ? await getCircleBySlug(selectedSlug, user.id) : null;
@@ -58,7 +62,7 @@ const directCount = members.filter((m) => m.direct).length;
           </a>
         ))}
       </nav>
-      <p class="meta tabs-hint">Tip: use the left and right arrow keys to move between circles.</p>
+      <p class="meta tabs-hint">Tip: press the left and right arrow keys to move between circles.</p>
 
       {circle && family && (
         <section class="circle-panel" role="tabpanel" aria-label={circle.name}>
@@ -82,6 +86,15 @@ const directCount = members.filter((m) => m.direct).length;
             </div>
           </header>
 
+          <h3>Members and roles</h3>
+          <CircleRolesManager
+            slug={circle.slug}
+            circleName={circle.name}
+            isCentral={isCentral}
+            members={members}
+            stewards={stewards}
+          />
+
           <form class="settings" data-settings data-slug={circle.slug}>
             <h3>Settings</h3>
             <div class="settings-row">
@@ -89,7 +102,7 @@ const directCount = members.filter((m) => m.direct).length;
                 Status
                 <select name="status">
                   <option value="active" selected={circle.status === "active"}>Active</option>
-                  <option value="dormant" selected={circle.status === "dormant"}>Inactive (dormant)</option>
+                  <option value="dormant" selected={circle.status === "dormant"}>Inactive</option>
                 </select>
               </label>
               {!isCentral && (
@@ -99,28 +112,18 @@ const directCount = members.filter((m) => m.direct).length;
                     <option value="" selected={family.parentIsDefault}>Central Circle (default)</option>
                     {parentOptions.map((c) => (
                       <option value={c.id} selected={!family.parentIsDefault && family.parent?.id === c.id}>
-                        {c.name}{c.status === "dormant" ? " (dormant)" : ""}
+                        {c.name}{c.status === "dormant" ? " (inactive)" : ""}
                       </option>
                     ))}
                   </select>
                 </label>
               )}
-              <button class="btn btn--primary" type="submit">Save settings</button>
             </div>
             {family.children.length > 0 && (
               <p class="meta">Sub-circles: {family.children.map((c) => c.name).join(", ")}</p>
             )}
             <p class="meta" data-settings-status role="status"></p>
           </form>
-
-          <h3>Members and roles</h3>
-          <CircleRolesManager
-            slug={circle.slug}
-            circleName={circle.name}
-            isCentral={isCentral}
-            members={members}
-            stewards={stewards}
-          />
         </section>
       )}
     </>
@@ -194,13 +197,11 @@ const directCount = members.filter((m) => m.direct).length;
   }
 
   .settings {
-    padding: var(--space-4);
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-md);
-    margin-bottom: var(--space-8);
+    margin-top: var(--space-8);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-surface-subtle);
     display: grid;
     gap: var(--space-2);
-    max-width: 44rem;
   }
 
   .settings-row {
@@ -230,45 +231,49 @@ const directCount = members.filter((m) => m.direct).length;
 </style>
 
 <script>
-  // Arrow keys move between circle tabs.
+  // Left/right arrow keys move between circle tabs from anywhere on the page
+  // (unless you're typing in a box or using a drop-down).
   const tabs = [...document.querySelectorAll<HTMLAnchorElement>("[data-circle-tabs] .tabs__tab")];
-  tabs.forEach((tab, i) => {
-    tab.addEventListener("keydown", (event) => {
-      let next = -1;
-      if (event.key === "ArrowRight") next = (i + 1) % tabs.length;
-      else if (event.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
-      else if (event.key === "Home") next = 0;
-      else if (event.key === "End") next = tabs.length - 1;
-      if (next < 0) return;
-      event.preventDefault();
-      tabs[next].focus();
-      tabs[next].click();
-    });
+  const current = Math.max(0, tabs.findIndex((t) => t.classList.contains("is-active")));
+  document.addEventListener("keydown", (event) => {
+    if (tabs.length < 2 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], dialog[open]")) return;
+    let next = -1;
+    if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+    else if (target?.closest("[data-circle-tabs]") && event.key === "Home") next = 0;
+    else if (target?.closest("[data-circle-tabs]") && event.key === "End") next = tabs.length - 1;
+    if (next < 0 || next === current) return;
+    event.preventDefault();
+    location.href = tabs[next].href;
   });
 
+  // Settings save as soon as they're changed.
   const settings = document.querySelector<HTMLFormElement>("[data-settings]");
-  settings?.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  if (settings) {
     const statusEl = settings.querySelector<HTMLElement>("[data-settings-status]");
     const slug = settings.dataset.slug;
-    const data = new FormData(settings);
     const post = async (payload: Record<string, unknown>) => {
+      if (statusEl) statusEl.textContent = "Saving…";
       const res = await fetch("/api/circles/members", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slug, ...payload }),
       });
       const json = await res.json().catch(() => ({}));
-      return res.ok ? null : (json.error ?? "Something went wrong.");
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = json.error ?? "Something went wrong.";
+        return;
+      }
+      location.reload();
     };
-    if (statusEl) statusEl.textContent = "Saving…";
-    const errors = [await post({ action: "set_status", status: data.get("status") })];
-    if (data.has("parentId")) errors.push(await post({ action: "set_parent", parentId: data.get("parentId") || null }));
-    const error = errors.find(Boolean);
-    if (error) {
-      if (statusEl) statusEl.textContent = error;
-      return;
-    }
-    location.reload();
-  });
+    settings.addEventListener("submit", (event) => event.preventDefault());
+    settings.querySelector<HTMLSelectElement>('select[name="status"]')?.addEventListener("change", (event) => {
+      void post({ action: "set_status", status: (event.target as HTMLSelectElement).value });
+    });
+    settings.querySelector<HTMLSelectElement>('select[name="parentId"]')?.addEventListener("change", (event) => {
+      void post({ action: "set_parent", parentId: (event.target as HTMLSelectElement).value || null });
+    });
+  }
 </script>

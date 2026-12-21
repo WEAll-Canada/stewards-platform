@@ -21,6 +21,7 @@ import {
   NAMED_ROLE_LABELS,
   NAMED_ROLES,
   type NamedRole,
+  roleAllowsSeveral,
   sortRoles,
   todayIso,
 } from "./circle-roles";
@@ -427,6 +428,7 @@ export interface AdminPersonRow {
   partner_org: string;
   profile_type: string;
   sector: string;
+  avatar_url: string;
   roles: string[];
 }
 
@@ -457,7 +459,8 @@ export async function listAdminPeople(filters: {
             COALESCE(p.display_name, '') AS display_name,
             COALESCE(p.partner_org, '') AS partner_org,
             COALESCE(p.profile_type, 'steward') AS profile_type,
-            COALESCE(p.sector, '') AS sector
+            COALESCE(p.sector, '') AS sector,
+            COALESCE(p.avatar_url, '') AS avatar_url
      FROM users u
      LEFT JOIN profiles p ON p.user_id = u.id
      ${where}
@@ -473,6 +476,7 @@ export async function listAdminPeople(filters: {
       partner_org: string;
       profile_type: string;
       sector: string;
+      avatar_url: string;
     }>();
 
   const people: AdminPersonRow[] = [];
@@ -3028,7 +3032,10 @@ async function personName(userId: number): Promise<string> {
   return row?.name ?? "Someone";
 }
 
-/** Give a circle member a named role. Each role has one holder per circle (Q2.2, Q2.8; the database also refuses a second one, migration 0027). */
+/**
+ * Give a circle member a named role. A circle may have several Leaders; Delegate, Facilitator and
+ * Secretary have one holder each (the database also refuses a second one, migrations 0027 and 0051).
+ */
 export async function assignCircleRole(input: {
   circleId: number;
   userId: number;
@@ -3043,25 +3050,33 @@ export async function assignCircleRole(input: {
     .first();
   if (!membership) return { ok: false, error: "Add that person to the circle first." };
 
-  const holder = await env.DB.prepare(
-    `SELECT ra.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS name
-     FROM circle_role_assignments ra
-     JOIN users u ON u.id = ra.user_id
-     LEFT JOIN profiles p ON p.user_id = u.id
-     WHERE ra.circle_id = ? AND ra.role = ?
-     LIMIT 1`,
-  )
-    .bind(input.circleId, input.role)
-    .first<{ user_id: number; name: string }>();
   const label = NAMED_ROLE_LABELS[input.role];
-  if (holder?.user_id === input.userId) {
-    return { ok: false, error: `${holder.name} is already the ${label}.` };
+  const already = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? AND role = ?`,
+  )
+    .bind(input.circleId, input.userId, input.role)
+    .first();
+  if (already) {
+    return { ok: false, error: `${await personName(input.userId)} is already ${label}.` };
   }
-  if (holder) {
-    return {
-      ok: false,
-      error: `${holder.name} is already the ${label}. Take that role away from them first.`,
-    };
+
+  if (!roleAllowsSeveral(input.role)) {
+    const holder = await env.DB.prepare(
+      `SELECT ra.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS name
+       FROM circle_role_assignments ra
+       JOIN users u ON u.id = ra.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE ra.circle_id = ? AND ra.role = ?
+       LIMIT 1`,
+    )
+      .bind(input.circleId, input.role)
+      .first<{ user_id: number; name: string }>();
+    if (holder) {
+      return {
+        ok: false,
+        error: `${holder.name} is already the ${label}. Take that role away from them first.`,
+      };
+    }
   }
 
   await env.DB.prepare(

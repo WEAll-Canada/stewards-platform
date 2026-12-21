@@ -2,8 +2,12 @@
 // Members and named roles of one circle: give/remove roles, change term dates, add or remove people.
 // Used on a circle's Edit page and in the admin Circles area. The server route
 // (/api/circles/members) checks who may do each action.
+//
+// Layout: one compact row per person (photo, name, role chips, "Add role" drop-down, Remove).
+// Picking a role in the drop-down gives it straight away; an end date is optional and set on the chip.
+import StewardAvatar from "./StewardAvatar.astro";
 import StewardLeadPicker from "./StewardLeadPicker.astro";
-import { NAMED_ROLES, NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../lib/circle-roles";
+import { NAMED_ROLES, NAMED_ROLE_LABELS, formatTermDate, roleAllowsSeveral, termHasEnded } from "../lib/circle-roles";
 import type { CircleMemberWithRoles } from "../lib/db";
 
 interface Props {
@@ -19,80 +23,122 @@ interface Props {
 const { slug, circleName, isCentral, members: allMembers, stewards } = Astro.props;
 
 // Central Circle's automatic members (Leaders/Delegates elsewhere) are managed in their own circles.
-const members = allMembers.filter((m) => m.direct);
+// People with roles first (in role order), then Members, each group alphabetical.
+const roleRank = (m: CircleMemberWithRoles) =>
+  m.roles.length === 0 ? NAMED_ROLES.length : Math.min(...m.roles.map((r) => NAMED_ROLES.indexOf(r.role)));
+const members = allMembers
+  .filter((m) => m.direct)
+  .sort((a, b) => roleRank(a) - roleRank(b) || a.display_name.localeCompare(b.display_name));
 const autoMembers = allMembers.filter((m) => !m.direct);
 const memberIds = new Set(members.map((m) => m.user_id));
+// Single-holder roles that are already taken, and by whom.
 const roleHolders = new Map<string, string>();
-for (const m of members) for (const r of m.roles) roleHolders.set(r.role, m.display_name);
+for (const m of members) for (const r of m.roles) if (!roleAllowsSeveral(r.role)) roleHolders.set(r.role, m.display_name);
 const addCandidates = stewards.filter((s) => !memberIds.has(s.id));
 const pickerId = `add-${slug}`;
 ---
 
 <div class="roles-manager" data-roles-manager data-slug={slug}>
-  <p class="meta">
-    Everyone here is a Member. The named roles are Leader, Delegate, Facilitator and Secretary: one person
-    each, and someone can hold more than one. Named roles can edit the circle page and manage members.
-    Give each role a term end date if it has one; when it passes, a reminder shows.
+  <p class="meta intro">
+    Everyone here is a Member. Pick a role to give it: a circle can have several Leaders; Delegate,
+    Facilitator and Secretary are one person each. People with a role can edit the circle page and
+    manage members. End dates are optional.
   </p>
 
   {members.length === 0 && <p class="meta">Nobody is in {circleName} yet.</p>}
 
   <ul class="member-manage">
     {members.map((m) => (
-      <li data-user-id={m.user_id} data-name={m.display_name}>
+      <li class="member-row" data-user-id={m.user_id} data-name={m.display_name}>
+        <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} profileId={m.user_id} />
         <div class="member-main">
-          <strong>{m.display_name}</strong>
-          {m.roles.length === 0 && <span class="meta">Member</span>}
+          <strong class="member-name">{m.display_name}</strong>
           <ul class="role-chips">
-            {m.roles.map((r) => (
-              <li class:list={["role-chip", { "role-chip--ended": termHasEnded(r.term_ends_on) }]} data-role={r.role}>
-                <span class="role-chip__name">{NAMED_ROLE_LABELS[r.role]}</span>
-                <label class="role-chip__term">
-                  <span>Term ends</span>
-                  <input
-                    type="date"
-                    value={r.term_ends_on ?? ""}
-                    data-term-input
-                    aria-label={`${NAMED_ROLE_LABELS[r.role]} term end date for ${m.display_name}`}
-                  />
-                </label>
-                {termHasEnded(r.term_ends_on) && (
-                  <span class="role-chip__flag">Term ended {formatTermDate(r.term_ends_on!)}</span>
-                )}
-                <button
-                  class="btn btn--quiet btn--small"
-                  type="button"
-                  data-remove-role
-                  aria-label={`Remove ${NAMED_ROLE_LABELS[r.role]} role from ${m.display_name}`}
-                >
-                  Remove role
-                </button>
-              </li>
-            ))}
+            {m.roles.length === 0 && <li class="role-chip role-chip--member">Member</li>}
+            {m.roles.map((r) => {
+              const ended = termHasEnded(r.term_ends_on);
+              const label = NAMED_ROLE_LABELS[r.role];
+              return (
+                <li class:list={["role-chip", { "role-chip--ended": ended }]} data-role={r.role}>
+                  <span class="role-chip__name">{label}</span>
+                  <span class="role-chip__term">
+                    <button
+                      type="button"
+                      class="role-chip__date"
+                      data-term-button
+                      aria-label={`${label} end date for ${m.display_name}: ${r.term_ends_on ? formatTermDate(r.term_ends_on) : "none"}. Change`}
+                    >
+                      {r.term_ends_on
+                        ? `${ended ? "ended" : "until"} ${formatTermDate(r.term_ends_on)}`
+                        : "+ end date"}
+                    </button>
+                    <input
+                      type="date"
+                      class="role-chip__input"
+                      value={r.term_ends_on ?? ""}
+                      data-term-input
+                      tabindex="-1"
+                      aria-label={`${label} term end date for ${m.display_name}`}
+                    />
+                  </span>
+                  <button
+                    class="role-chip__remove"
+                    type="button"
+                    data-remove-role
+                    aria-label={`Remove ${label} role from ${m.display_name}`}
+                    title={`Remove ${label} role`}
+                  >
+                    ×
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </div>
         <div class="member-actions">
-          <select data-new-role aria-label={`Give ${m.display_name} a role`}>
-            <option value="">Give a role…</option>
-            {NAMED_ROLES.filter((r) => !m.roles.some((h) => h.role === r)).map((r) => (
-              <option value={r} disabled={roleHolders.has(r)}>
-                {NAMED_ROLE_LABELS[r]}{roleHolders.has(r) ? ` (${roleHolders.get(r)})` : ""}
-              </option>
-            ))}
-          </select>
-          <input
-            type="date"
-            data-new-term
-            aria-label={`Term end date for ${m.display_name}'s new role`}
-            title="Term end date (optional)"
-          />
-          <button class="btn btn--quiet" type="button" data-assign-role>Give role</button>
-          <button class="btn btn--quiet" type="button" data-remove-member>Remove from circle</button>
+          {m.roles.length < NAMED_ROLES.length && (
+            <select class="role-select" data-new-role aria-label={`Add a role for ${m.display_name}`}>
+              <option value="">Add role…</option>
+              {NAMED_ROLES.filter((r) => !m.roles.some((h) => h.role === r)).map((r) => (
+                <option value={r} disabled={roleHolders.has(r)}>
+                  {NAMED_ROLE_LABELS[r]}{roleHolders.has(r) ? ` (${roleHolders.get(r)})` : ""}
+                </option>
+              ))}
+            </select>
+          )}
+          <button class="btn btn--quiet btn--small" type="button" data-remove-member>Remove</button>
         </div>
       </li>
     ))}
   </ul>
   <p class="roles-status" data-members-status role="status"></p>
+
+  {addCandidates.length > 0 && (
+    <form class="add-member-form" data-add-member id={pickerId}>
+      <h3>Add stewards to {circleName}</h3>
+      <div class="add-member-row">
+        <div class="add-member-search">
+          <StewardLeadPicker
+            stewards={addCandidates}
+            legend={`Stewards to add to ${circleName}`}
+            inputName="addUserIds"
+            searchLabel={`Search stewards to add to ${circleName}`}
+            bare
+          />
+        </div>
+        <select name="role" class="role-select" aria-label="Role for the people you add">
+          <option value="">as Member</option>
+          {NAMED_ROLES.map((r) => (
+            <option value={r} disabled={roleHolders.has(r)}>
+              as {NAMED_ROLE_LABELS[r]}{roleHolders.has(r) ? ` (${roleHolders.get(r)})` : ""}
+            </option>
+          ))}
+        </select>
+        <button class="btn btn--primary" type="submit">Add</button>
+      </div>
+      <p class="roles-status" data-add-status role="status"></p>
+    </form>
+  )}
 
   {isCentral && autoMembers.length > 0 && (
     <div class="auto-members">
@@ -103,43 +149,13 @@ const pickerId = `add-${slug}`;
       <ul>
         {autoMembers.map((m) => (
           <li>
+            <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} profileId={m.user_id} />
             <strong>{m.display_name}</strong>
-            <span class="meta">{m.via.map((v) => `via ${v.circle_name} · ${NAMED_ROLE_LABELS[v.role]}`).join("; ")}</span>
+            <span class="meta">{m.via.map((v) => `${NAMED_ROLE_LABELS[v.role]} of ${v.circle_name}`).join(" · ")}</span>
           </li>
         ))}
       </ul>
     </div>
-  )}
-
-  {addCandidates.length > 0 && (
-    <form class="add-member-form" data-add-member id={pickerId}>
-      <h3>Add stewards to {circleName}</h3>
-      <StewardLeadPicker
-        stewards={addCandidates}
-        legend="Stewards to add"
-        inputName="addUserIds"
-        searchLabel={`Search stewards to add to ${circleName}`}
-      />
-      <div class="add-member-row">
-        <label>
-          Role
-          <select name="role">
-            <option value="">Member</option>
-            {NAMED_ROLES.map((r) => (
-              <option value={r} disabled={roleHolders.has(r)}>
-                {NAMED_ROLE_LABELS[r]}{roleHolders.has(r) ? ` (${roleHolders.get(r)})` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Term ends <span class="meta">(optional)</span>
-          <input type="date" name="termEndsOn" />
-        </label>
-        <button class="btn btn--primary" type="submit">Add to circle</button>
-      </div>
-      <p class="roles-status" data-add-status role="status"></p>
-    </form>
   )}
 </div>
 
@@ -149,81 +165,133 @@ const pickerId = `add-${slug}`;
     font-size: var(--text-sm);
   }
 
-  .member-manage {
-    list-style: none;
-    margin: var(--space-4) 0 0;
-    padding: 0;
-    display: grid;
-    gap: var(--space-3);
+  .intro {
+    margin: 0 0 var(--space-3);
+    max-width: 48rem;
   }
 
-  .member-manage > li {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
+  .member-manage {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--color-surface-subtle);
+  }
+
+  .member-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
     gap: var(--space-3);
     align-items: center;
-    padding-bottom: var(--space-3);
+    padding: var(--space-2) 0;
     border-bottom: 1px solid var(--color-surface-subtle);
   }
 
+  .member-row :global(.steward-avatar) {
+    width: 36px;
+    height: 36px;
+  }
+
   .member-main {
-    display: grid;
-    gap: var(--space-2);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    min-width: 0;
+  }
+
+  .member-name {
+    font-size: var(--text-sm);
   }
 
   .member-actions {
     display: flex;
-    flex-wrap: wrap;
     gap: var(--space-2);
     align-items: center;
   }
 
-  .roles-manager select,
-  .roles-manager input[type="date"] {
+  .role-select {
     font: inherit;
+    font-size: var(--text-sm);
     padding: var(--space-1) var(--space-2);
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-ink);
   }
 
   .role-chips {
     list-style: none;
     margin: 0;
     padding: 0;
-    display: grid;
-    gap: var(--space-2);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
   }
 
   .role-chip {
-    display: flex;
-    flex-wrap: wrap;
+    display: inline-flex;
     align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
+    gap: var(--space-1);
+    padding: 1px 2px 1px var(--space-2);
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    font-size: var(--text-xs, 0.8rem);
+  }
+
+  .role-chip--member {
+    background: transparent;
+    color: var(--color-muted);
+    padding-left: 0;
   }
 
   .role-chip__name {
     font-weight: 700;
-    padding: 2px var(--space-2);
-    border-radius: 999px;
-    background: var(--color-surface-subtle);
   }
 
   .role-chip__term {
+    position: relative;
     display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
+  }
+
+  .role-chip__date,
+  .role-chip__remove {
+    border: 0;
+    background: transparent;
+    font: inherit;
     color: var(--color-muted);
+    cursor: pointer;
+    padding: 0 var(--space-1);
+    border-radius: 999px;
   }
 
-  .role-chip__flag {
-    font-weight: 700;
+  .role-chip__date:hover,
+  .role-chip__remove:hover {
+    color: var(--color-ink);
+    background: rgb(0 0 0 / 0.06);
+  }
+
+  .role-chip__remove {
+    font-size: var(--text-sm);
+    line-height: 1;
+    padding: 2px 6px;
+  }
+
+  /* The date box sits invisibly under its button; the button opens the browser's date picker. */
+  .role-chip__input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .role-chip--ended {
+    background: color-mix(in srgb, var(--color-danger, #b42318) 12%, transparent);
+  }
+
+  .role-chip--ended .role-chip__date {
     color: var(--color-danger, #b42318);
-  }
-
-  .role-chip--ended .role-chip__name {
-    outline: 2px solid var(--color-danger, #b42318);
+    font-weight: 700;
   }
 
   .btn--small {
@@ -237,8 +305,12 @@ const pickerId = `add-${slug}`;
     font-size: var(--text-sm);
   }
 
+  .roles-status:empty {
+    display: none;
+  }
+
   .auto-members {
-    margin-top: var(--space-6);
+    margin-top: var(--space-8);
   }
 
   .auto-members h3,
@@ -259,30 +331,46 @@ const pickerId = `add-${slug}`;
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-3);
-    align-items: baseline;
+    align-items: center;
+    font-size: var(--text-sm);
+  }
+
+  .auto-members :global(.steward-avatar) {
+    width: 28px;
+    height: 28px;
   }
 
   .add-member-form {
     margin-top: var(--space-6);
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--color-surface-subtle);
     display: grid;
-    gap: var(--space-3);
-    max-width: 40rem;
+    gap: var(--space-2);
+    max-width: 44rem;
   }
 
   .add-member-row {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
-    align-items: end;
+    gap: var(--space-2);
+    align-items: start;
   }
 
-  .add-member-row label {
-    display: grid;
-    gap: var(--space-1);
-    font-size: var(--text-sm);
-    font-weight: 700;
+  .add-member-search {
+    flex: 1 1 16rem;
+    min-width: 0;
+  }
+
+  .add-member-row .role-select {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  @media (max-width: 640px) {
+    .member-row {
+      grid-template-columns: auto 1fr;
+    }
+
+    .member-actions {
+      grid-column: 2;
+    }
   }
 </style>
 
@@ -310,25 +398,33 @@ const pickerId = `add-${slug}`;
       const userId = Number(row.dataset.userId);
       const name = row.dataset.name ?? "this person";
 
-      row.querySelectorAll<HTMLElement>(".role-chip").forEach((chip) => {
+      row.querySelectorAll<HTMLElement>(".role-chip[data-role]").forEach((chip) => {
         const role = chip.dataset.role;
-        chip.querySelector<HTMLInputElement>("[data-term-input]")?.addEventListener("change", async (event) => {
-          const termEndsOn = (event.target as HTMLInputElement).value;
-          if (await send({ action: "set_term", userId, role, termEndsOn }, status)) location.reload();
+        const input = chip.querySelector<HTMLInputElement>("[data-term-input]");
+        chip.querySelector<HTMLButtonElement>("[data-term-button]")?.addEventListener("click", () => {
+          if (!input) return;
+          try {
+            input.showPicker();
+          } catch {
+            // Older browsers: show the date box itself.
+            input.style.cssText = "position: static; opacity: 1; pointer-events: auto; width: auto;";
+            input.focus();
+          }
+        });
+        input?.addEventListener("change", async () => {
+          if (await send({ action: "set_term", userId, role, termEndsOn: input.value }, status)) location.reload();
         });
         chip.querySelector<HTMLButtonElement>("[data-remove-role]")?.addEventListener("click", async () => {
           if (await send({ action: "remove_role", userId, role }, status)) location.reload();
         });
       });
 
-      row.querySelector<HTMLButtonElement>("[data-assign-role]")?.addEventListener("click", async () => {
-        const role = row.querySelector<HTMLSelectElement>("[data-new-role]")?.value;
-        const termEndsOn = row.querySelector<HTMLInputElement>("[data-new-term]")?.value ?? "";
-        if (!role) {
-          if (status) status.textContent = `Choose a role to give ${name} first.`;
-          return;
-        }
-        if (await send({ action: "assign_role", userId, role, termEndsOn }, status)) location.reload();
+      const roleSelect = row.querySelector<HTMLSelectElement>("[data-new-role]");
+      roleSelect?.addEventListener("change", async () => {
+        const role = roleSelect.value;
+        if (!role) return;
+        if (await send({ action: "assign_role", userId, role, termEndsOn: "" }, status)) location.reload();
+        else roleSelect.value = "";
       });
 
       row.querySelector<HTMLButtonElement>("[data-remove-member]")?.addEventListener("click", async () => {
@@ -344,17 +440,16 @@ const pickerId = `add-${slug}`;
       const data = new FormData(addForm);
       const ids = data.getAll("addUserIds").map(Number).filter((n) => n > 0);
       const role = String(data.get("role") || "");
-      const termEndsOn = String(data.get("termEndsOn") || "");
       if (ids.length === 0) {
         if (addStatus) addStatus.textContent = "Search for a steward and pick them first.";
         return;
       }
-      if (role && ids.length > 1) {
-        if (addStatus) addStatus.textContent = "Each role is held by one person. Pick just one steward to give a role to.";
+      if (role && role !== "leader" && ids.length > 1) {
+        if (addStatus) addStatus.textContent = "That role is held by one person. Pick just one steward for it.";
         return;
       }
       for (const userId of ids) {
-        const ok = await send({ action: "add", userId, role: role || undefined, termEndsOn }, addStatus);
+        const ok = await send({ action: "add", userId, role: role || undefined, termEndsOn: "" }, addStatus);
         if (!ok) return;
       }
       location.reload();

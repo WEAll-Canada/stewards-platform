@@ -3,7 +3,8 @@
 // Decisions (src/docs/ROADMAP.md, Part D):
 // - Named roles are Leader, Delegate, Facilitator and Secretary; everyone else is a Member (Q0.2).
 // - All four named roles have the same editing powers for their circle, as do site admins (Q0.2).
-// - One person may hold several named roles in a circle (Q2.1); each role has one holder per circle (Q2.2, Q2.8).
+// - One person may hold several named roles in a circle (Q2.1). A circle may have several Leaders
+//   (client, 2026-12-21); Delegate, Facilitator and Secretary have one holder each (Q2.2, Q2.8).
 // - Roles are assigned by admins and by the circle's named roles (Q2.3).
 // - An ended term is shown and flagged as a reminder; the role stays until someone changes it (Q2.4).
 // - Leaders and Delegates of every circle are automatically members of Central Circle (2.5).
@@ -22,6 +23,13 @@ export const NAMED_ROLE_LABELS: Record<NamedRole, string> = {
 export const CENTRAL_CIRCLE_ROLES: readonly NamedRole[] = ["leader", "delegate"];
 
 export const CENTRAL_CIRCLE_SLUG = "central";
+
+/** Roles a circle may give to more than one person at once. */
+export const MULTI_HOLDER_ROLES: readonly NamedRole[] = ["leader"];
+
+export function roleAllowsSeveral(role: NamedRole): boolean {
+  return MULTI_HOLDER_ROLES.includes(role);
+}
 
 export function isNamedRole(value: unknown): value is NamedRole {
   return typeof value === "string" && (NAMED_ROLES as readonly string[]).includes(value);

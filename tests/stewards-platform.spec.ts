@@ -473,7 +473,9 @@ test("admin people list supports search, roles, and blocks non-admins", async ({
   const html = await page.text();
   expect(html).toContain('id="tab-people"');
   expect(html).toContain("Alex Steward");
-  expect(html).toContain("Circle lead");
+  // Each person has an Edit profile link (the old "Circle lead roles are set in…" line is gone).
+  expect(html).toContain("Edit profile");
+  expect(html).not.toContain("Circle lead roles");
 
   const promote = await request.post("/api/admin/people", {
     headers: { cookie: adminCookie, "Content-Type": "application/json", ...asVisitor() },

@@ -1,5 +1,6 @@
 ---
 import AdminSubnav from "../../../components/AdminSubnav.astro";
+import StewardAvatar from "../../../components/StewardAvatar.astro";
 import Base from "../../../layouts/Base.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import { NAMED_ROLE_LABELS } from "../../../lib/circle-roles";
@@ -17,6 +18,7 @@ const statusFilter = (["all", "active", "applicant", "disabled"].includes(status
   : "all") as "all" | StewardUser["status"];
 
 const people = await listAdminPeople({ q, status: statusFilter });
+const saved = params.get("saved") === "1";
 
 // Circle roles (Leader, Delegate, …) are set per circle in Admin → Circles; this page only sets Admin.
 const circleRoles = await listNamedRolesByUser();
@@ -30,89 +32,109 @@ const statusFilters = [
 ---
 <Base title="Admin · People" active="admin" user={user}>
   <h1>Admin</h1>
-  <p class="lede">
-    Search the alliance roster, change account status, and choose who is an admin.
-    Circle lead roles (Leader, Delegate, Facilitator, Secretary) are set in <a href="/stewards/admin/circles">Admin → Circles</a>.
-  </p>
+  <p class="lede">Search the alliance roster, change account status, and choose who is an admin.</p>
   <AdminSubnav active="people" />
 
   <form class="filters" method="get" action="/stewards/admin/people">
-    <label>
+    <label class="filters__search">
       <span class="sr-only">Search</span>
       <input type="search" name="q" value={q} placeholder="Search name, email, or org" />
     </label>
     <label>
-      Status
-      <select name="status">
+      <span class="sr-only">Status</span>
+      <select name="status" aria-label="Show people with status">
         {statusFilters.map((s) => (
-          <option value={s.value} selected={statusFilter === s.value}>{s.label}</option>
+          <option value={s.value} selected={statusFilter === s.value}>{s.value === "all" ? "All statuses" : s.label}</option>
         ))}
       </select>
     </label>
     <button class="btn btn--primary" type="submit">Filter</button>
   </form>
 
-  <p id="people-status" class="note" aria-live="polite">{people.length} people</p>
+  <p id="people-status" class="note" aria-live="polite">
+    {saved ? "Profile saved. " : ""}{people.length} {people.length === 1 ? "person" : "people"}
+  </p>
 
   {people.length === 0 ? (
     <p class="note">No people match those filters.</p>
   ) : (
-    <ul class="people-list">
-      {people.map((person) => {
-        const roleSet = new Set(person.roles);
-        const isSelf = person.id === user.id;
-        return (
-          <li class="person-card" data-user-id={person.id} data-self={isSelf ? "1" : "0"}>
-            <div class="person-main">
-              <strong>{person.display_name || person.email}</strong>
-              <div class="meta">
-                {person.email}
-                {person.partner_org ? ` · ${person.partner_org}` : ""}
-                {person.sector ? ` · ${person.sector}` : ""}
-                {" · joined "}
-                {person.created_at.slice(0, 10)}
-              </div>
-              <div class="person-controls">
-                <label class="status-label">
-                  Status
-                  <select data-status disabled={isSelf && person.status === "active"}>
+    <div class="people-wrap">
+      <table class="people-table">
+        <thead>
+          <tr>
+            <th scope="col">Person</th>
+            <th scope="col">Status</th>
+            <th scope="col">Type</th>
+            <th scope="col" class="col-admin">Admin</th>
+            <th scope="col"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {people.map((person) => {
+            const roleSet = new Set(person.roles);
+            const isSelf = person.id === user.id;
+            const name = person.display_name || person.email;
+            const roles = circleRoles.get(person.id) ?? [];
+            return (
+              <tr class="person-card" data-user-id={person.id} data-self={isSelf ? "1" : "0"}>
+                <td class="person">
+                  <StewardAvatar name={name} avatarUrl={person.avatar_url} profileId={person.id} />
+                  <div class="person__text">
+                    <strong class="person__name">{name}{isSelf && <span class="you"> (you)</span>}</strong>
+                    <span class="person__meta">
+                      {person.email}
+                      {person.partner_org ? ` · ${person.partner_org}` : ""}
+                      {" · joined "}
+                      {person.created_at.slice(0, 10)}
+                    </span>
+                    {roles.length > 0 && (
+                      <span class="person__roles circle-roles">
+                        {roles.map((r) => `${NAMED_ROLE_LABELS[r.role]} of ${r.circle_name}`).join(" · ")}
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td>
+                  <select
+                    class="pill-select"
+                    data-status
+                    data-value={person.status}
+                    aria-label={`Status for ${name}`}
+                    disabled={isSelf && person.status === "active"}
+                  >
                     <option value="active" selected={person.status === "active"}>Active</option>
                     <option value="applicant" selected={person.status === "applicant"}>Applicant</option>
                     <option value="disabled" selected={person.status === "disabled"}>Disabled</option>
                   </select>
-                </label>
-                <label class="status-label">
-                  Profile type
-                  <select data-profile-type>
-                    <option value="steward" selected={person.profile_type !== "partner"}>Steward (person)</option>
-                    <option value="partner" selected={person.profile_type === "partner"}>Partner (organization)</option>
+                </td>
+                <td>
+                  <select class="pill-select" data-profile-type aria-label={`Profile type for ${name}`}>
+                    <option value="steward" selected={person.profile_type !== "partner"}>Steward</option>
+                    <option value="partner" selected={person.profile_type === "partner"}>Partner</option>
                   </select>
-                </label>
-              </div>
-            </div>
-            <div class="roles">
-              <label>
-                <input
-                  type="checkbox"
-                  data-admin-toggle
-                  checked={roleSet.has("admin")}
-                  disabled={isSelf}
-                />
-                Admin
-              </label>
-              {isSelf && <span class="meta">You can’t remove your own admin role.</span>}
-              <div class="meta circle-roles">
-                {(circleRoles.get(person.id) ?? []).length === 0
-                  ? "No circle roles"
-                  : (circleRoles.get(person.id) ?? [])
-                      .map((r) => `${NAMED_ROLE_LABELS[r.role]} of ${r.circle_name}`)
-                      .join(" · ")}
-              </div>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+                </td>
+                <td class="col-admin">
+                  <label class="switch" title={isSelf ? "You can’t remove your own admin role." : undefined}>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      data-admin-toggle
+                      checked={roleSet.has("admin")}
+                      disabled={isSelf}
+                      aria-label={`${name} is an admin`}
+                    />
+                    <span class="switch__track" aria-hidden="true"></span>
+                  </label>
+                </td>
+                <td class="col-actions">
+                  <a class="btn btn--quiet btn--small" href={`/stewards/profile?user=${person.id}`}>Edit profile</a>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   )}
 </Base>
 
@@ -120,28 +142,23 @@ const statusFilters = [
   .filters {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
-    align-items: end;
-    margin-bottom: var(--space-4);
+    gap: var(--space-2);
+    align-items: center;
+    margin-bottom: var(--space-3);
   }
 
-  .filters label {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    font-size: var(--text-sm);
-    font-weight: 700;
-    color: var(--color-muted);
+  .filters__search {
+    flex: 1 1 18rem;
+    max-width: 28rem;
   }
 
   .filters input,
-  .filters select,
-  .status-label select {
+  .filters select {
     font: inherit;
+    width: 100%;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
-    min-width: 12rem;
     background: var(--color-surface);
     color: var(--color-ink);
   }
@@ -157,74 +174,179 @@ const statusFilters = [
     border: 0;
   }
 
-  .people-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
+  .people-wrap {
+    overflow-x: auto;
   }
 
-  .person-card {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: var(--space-4);
-    padding: var(--space-4) 0;
+  .people-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+  }
+
+  .people-table th {
+    text-align: left;
+    font-size: var(--text-xs, 0.75rem);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-muted);
+    font-weight: 700;
+    padding: 0 var(--space-2) var(--space-2);
     border-bottom: 1px solid var(--color-surface-subtle);
-    align-items: start;
+    white-space: nowrap;
   }
 
-  .meta {
-    color: var(--color-muted);
-    font-size: var(--text-sm);
-    margin: var(--space-1) 0 var(--space-3);
+  .people-table td {
+    padding: var(--space-2);
+    border-bottom: 1px solid var(--color-surface-subtle);
+    vertical-align: middle;
   }
 
-  .status-label {
+  .people-table tbody tr:hover {
+    background: color-mix(in srgb, var(--color-surface-subtle) 40%, transparent);
+  }
+
+  .person {
     display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    font-size: var(--text-sm);
-    font-weight: 700;
-    color: var(--color-muted);
-    max-width: 12rem;
-  }
-
-  .person-controls {
-    display: flex;
-    flex-wrap: wrap;
     gap: var(--space-3);
-  }
-
-  .roles {
-    border: 0;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    min-width: 11rem;
-  }
-
-  .roles legend {
-    font-size: var(--text-sm);
-    font-weight: 700;
-    color: var(--color-muted);
-    margin-bottom: var(--space-1);
-  }
-
-  .roles label {
-    display: flex;
-    gap: var(--space-2);
     align-items: center;
+    min-width: 16rem;
+  }
+
+  .person :global(.steward-avatar) {
+    width: 36px;
+    height: 36px;
+  }
+
+  .person__text {
+    display: grid;
+    min-width: 0;
+  }
+
+  .person__name {
     font-size: var(--text-sm);
   }
 
-  @media (max-width: 720px) {
-    .person-card {
-      grid-template-columns: 1fr;
-    }
+  .you {
+    font-weight: 400;
+    color: var(--color-muted);
+  }
+
+  .person__meta,
+  .person__roles {
+    color: var(--color-muted);
+    font-size: var(--text-xs, 0.8rem);
+    overflow-wrap: anywhere;
+  }
+
+  .person__roles {
+    color: var(--color-ink);
+  }
+
+  /* Compact drop-downs that read like status pills. */
+  .pill-select {
+    font: inherit;
+    font-size: var(--text-xs, 0.8rem);
+    font-weight: 700;
+    padding: 0.2rem 1.4rem 0.2rem 0.6rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: 999px;
+    background-color: var(--color-surface);
+    color: var(--color-ink);
+    cursor: pointer;
+  }
+
+  .pill-select[data-value="active"] {
+    background-color: color-mix(in srgb, #1a7f37 12%, var(--color-surface));
+    border-color: color-mix(in srgb, #1a7f37 35%, transparent);
+  }
+
+  .pill-select[data-value="applicant"] {
+    background-color: color-mix(in srgb, #b7791f 14%, var(--color-surface));
+    border-color: color-mix(in srgb, #b7791f 40%, transparent);
+  }
+
+  .pill-select[data-value="disabled"] {
+    color: var(--color-muted);
+  }
+
+  .pill-select:disabled {
+    cursor: not-allowed;
+    opacity: 0.8;
+  }
+
+  .col-admin {
+    text-align: center;
+  }
+
+  .col-actions {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .btn--small {
+    padding: 0.2rem var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  /* Admin on/off switch. */
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 2.25rem;
+    height: 1.25rem;
+    vertical-align: middle;
+  }
+
+  .switch input {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .switch input:disabled {
+    cursor: not-allowed;
+  }
+
+  .switch__track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    transition: background 0.15s;
+    pointer-events: none;
+  }
+
+  .switch__track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: calc(1.25rem - 4px);
+    height: calc(1.25rem - 4px);
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+    transition: transform 0.15s;
+  }
+
+  .switch input:checked + .switch__track {
+    background: var(--color-cyan, #0a84a8);
+  }
+
+  .switch input:checked + .switch__track::after {
+    transform: translateX(1rem);
+  }
+
+  .switch input:focus-visible + .switch__track {
+    outline: 2px solid var(--color-cyan);
+    outline-offset: 2px;
+  }
+
+  .switch input:disabled + .switch__track {
+    opacity: 0.6;
   }
 </style>
 
@@ -254,7 +376,10 @@ const statusFilters = [
     }
 
     adminToggle.addEventListener("change", () => void save());
-    statusSelect.addEventListener("change", () => void save());
+    statusSelect.addEventListener("change", () => {
+      statusSelect.dataset.value = statusSelect.value;
+      void save();
+    });
     profileTypeSelect.addEventListener("change", () => void save());
   });
 </script>

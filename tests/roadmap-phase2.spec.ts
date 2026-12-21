@@ -55,12 +55,15 @@ test("2.1–2.3: roles, one holder each, several per person, terms and reminders
   expect((await members({ action: "assign_role", userId: MAYA, role: "secretary", termEndsOn: "2020-01-31" }, alex)).status()).toBe(200);
   expect((await members({ action: "assign_role", userId: MAYA, role: "facilitator", termEndsOn: "" }, alex)).status()).toBe(200);
 
-  // Each role has one holder: Secretary is taken, and a second Leader is refused.
+  // Delegate, Facilitator and Secretary have one holder: Secretary is taken.
   expect((await members({ action: "add", userId: THEO }, alex)).status()).toBe(200);
   const taken = await members({ action: "assign_role", userId: THEO, role: "secretary" }, alex);
   expect(taken.status()).toBe(400);
   expect((await taken.json()).error).toContain("already the Secretary");
+  // A circle can have several Leaders (2026-12-21), but nobody is Leader twice.
+  expect((await members({ action: "assign_role", userId: THEO, role: "leader" }, admin)).status()).toBe(200);
   expect((await members({ action: "assign_role", userId: THEO, role: "leader" }, admin)).status()).toBe(400);
+  expect((await members({ action: "remove_role", userId: THEO, role: "leader" }, admin)).status()).toBe(200);
 
   // Bad dates are refused.
   expect((await members({ action: "set_term", userId: MAYA, role: "facilitator", termEndsOn: "2027-02-31" }, alex)).status()).toBe(400);
@@ -156,13 +159,15 @@ test("2.4: admins set parent circles; loops are refused; others can't change the
   expect((await setParent(slug, null, admin)).status()).toBe(200);
 });
 
-test("older 'make lead' request still works and gives the first free named role", async ({ request }) => {
+test("older 'make lead' request still works and makes them a Leader (several Leaders allowed)", async ({ request }) => {
   const admin = await login(request, "admin@weallcanada.local");
   const res = await request.post("/api/circles/members", {
     headers: json(admin),
     data: { slug, action: "set_role", userId: THEO, role: "lead" },
   });
   expect(res.status()).toBe(200);
+  const editor = await (await request.get(`/stewards/admin/circles?circle=${slug}`, { headers: { cookie: admin } })).text();
+  expect(editor).toMatch(new RegExp(`data-user-id="${THEO}"[\\s\\S]*?data-role="leader"`));
   const theo = await login(request, "theo@demo.weall.local");
   const edit = await request.get(`/stewards/circles/${slug}/edit`, { headers: { cookie: theo }, maxRedirects: 0 });
   expect(edit.status()).toBe(200);
@@ -177,8 +182,8 @@ test("2.6: admin Circles area has a tab per circle and manages people, roles and
   expect(html).toContain('href="/stewards/admin/circles?circle=central"');
   expect(html).toContain('href="/stewards/admin/circles?circle=policy"');
   expect(html).toContain(`Add stewards to ${CIRCLE}`);
-  expect(html).toContain("Inactive (dormant)");
-  expect(html).toContain("Give a role");
+  expect(html).toMatch(/<option value="dormant"[^>]*>Inactive</);
+  expect(html).toContain("Add role…");
 
   // The header Admin menu links to it.
   const dash = await (await request.get("/stewards/dashboard", { headers: { cookie: admin } })).text();
@@ -195,12 +200,7 @@ test("2.6: admin Circles area has a tab per circle and manages people, roles and
   expect((await setStatus("active", admin)).status()).toBe(200);
 
   // Adding someone with a role works from the admin tab (same server route).
-  // Theo got the free Delegate role in the previous test; take it back first (one holder per role).
-  const freed = await request.post("/api/circles/members", {
-    headers: json(admin),
-    data: { slug, action: "remove_role", userId: THEO, role: "delegate" },
-  });
-  expect(freed.status()).toBe(200);
+  // Delegate is still free: the 'make lead' request above made Theo a Leader.
   const add = await request.post("/api/circles/members", {
     headers: json(admin),
     data: { slug, action: "add", userId: 112, role: "delegate", termEndsOn: "2028-01-31" },
@@ -236,9 +236,11 @@ test("2.7: People page only sets Admin, keeps older roles, and email access foll
   const hana = await login(request, "hana@demo.weall.local");
   const hanaInbox = await request.get("/stewards/email?tab=inbox", { headers: { cookie: hana }, maxRedirects: 0 });
   expect(hanaInbox.status()).toBe(200);
-  const elena = await login(request, "elena@demo.weall.local");
-  const elenaInbox = await request.get("/stewards/email?tab=inbox", { headers: { cookie: elena }, maxRedirects: 0 });
-  expect(elenaInbox.status()).not.toBe(200);
-  const threads = await request.post("/api/email/threads", { headers: json(elena), data: {} });
+  // Diego (113) holds no circle role in the sample data or any other check. (Elena was used
+  // before, but the pod test makes her a Leader, so the result depended on test order.)
+  const diego = await login(request, "diego@demo.weall.local");
+  const diegoInbox = await request.get("/stewards/email?tab=inbox", { headers: { cookie: diego }, maxRedirects: 0 });
+  expect(diegoInbox.status()).not.toBe(200);
+  const threads = await request.post("/api/email/threads", { headers: json(diego), data: {} });
   expect(threads.status()).toBe(403);
 });

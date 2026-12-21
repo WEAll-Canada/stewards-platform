@@ -4,7 +4,7 @@ import Base from "../../layouts/Base.astro";
 import OrgAffiliationsField from "../../components/OrgAffiliationsField.astro";
 import OrgCreateDialog from "../../components/OrgCreateDialog.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
-import { currentUser } from "../../lib/auth";
+import { currentUser, hasRole } from "../../lib/auth";
 import {
   getNotificationSettings,
   getProfileBundle,
@@ -27,12 +27,18 @@ const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
 
-const profile = await getProfileBundle(user.id);
-if (!profile) return Astro.redirect("/stewards/dashboard");
+// Admins edit someone else's profile with ?user=<id> (Admin → People → Edit profile).
+const requestedId = Number(Astro.url.searchParams.get("user") ?? "");
+const adminEdit =
+  hasRole(user, "admin") && Number.isInteger(requestedId) && requestedId > 0 && requestedId !== user.id;
+const targetId = adminEdit ? requestedId : user.id;
+
+const profile = await getProfileBundle(targetId);
+if (!profile) return Astro.redirect(adminEdit ? "/stewards/admin/people" : "/stewards/dashboard");
 
 const selectedInterests = new Set((profile.interests || "").split("|").filter(Boolean));
 const tabParam = Astro.url.searchParams.get("tab");
-const activeTab = tabParam === "settings" ? "settings" : "profile";
+const activeTab = !adminEdit && tabParam === "settings" ? "settings" : "profile";
 // 14.1: "Set your preferences" on the Getting started checklist.
 if (activeTab === "settings") await markOnboardingStep(user.id, "settings");
 const previewSrc = resolveAvatarSrc(profile.avatar_url, profile.display_name);
@@ -41,14 +47,28 @@ const interests = withFallbackLabels(await getSurveyLabels("interest"), INTEREST
 const aboutSettings = await getSiteSettings(["about_prompt"]);
 const aboutPrompt = aboutSettings.about_prompt || DEFAULT_ABOUT.prompt;
 const organizations = await listNetworkOrganizations();
-const initialAffiliations = await listOrgAffiliations(user.id);
+const initialAffiliations = await listOrgAffiliations(targetId);
 const notify = await getNotificationSettings(user.id);
 ---
-<Base title={activeTab === "settings" ? "Settings" : "Profile"} active="profile" user={user}>
-  <h1>Your account</h1>
-  <p class="lede">Update how you appear to other stewards and what you receive.</p>
+<Base
+  title={adminEdit ? `Edit profile · ${profile.display_name || "Steward"}` : activeTab === "settings" ? "Settings" : "Profile"}
+  active={adminEdit ? "admin" : "profile"}
+  user={user}
+>
+  {adminEdit ? (
+    <>
+      <p class="back-link"><a href="/stewards/admin/people">← Back to People</a></p>
+      <h1>Edit {profile.display_name || "this steward"}’s profile</h1>
+      <p class="lede">You’re editing this profile as an admin. Your changes are recorded in Admin → Activity.</p>
+    </>
+  ) : (
+    <>
+      <h1>Your account</h1>
+      <p class="lede">Update how you appear to other stewards and what you receive.</p>
+    </>
+  )}
 
-  <div class="tabs" role="tablist" aria-label="Account sections">
+  {!adminEdit && <div class="tabs" role="tablist" aria-label="Account sections">
     <a
       class:list={["tabs__tab", { "is-active": activeTab === "profile" }]}
       href="/stewards/profile?tab=profile"
@@ -67,11 +87,16 @@ const notify = await getNotificationSettings(user.id);
     >
       Settings
     </a>
-  </div>
+  </div>}
 
   {activeTab === "profile" ? (
     <section class="tab-panel" role="tabpanel" aria-labelledby="tab-profile">
-      <form id="profile-form" class="stack survey" style="max-width: 40rem;">
+      <form
+        id="profile-form"
+        class="stack survey"
+        style="max-width: 40rem;"
+        data-user-id={adminEdit ? String(targetId) : undefined}
+      >
         <div class="avatar-editor">
           <img
             id="avatar-preview"
@@ -277,6 +302,11 @@ const notify = await getNotificationSettings(user.id);
     margin-top: var(--space-4);
   }
 
+  .back-link {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-sm);
+  }
+
   .notify-form {
     margin-top: var(--space-8);
   }
@@ -404,10 +434,12 @@ const notify = await getNotificationSettings(user.id);
       form.querySelector<HTMLInputElement>('input[name="email_updates"][type="checkbox"]')?.checked ??
       fields.get("email_updates") === "on";
 
+    const targetUserId = form.dataset.userId;
     const res = await fetch("/api/profile", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        ...(targetUserId ? { userId: Number(targetUserId) } : {}),
         display_name: fields.get("display_name"),
         bio: fields.get("bio"),
         location: fields.get("regions"),
