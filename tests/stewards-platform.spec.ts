@@ -196,7 +196,14 @@ test("circles nav lists memberships and circle detail pages open", async ({ requ
       decidedAt: "2026-11-16",
     },
   });
-  expect(addDecision.status()).toBe(200);
+  // Only named roles and admins add decisions (Roadmap 8.3, Q8.5): Alex is a plain member.
+  expect(addDecision.status()).toBe(403);
+  const admin = await login(request, "admin@weallcanada.local");
+  const adminDecision = await request.post("/api/circles/decisions", {
+    headers: { cookie: admin, "Content-Type": "application/json", ...asVisitor() },
+    data: { circleId: 1, title: `Test decision ${Date.now()}`, detail: "Logged by automated test", decidedAt: "2026-11-16" },
+  });
+  expect(adminDecision.status()).toBe(200);
 });
 
 test("circle leads can edit the circle page and manage members", async ({ request }) => {
@@ -714,8 +721,10 @@ test("dashboard and connect first-pass feedback", async ({ request }) => {
   expect(dirHtml).toMatch(/data-connect-panel[\s\S]*href="\/stewards\/directory"/);
   expect(dirHtml).toContain("nav-flyout__panel");
 
-  // Among seeded stewards, newer joins appear before older ones (Imported > Alex > Admin).
-  const cardNames = [...dirHtml.matchAll(/dir-card"[^>]*data-name="([^"]+)"/g)].map((m) => m[1]);
+  // With "Newest first" sorting, newer joins appear before older ones (Imported > Alex > Admin).
+  // (Name A–Z became the default in roadmap Phase 1, Q1.5.)
+  const newestHtml = await (await request.get("/stewards/directory?sort=newest", { headers: { cookie } })).text();
+  const cardNames = [...newestHtml.matchAll(/dir-card"[^>]*data-name="([^"]+)"/g)].map((m) => m[1]);
   const imported = cardNames.indexOf("Imported Steward");
   const alex = cardNames.findIndex((n) => n.startsWith("Alex Steward"));
   const admin = cardNames.indexOf("Platform Admin");
@@ -1038,7 +1047,9 @@ test("commons shows circle tabs, built-in resources and the knowledge graph data
   expect(res.status()).toBe(200);
   const html = await res.text();
   expect(html).toContain("Resource Repository");
-  expect(html).toContain("ToR &amp; Decision Log");
+  // Q6.4: "ToR & Decision Log" is now a separate ToR and Decision Log; Meeting Notes is a folder.
+  expect(html).toContain("ToR");
+  expect(html).toContain("Decision Log");
   expect(html).toContain("Meeting Notes");
   expect(html).toContain('href="https://weallcanada.org/resources"');
   expect(html).toContain('id="commons-data"');

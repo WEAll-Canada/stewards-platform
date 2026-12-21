@@ -798,3 +798,461 @@ SELECT r.circle_id, r.title,
        '', 'approved', 'member', r.created_by,
        r.created_at, r.created_at, 'circle_resource', r.id
 FROM circle_resources r;
+
+-- ---- from 0021_roadmap_phase1.sql ----
+-- Roadmap Phase 1 sample data: upcoming open circle meetings (shown on Circles cards)
+-- and an inbox email from a known steward (name links to their directory card).
+
+INSERT OR IGNORE INTO events (id, title, description, starts_at, ends_at, location, visibility, circle_id, created_by) VALUES
+  (101, 'Central Circle open meeting', 'Monthly coordination call; all stewards welcome.', '2027-01-06T00:00:00Z', '2027-01-06T01:00:00Z', 'Online', 'stewards', 1, 1),
+  (102, 'Knowledge Building tea chat', 'Informal chat about what we are learning.', '2027-01-12T18:00:00Z', '2027-01-12T19:00:00Z', 'Online', 'public', 2, 1),
+  (103, 'Policy circle members call', 'Members only.', '2027-01-08T16:00:00Z', '2027-01-08T17:00:00Z', 'Online', 'circle', 3, 1);
+
+INSERT OR IGNORE INTO email_threads (id, subject, status, from_addr, last_message_at, created_at) VALUES
+  (101, 'Question about the spring gathering', 'open', 'alex@weallcanada.local', '2026-12-10T15:00:00Z', '2026-12-10T15:00:00Z');
+
+INSERT OR IGNORE INTO email_messages (id, thread_id, direction, from_addr, to_addrs, body_text, admin_user_id, created_at) VALUES
+  (101, 101, 'inbound', 'alex@weallcanada.local', 'hello@weallcanada.com', 'Hi team, is there a date yet for the spring gathering? Happy to help plan.', NULL, '2026-12-10T15:00:00Z');
+
+-- ---- from 0022_circle_roles.sql ----
+-- Roadmap Phase 2 sample data: named roles with terms, and a sub-circle.
+-- Knowledge Building: Noah leads, Amara is Delegate (term to mid-2027), Leo is Secretary (term ended).
+INSERT OR IGNORE INTO circle_role_assignments (circle_id, user_id, role, term_ends_on, assigned_by) VALUES
+  (2, 103, 'leader', NULL, 1),
+  (2, 104, 'delegate', '2027-06-30', 1),
+  (2, 105, 'secretary', '2026-11-30', 1);
+
+-- Policy: Rina is Delegate (so she's also in Central Circle automatically).
+INSERT OR IGNORE INTO circle_role_assignments (circle_id, user_id, role, term_ends_on, assigned_by) VALUES
+  (3, 106, 'delegate', '2027-12-31', 1);
+
+-- Seeds load after migrations, so give each other circle one Leader here too: the most
+-- recently joined of its seeded leads (one holder per role per circle; the database refuses more).
+INSERT OR IGNORE INTO circle_role_assignments (circle_id, user_id, role)
+SELECT circle_id, user_id, 'leader' FROM (
+  SELECT circle_id, user_id,
+         ROW_NUMBER() OVER (PARTITION BY circle_id ORDER BY joined_at DESC, user_id DESC) AS n
+  FROM circle_members WHERE role = 'lead'
+) WHERE n = 1;
+
+-- Keep the older "lead" flag in step with named roles.
+UPDATE circle_members SET role = 'member'
+WHERE role = 'lead' AND NOT EXISTS (
+  SELECT 1 FROM circle_role_assignments ra
+  WHERE ra.circle_id = circle_members.circle_id AND ra.user_id = circle_members.user_id
+);
+UPDATE circle_members SET role = 'lead'
+WHERE EXISTS (
+  SELECT 1 FROM circle_role_assignments ra
+  WHERE ra.circle_id = circle_members.circle_id AND ra.user_id = circle_members.user_id
+);
+INSERT OR IGNORE INTO user_roles (user_id, role_id)
+SELECT DISTINCT ra.user_id, r.id FROM circle_role_assignments ra JOIN roles r ON r.name = 'circle_lead';
+
+-- Liberating Tools is a sub-circle of Knowledge Building.
+UPDATE circles SET parent_circle_id = 2 WHERE id = 4 AND parent_circle_id IS NULL;
+
+-- ---- from 0023_aims_domain.sql ----
+-- Roadmap 3.4 sample data: Aims & Domain.
+-- Central Circle and Knowledge Building have approved text; Policy has a change from Owen
+-- waiting for approval by Central Circle's named roles (Hana) or an admin.
+INSERT OR IGNORE INTO circle_aims_domain
+  (id, circle_id, aims_html, domain_html, status, proposed_by, proposed_at, reviewed_by, reviewed_at)
+VALUES
+  (1, 1,
+   '<p>Keep WEAll Canada''s circles connected and moving in the same direction.</p><ul><li>Coordinate work across circles</li><li>Make alliance-wide decisions by consent</li></ul>',
+   '<p>Alliance-wide strategy, the relationships between circles, and anything no other circle holds.</p>',
+   'approved', 1, '2026-11-02T15:00:00Z', 1, '2026-11-02T15:00:00Z'),
+  (2, 2,
+   '<p>Grow and share what the alliance knows about <strong>wellbeing economies</strong>.</p>',
+   '<p>The Knowledge Commons: its structure, its standard documents, and how resources are reviewed.</p>',
+   'approved', 103, '2026-11-10T18:30:00Z', 112, '2026-11-12T16:00:00Z'),
+  (3, 3,
+   '<p>Bring wellbeing economy ideas into <strong>public policy</strong> at every level of government.</p>',
+   '<p>Policy briefs, submissions to consultations, and relationships with elected officials.</p>',
+   'pending', 107, '2026-12-15T20:00:00Z', NULL, NULL);
+
+-- ---- from 0024_circle_elements.sql ----
+-- Roadmap Phase 4 sample data: optional circle elements.
+-- Every circle with a welcome note has the Welcome statement added. Central Circle also has
+-- Purpose, Policies and a Review date that has passed; Knowledge Building has Current
+-- priorities, Key responsibilities and Forum (shown as "Coming soon").
+INSERT OR IGNORE INTO circle_elements (circle_id, element_key)
+SELECT id, 'welcome' FROM circles WHERE TRIM(COALESCE(welcome_note, '')) <> '';
+
+INSERT OR IGNORE INTO circle_elements (circle_id, element_key, body_html, value_date, updated_by, updated_at)
+VALUES
+  (1, 'purpose',
+   '<p>WEAll Canada''s circles each hold part of the work. Someone needs to keep them connected, settle questions that cross circles, and hold the alliance''s overall direction.</p>',
+   NULL, 1, '2026-11-02T15:00:00Z'),
+  (1, 'policies',
+   '<ul><li>Alliance-wide decisions are made by consent at Central Circle meetings.</li><li>Every circle sends its Leader and Delegate.</li><li>Notes are shared with all stewards within a week.</li></ul>',
+   NULL, 1, '2026-11-02T15:00:00Z'),
+  (1, 'review_date', '', '2026-12-01', 1, '2026-11-02T15:00:00Z'),
+  (2, 'priorities',
+   '<ol><li>Organize the Knowledge Commons into folders.</li><li>Agree on standard documents for every circle.</li></ol>',
+   NULL, 1, '2026-12-01T18:00:00Z'),
+  (2, 'responsibilities',
+   '<p>Reviewing resources shared to the Commons, and keeping its structure easy to use.</p>',
+   NULL, 1, '2026-12-01T18:00:00Z'),
+  (2, 'forum', '', NULL, 1, '2026-12-01T18:00:00Z');
+
+-- ---- from 0025_circle_setup.sql ----
+-- Roadmap Phase 4b sample data (Q4.8–Q4.10): Knowledge Building has changed its internal
+-- meeting template and added a custom "Commons review session" template. Every other template
+-- uses the standard text.
+INSERT OR IGNORE INTO meeting_notes_templates (circle_id, kind, name, body_html, created_by, updated_by, updated_at)
+VALUES
+  (2, 'internal', '',
+   '<h3>Check-in</h3><p>One word or sentence each.</p><h3>Agenda</h3><p></p><h3>Decisions</h3><p></p><h3>Next steps</h3><ul><li>Who does what by when</li></ul><h3>Check-out</h3><p></p>',
+   1, 1, '2026-12-10T17:00:00Z');
+INSERT INTO meeting_notes_templates (circle_id, kind, name, body_html, created_by, updated_by, updated_at)
+SELECT 2, 'custom', 'Commons review session',
+   '<h3>New resources since last time</h3><ul><li></li></ul><h3>Anything to move, merge or archive</h3><p></p><h3>Tags to tidy up</h3><p></p>',
+   1, 1, '2026-12-12T17:00:00Z'
+WHERE NOT EXISTS (SELECT 1 FROM meeting_notes_templates WHERE circle_id = 2 AND kind = 'custom' AND name = 'Commons review session');
+
+-- ---- from 0026_event_types_approvals.sql ----
+-- Roadmap Phase 5a sample data: event types and labels on existing events, plus two events
+-- Maya (100, a plain member of Knowledge Building) submitted: one waiting for approval, one declined.
+UPDATE events SET event_type = 'loose', sub_label = 'tea_chat' WHERE id = 102;
+UPDATE events SET event_type = 'internal' WHERE id IN (1, 2, 101, 103);
+
+INSERT OR IGNORE INTO events (id, title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                              event_type, sub_label, status) VALUES
+  (501, 'Wellbeing indicators presentation', 'Maya shares what she learned about community wellbeing indicators.',
+   '2027-01-20T18:00:00Z', '2027-01-20T19:00:00Z', 'Online', 'stewards', 2, 100, 'external', 'presentation', 'pending'),
+  (502, 'Partner fair stall', 'Staffing a table at the regional partner fair.',
+   '2027-02-03T15:00:00Z', '2027-02-03T19:00:00Z', 'Toronto', 'stewards', 2, 100, 'external', 'external_event', 'declined');
+
+-- ---- from 0027_event_repeats.sql ----
+-- Roadmap 5.5 sample data: Knowledge Building's fortnightly check-in, four meetings in one series.
+INSERT OR IGNORE INTO events (id, title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                              event_type, status, series_id, repeat_rule, repeat_until) VALUES
+  (511, 'Knowledge Building check-in', 'Short fortnightly check-in.', '2027-01-14T17:00:00Z', '2027-01-14T17:45:00Z', 'Online', 'stewards', 2, 1, 'internal', 'approved', 511, 'biweekly', '2027-02-28'),
+  (512, 'Knowledge Building check-in', 'Short fortnightly check-in.', '2027-01-28T17:00:00Z', '2027-01-28T17:45:00Z', 'Online', 'stewards', 2, 1, 'internal', 'approved', 511, 'biweekly', '2027-02-28'),
+  (513, 'Knowledge Building check-in', 'Short fortnightly check-in.', '2027-02-11T17:00:00Z', '2027-02-11T17:45:00Z', 'Online', 'stewards', 2, 1, 'internal', 'approved', 511, 'biweekly', '2027-02-28'),
+  (514, 'Knowledge Building check-in', 'Short fortnightly check-in.', '2027-02-25T17:00:00Z', '2027-02-25T17:45:00Z', 'Online', 'stewards', 2, 1, 'internal', 'approved', 511, 'biweekly', '2027-02-28');
+
+-- ---- from 0028_pods.sql ----
+-- Roadmap 5.4 sample data: pods.
+-- Pod 1 (approved, open): Maya (100) started it; Elena (102) and Noah (103) joined. It has one
+--   approved loose meeting (521) and one Elena submitted that waits for Maya's approval (522, Q5.7).
+-- Pod 2 (waiting for admin approval): Theo (116) started it.
+-- Pod 3 (closed): Hana (112)'s pod ended 2026-11-30.
+INSERT OR IGNORE INTO pods (id, name, description, created_by, status, ends_on, reviewed_by, reviewed_at, created_at) VALUES
+  (1, 'Doughnut economics reading group', 'Reading Kate Raworth''s Doughnut Economics together, a chapter a fortnight, and talking about what it means for Canadian cities.', 100, 'approved', '2027-06-30', 1, '2026-12-01T15:00:00Z', '2026-11-28T10:00:00Z'),
+  (2, 'Four-day work week', 'Gathering research and stories on shorter working weeks, to share with the Policy circle.', 116, 'pending', NULL, NULL, NULL, '2026-12-16T09:30:00Z'),
+  (3, 'COP31 watch party', 'Watching and discussing the COP31 climate talks together.', 112, 'approved', '2026-11-30', 1, '2026-11-02T12:00:00Z', '2026-11-01T12:00:00Z');
+
+INSERT OR IGNORE INTO pod_members (pod_id, user_id, joined_at) VALUES
+  (1, 100, '2026-11-28T10:00:00Z'),
+  (1, 102, '2026-12-02T18:00:00Z'),
+  (1, 103, '2026-12-05T08:15:00Z'),
+  (2, 116, '2026-12-16T09:30:00Z'),
+  (3, 112, '2026-11-01T12:00:00Z'),
+  (3, 108, '2026-11-03T12:00:00Z');
+
+INSERT OR IGNORE INTO events (id, title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                              event_type, sub_label, status, reviewed_by, reviewed_at, pod_id) VALUES
+  (521, 'Doughnut reading group: chapters 1–2', 'Bring one idea that surprised you.', '2027-01-12T00:00:00Z', '2027-01-12T01:00:00Z', 'Online', 'stewards', NULL, 100, 'loose', 'tea_chat', 'approved', 100, '2026-12-03T10:00:00Z', 1),
+  (522, 'Doughnut reading group: chapters 3–4', 'Second session.', '2027-01-26T00:00:00Z', '2027-01-26T01:00:00Z', 'Online', 'stewards', NULL, 102, 'loose', 'tea_chat', 'pending', NULL, NULL, 1);
+
+-- ---- from 0029_event_reminders.sql ----
+-- Roadmap Phase 5c sample data (times are relative to when the preview database is set up):
+--   531: Knowledge Building tea chat about 20 hours away; the admin (1) and Elena (102) are going,
+--        so the admin gets a "Tomorrow" reminder.
+--   532: a paused Policy reading session (on hold, no RSVPs).
+--   533: a cancelled meetup (shows as Cancelled for a week, then is deleted).
+--   534: a meeting that ended yesterday that the admin went to, so they get a follow-up.
+INSERT OR IGNORE INTO events (id, title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                              event_type, sub_label, status, reviewed_by, reviewed_at, paused_at, cancelled_at) VALUES
+  (531, 'Knowledge Building tea chat', 'An informal chat about what we are reading.',
+   strftime('%Y-%m-%dT%H:00:00Z', 'now', '+20 hours'), strftime('%Y-%m-%dT%H:45:00Z', 'now', '+20 hours'),
+   'Online', 'stewards', 2, 102, 'internal', 'tea_chat', 'approved', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), NULL, NULL),
+  (532, 'Wellbeing budget reading session', 'Paused while the circle picks the next report.',
+   strftime('%Y-%m-%dT18:00:00Z', 'now', '+10 days'), strftime('%Y-%m-%dT19:00:00Z', 'now', '+10 days'),
+   'Online', 'stewards', 2, 1, 'internal', 'workshop', 'approved', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+   strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), NULL),
+  (533, 'Toronto stewards meetup', 'Cancelled: the venue fell through.',
+   strftime('%Y-%m-%dT23:00:00Z', 'now', '+5 days'), strftime('%Y-%m-%dT23:59:00Z', 'now', '+5 days'),
+   'Toronto', 'stewards', NULL, 1, 'loose', '', 'approved', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+   NULL, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  (534, 'Knowledge Building planning call', 'Planning the next quarter.',
+   strftime('%Y-%m-%dT15:00:00Z', 'now', '-1 day'), strftime('%Y-%m-%dT16:00:00Z', 'now', '-1 day'),
+   'Online', 'stewards', 2, 1, 'internal', '', 'approved', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), NULL, NULL);
+
+INSERT OR IGNORE INTO event_rsvps (event_id, user_id, status) VALUES
+  (531, 1, 'going'),
+  (531, 102, 'going'),
+  (533, 1, 'going'),
+  (534, 1, 'going');
+
+INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key) VALUES
+  (1, 'event_cancelled', 533, 'Toronto stewards meetup was cancelled.', '/stewards/events#event-533', 'seed:533');
+
+-- ---- from 0030_commons_structure.sql ----
+-- Commons structure sample data (Roadmap Phase 6). Circles and their built-in resources are seeded
+-- after migrations run, so repeat migration 0037's conversion here, then add sample folders,
+-- privacy levels and a pinned item. Safe to run on every start.
+
+UPDATE commons_resources
+SET title = 'ToR', summary = 'Terms of reference for this circle.'
+WHERE core_key = 'tor_decisions' AND title = 'ToR & Decision Log';
+
+INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary)
+SELECT id, 'Decision Log', 'document', 'decision_log', 'system', 'Decisions this circle has made, newest first.'
+FROM circles;
+INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary)
+SELECT id, 'Agenda', 'document', 'agenda', 'system', 'Topics waiting for the next meetings.'
+FROM circles;
+
+INSERT INTO commons_resources
+  (circle_id, title, kind, summary, body, tags, status, source, parent_id, created_at, updated_at)
+SELECT m.circle_id, 'Earlier meeting notes', 'document',
+       'Meeting notes written before the Meeting notes folder existed.',
+       m.body, m.tags, 'approved', 'system', m.id, m.created_at, m.updated_at
+FROM commons_resources m
+WHERE m.core_key = 'meeting_notes' AND TRIM(m.body) <> ''
+  AND NOT EXISTS (
+    SELECT 1 FROM commons_resources x WHERE x.parent_id = m.id AND x.title = 'Earlier meeting notes'
+  );
+UPDATE commons_resources
+SET is_folder = 1, body = '', tags = '',
+    summary = 'Notes from each meeting, and the templates they start from.'
+WHERE core_key = 'meeting_notes';
+
+-- Central Circle: a "Reading & references" folder with a "Podcasts" folder inside it.
+INSERT OR IGNORE INTO commons_resources
+  (id, circle_id, title, kind, url, summary, body, tags, status, source, created_by, is_folder, parent_id, visibility, created_at, updated_at)
+VALUES
+  (1201, 1, 'Reading & references', 'document', '', 'Books, articles and podcasts stewards recommend.', '', '',
+   'approved', 'member', 1, 1, NULL, 'circle', '2026-11-05T15:00:00Z', '2026-11-05T15:00:00Z'),
+  (1202, 1, 'Podcasts', 'document', '', 'Episodes worth a listen.', '', '',
+   'approved', 'member', 1, 1, 1201, 'circle', '2026-11-06T15:00:00Z', '2026-11-06T15:00:00Z'),
+  (1203, 1, 'Wellbeing economy podcast episode', 'link', 'https://open.spotify.com/episode/example-wellbeing-economy',
+   'An interview on building economies that serve people and the planet.', '', 'Wellbeing economy|Podcast',
+   'approved', 'member', 3, 0, 1202, 'stewards', '2026-11-20T15:00:00Z', '2026-11-20T15:00:00Z'),
+  (1204, 1, 'Doughnut Economics (book)', 'link', 'https://openlibrary.org/works/OL19349563W',
+   'Kate Raworth''s book on the Doughnut model.', '', 'Wellbeing economy|Books',
+   'approved', 'member', 1, 0, 1201, 'circle', '2026-11-21T15:00:00Z', '2026-11-21T15:00:00Z');
+
+-- Move the sample reading list into the folder, share a few items more widely, and pin one.
+UPDATE commons_resources SET parent_id = 1201 WHERE id = 1001 AND parent_id IS NULL;
+UPDATE commons_resources SET visibility = 'stewards' WHERE id = 1002 AND visibility = 'circle';
+UPDATE commons_resources SET visibility = 'public' WHERE id = 1101 AND visibility = 'circle';
+UPDATE commons_resources SET pinned_at = '2026-12-01T15:00:00Z', pinned_by = 1 WHERE id = 1003 AND pinned_at IS NULL;
+
+-- ---- from 0031_meeting_notes.sql ----
+-- Roadmap Phase 7 sample data: meeting notes (times are relative to when the preview database is set up).
+--   Event 534 (Knowledge Building planning call, yesterday) gets its notes automatically the first
+--   time any page loads, from the circle's Internal meeting template.
+--   535: a Doughnut reading group (pod 1) meetup that started two hours ago: gets Loose notes automatically.
+--   Notes 1: a Knowledge Building meeting that wasn't scheduled, written up by Elena (102), for all stewards.
+--   Notes 2: an older Knowledge Building meeting, circle members only.
+--   Notes 3: an earlier Doughnut reading group meetup (pod 1), written by Maya (100).
+INSERT OR IGNORE INTO events (id, title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                              event_type, sub_label, status, reviewed_by, reviewed_at, pod_id) VALUES
+  (535, 'Doughnut reading group: introduction', 'Getting to know each other and the book.',
+   strftime('%Y-%m-%dT%H:00:00Z', 'now', '-2 hours'), strftime('%Y-%m-%dT%H:00:00Z', 'now', '+1 hours'),
+   'https://meet.example.org/doughnut', 'stewards', NULL, 100, 'loose', 'tea_chat', 'approved', 100,
+   strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 1);
+
+INSERT OR IGNORE INTO event_rsvps (event_id, user_id, status) VALUES
+  (535, 100, 'going'),
+  (535, 102, 'going'),
+  (534, 102, 'going');
+
+INSERT OR IGNORE INTO meeting_notes
+  (id, event_id, circle_id, pod_id, title, meeting_date, meeting_type, visibility, body_html,
+   created_by, updated_by, created_at, updated_at) VALUES
+  (1, NULL, 2, NULL, 'Knowledge Building check-in', date('now', '-8 days'), 'internal', 'stewards',
+   '<h3>Meeting details</h3><ul><li><strong>Meeting:</strong> Knowledge Building check-in</li><li><strong>When:</strong> '
+     || date('now', '-8 days') || '</li><li><strong>Type:</strong> Internal meeting</li><li><strong>Who came:</strong> Elena, Maya, Noah</li></ul>'
+     || '<h3>Check-in</h3><p>Everyone is reading the new wellbeing budget report.</p>'
+     || '<h3>Agenda</h3><ol><li>Reading list for the new year</li><li>Glossary clean-up</li></ol>'
+     || '<h3>Discussion</h3><p>We agreed the reading list should include at least one Indigenous economics source.</p>'
+     || '<h3>Decisions</h3><p>Glossary clean-up goes ahead in January.</p>'
+     || '<h3>Action items</h3><ul><li>Elena drafts the reading list by Jan 10</li><li>Noah reviews the glossary</li></ul>'
+     || '<h3>Check-out</h3><p>Energised.</p>',
+   102, 102, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')),
+  (2, NULL, 2, NULL, 'Knowledge Building retro', date('now', '-36 days'), 'internal', 'circle',
+   '<h3>Meeting details</h3><ul><li><strong>Meeting:</strong> Knowledge Building retro</li><li><strong>When:</strong> '
+     || date('now', '-36 days') || '</li><li><strong>Type:</strong> Internal meeting</li></ul>'
+     || '<h3>Check-in</h3><p>A quieter month.</p><h3>Discussion</h3><p>What worked: the shared reading notes. What didn’t: too many channels.</p>'
+     || '<h3>Action items</h3><ul><li>Move discussions to one place</li></ul>',
+   1, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-36 days'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-35 days')),
+  (3, NULL, NULL, 1, 'Doughnut reading group: kick-off chat', date('now', '-14 days'), 'loose', 'stewards',
+   '<h3>Meeting details</h3><ul><li><strong>Meeting:</strong> Doughnut reading group: kick-off chat</li><li><strong>When:</strong> '
+     || date('now', '-14 days') || '</li><li><strong>Type:</strong> Loose meeting</li></ul>'
+     || '<h3>Who came</h3><p>Maya, Elena, Noah</p><h3>What we talked about</h3><ul><li>How often to meet</li><li>Which edition to read</li></ul>'
+     || '<h3>Ideas worth keeping</h3><p>Invite someone from the Policy circle to chapter 6.</p><h3>Next time</h3><p>Chapters 1–2.</p>',
+   100, 100, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days'));
+
+-- ---- from 0032_agenda_decisions.sql ----
+-- Roadmap Phase 8a sample data: Knowledge Building's (circle 2) Agenda and Decision log.
+--   Agenda items 1–4: one in each priority box. 5: a suggestion from Alex (3, a plain member)
+--   waiting for approval. 6: an item that was decided (decision 102 points back to it).
+--   Decision 101: decided in meeting notes 1, revisit in 6 months.
+--   Decision 102: settled agenda item 6, between meetings, revisit in 1 year.
+--   Decision 103: an older decision whose revisit date has passed: it goes back on the Agenda
+--   (and Noah, Rina and the other named roles get a notice) the first time a page loads.
+INSERT OR IGNORE INTO circle_decisions
+  (id, circle_id, title, detail, decided_at, created_by, created_at, revisit, revisit_on, meeting_note_id, agenda_item_id) VALUES
+  (101, 2, 'Glossary clean-up goes ahead in January',
+   'Noah leads it; everyone flags unclear terms in the Glossary document first.',
+   date('now', '-8 days') || 'T12:00:00Z', 103, date('now', '-8 days') || 'T12:00:00Z',
+   '6m', date('now', '-8 days', '+6 months'), 1, NULL),
+  (102, 2, 'Reading list includes at least one Indigenous economics source',
+   'Agreed by email after the check-in.',
+   date('now', '-5 days') || 'T12:00:00Z', 103, date('now', '-5 days') || 'T12:00:00Z',
+   '1y', date('now', '-5 days', '+12 months'), NULL, NULL),
+  (103, 2, 'Monthly knowledge share on the first Thursday',
+   'A 30-minute open session where anyone presents something they learned.',
+   date('now', '-13 months') || 'T12:00:00Z', 103, date('now', '-13 months') || 'T12:00:00Z',
+   '1y', date('now', '-1 months'), NULL, NULL);
+
+INSERT OR IGNORE INTO agenda_items
+  (id, circle_id, title, details, important, urgent, status, source, meeting_note_id, decision_id,
+   submitted_by, reviewed_by, reviewed_at, created_at, updated_at) VALUES
+  (1, 2, 'Funding application for the knowledge hub', 'Deadline is at the end of the month.', 1, 1, 'open', 'manual', NULL, NULL,
+   103, 103, date('now', '-6 days') || 'T15:00:00Z', date('now', '-6 days') || 'T15:00:00Z', date('now', '-6 days') || 'T15:00:00Z'),
+  (2, 2, 'Plan the spring learning series', 'Themes, speakers and dates.', 1, 0, 'open', 'notes', 1, NULL,
+   102, 103, date('now', '-8 days') || 'T15:00:00Z', date('now', '-8 days') || 'T15:00:00Z', date('now', '-8 days') || 'T15:00:00Z'),
+  (3, 2, 'Reply to the university partnership email', '', 0, 1, 'open', 'manual', NULL, NULL,
+   104, 104, date('now', '-3 days') || 'T15:00:00Z', date('now', '-3 days') || 'T15:00:00Z', date('now', '-3 days') || 'T15:00:00Z'),
+  (4, 2, 'Rename the shared drive folders', 'Make them match the Commons folders.', 0, 0, 'open', 'manual', NULL, NULL,
+   105, 105, date('now', '-2 days') || 'T15:00:00Z', date('now', '-2 days') || 'T15:00:00Z', date('now', '-2 days') || 'T15:00:00Z'),
+  (5, 2, 'Start a podcast list in the Commons', 'I can collect the first ten.', 1, 0, 'suggested', 'manual', NULL, NULL,
+   3, NULL, NULL, date('now', '-1 days') || 'T15:00:00Z', date('now', '-1 days') || 'T15:00:00Z'),
+  (6, 2, 'Reading list for the new year', '', 1, 0, 'decided', 'notes', 1, 102,
+   102, 103, date('now', '-8 days') || 'T15:00:00Z', date('now', '-8 days') || 'T15:00:00Z', date('now', '-5 days') || 'T12:00:00Z');
+
+-- Link decision 102 and agenda item 6 both ways (after both exist).
+UPDATE circle_decisions SET agenda_item_id = 6 WHERE id = 102 AND agenda_item_id IS NULL;
+
+-- The Dashboard's "What's new" shows the 15 newest items. These recent decisions would push the
+-- sample welcome post (March 2026) off it, so date the welcome post to a few weeks before the preview.
+UPDATE network_updates
+SET published_at = strftime('%Y-%m-%dT12:00:00Z', 'now', '-21 days'),
+    created_at = strftime('%Y-%m-%dT12:00:00Z', 'now', '-21 days')
+WHERE id = 1 AND title = 'Welcome to the Stewards dashboard feed';
+
+-- ---- from 0033_polls_shared_topics.sql ----
+-- Roadmap Phase 8b sample data: polls in meeting notes (8.5) and a cross-circle topic (8.6).
+--   Poll 1 (notes 1, Knowledge Building check-in, readable by all stewards): single choice, named,
+--     asked of the circle's members, added by Noah (103). Amara (104) and Maya (100) picked option 1,
+--     Leo (105) option 2. Alex (3) hasn't answered yet.
+--   Poll 2 (notes 2, Knowledge Building retro, circle members only): free text, anonymous, asked of
+--     picked stewards: Jonas (109, not in the circle), Amara (104) and Alex (3). Amara answered.
+--     Jonas can't read the notes, so he sees results only once he's answered (Q8.8).
+--   Agenda item 900: Policy (circle 3) suggested a topic for Knowledge Building's Agenda from one of
+--     its meetings; it waits for Knowledge Building's named roles (Q8.7).
+INSERT OR IGNORE INTO polls (id, circle_id, meeting_note_id, question, details, kind, anonymous, audience, status, created_by, created_at) VALUES
+  (1, 2, 1, 'Which week works for the spring learning series kick-off?',
+   'We’ll confirm the date at the next check-in.', 'single', 0, 'members', 'open', 103,
+   date('now', '-2 days') || 'T14:00:00Z'),
+  (2, 2, 2, 'What should we change about how we run the retro?', '', 'text', 1, 'people', 'open', 103,
+   date('now', '-1 days') || 'T09:00:00Z');
+
+INSERT OR IGNORE INTO poll_options (id, poll_id, label, position) VALUES
+  (1, 1, 'First week of March', 0),
+  (2, 1, 'Second week of March', 1),
+  (3, 1, 'Later in the spring', 2);
+
+INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+  SELECT 1, cm.user_id FROM circle_members cm WHERE cm.circle_id = 2;
+INSERT OR IGNORE INTO poll_recipients (poll_id, user_id) VALUES (1, 3), (1, 100), (1, 104), (1, 105), (2, 109), (2, 104), (2, 3);
+
+INSERT OR IGNORE INTO poll_responses (id, poll_id, user_id, option_id, text_answer, created_at) VALUES
+  (1, 1, 104, 1, '', date('now', '-2 days') || 'T15:00:00Z'),
+  (2, 1, 100, 1, '', date('now', '-1 days') || 'T10:00:00Z'),
+  (3, 1, 105, 2, '', date('now', '-1 days') || 'T11:00:00Z'),
+  (4, 2, 104, NULL, 'Keep it shorter and end with one thing to try next time.', date('now', '-1 days') || 'T12:00:00Z');
+
+INSERT OR IGNORE INTO agenda_items
+  (id, circle_id, title, details, important, urgent, status, source, meeting_note_id, from_circle_id,
+   submitted_by, created_at, updated_at) VALUES
+  (900, 2, 'Shared research for the federal budget consultation',
+   'Policy would like Knowledge Building to gather sources for a joint submission.', 1, 0, 'suggested', 'notes', NULL, 3,
+   106, date('now', '-1 days') || 'T16:00:00Z', date('now', '-1 days') || 'T16:00:00Z');
+
+-- ---- from 0034_forums.sql ----
+-- Roadmap Phase 9a sample data: forums (9.1), a Commons item connected to a forum (9.2) and
+-- outside group chat links (9.6).
+--   Forum 1: whole alliance (all stewards), made by the admin (1). Thread 1 has replies from Alex (3)
+--     and Amara (104). The Reading & Media Library (1001) is connected to it.
+--   Forum 2: Knowledge Building, circle members only, made by Noah (103, Leader). Thread 2 has a
+--     reply from Maya (100) and one from Leo (105) that Noah hid as moderator. Jonas (109) isn't in
+--     the circle, so he can't open it.
+--   Forum 3: Policy, shared with all stewards, made by Rina (106, Leader and Delegate). Thread 3, no replies yet.
+--   Chat links: Knowledge Building's circle has a Signal group; forum 2 has a WhatsApp group.
+INSERT OR IGNORE INTO forums (id, circle_id, title, description, visibility, created_by, created_at, updated_at) VALUES
+  (1, NULL, 'Alliance commons', 'Open conversation for every steward: introductions, questions and ideas that don’t belong to one circle.',
+   'stewards', 1, date('now', '-10 days') || 'T15:00:00Z', date('now', '-10 days') || 'T15:00:00Z'),
+  (2, 2, 'Spring learning series', 'Planning the spring learning series: speakers, readings and dates.',
+   'circle', 103, date('now', '-6 days') || 'T15:00:00Z', date('now', '-6 days') || 'T15:00:00Z'),
+  (3, 3, 'Federal budget consultation', 'Gathering ideas for a joint submission. Every steward is welcome to add sources.',
+   'stewards', 106, date('now', '-3 days') || 'T15:00:00Z', date('now', '-3 days') || 'T15:00:00Z');
+
+INSERT OR IGNORE INTO forum_threads (id, forum_id, title, created_by, created_at, last_post_at) VALUES
+  (1, 1, 'Welcome! Introduce yourself here', 1, date('now', '-10 days') || 'T15:05:00Z', date('now', '-2 days') || 'T09:30:00Z'),
+  (2, 2, 'Reading list for March', 103, date('now', '-5 days') || 'T10:00:00Z', date('now', '-1 days') || 'T16:00:00Z'),
+  (3, 3, 'Sources on wellbeing budgets in other countries', 106, date('now', '-3 days') || 'T15:10:00Z', date('now', '-3 days') || 'T15:10:00Z');
+
+INSERT OR IGNORE INTO forum_posts (id, thread_id, author_id, body_html, created_at, hidden_at, hidden_by) VALUES
+  (1, 1, 1, '<p>This is a space for the whole alliance. Say hello, share what you’re working on, and tell us what brought you to WEAll Canada.</p>',
+   date('now', '-10 days') || 'T15:05:00Z', NULL, NULL),
+  (2, 1, 3, '<p>Hi everyone! I’m Alex, based in Halifax. I work on community energy projects and I’m keen to learn more about <strong>sociocracy</strong>.</p>',
+   date('now', '-8 days') || 'T11:00:00Z', NULL, NULL),
+  (3, 1, 104, '<p>Welcome Alex! Knowledge Building is running a learning series this spring. Come along.</p>',
+   date('now', '-2 days') || 'T09:30:00Z', NULL, NULL),
+  (4, 2, 103, '<p>Let’s pick three readings for March. My suggestions:</p><ul><li>Doughnut Economics, chapter 1</li><li>Many Voices One Song, chapter 2</li></ul>',
+   date('now', '-5 days') || 'T10:00:00Z', NULL, NULL),
+  (5, 2, 100, '<p>Both look good. Could we add something on Indigenous economics?</p>',
+   date('now', '-3 days') || 'T14:00:00Z', NULL, NULL),
+  (6, 2, 105, '<p>Off-topic post moved elsewhere.</p>',
+   date('now', '-2 days') || 'T12:00:00Z', date('now', '-1 days') || 'T09:00:00Z', 103),
+  (7, 2, 103, '<p>Great idea, Maya. I’ll ask around for suggestions.</p>',
+   date('now', '-1 days') || 'T16:00:00Z', NULL, NULL),
+  (8, 3, 106, '<p>New Zealand and Wales both have wellbeing budgets. Please add any reports or articles you know of.</p>',
+   date('now', '-3 days') || 'T15:10:00Z', NULL, NULL);
+
+INSERT OR IGNORE INTO commons_resource_forums (resource_id, forum_id, thread_id) VALUES (1001, 1, NULL);
+
+INSERT OR IGNORE INTO chat_links (id, circle_id, forum_id, label, url, created_by) VALUES
+  (1, 2, NULL, 'Knowledge Building chat', 'https://signal.group/#example-knowledge-building', 103),
+  (2, NULL, 2, 'Learning series organizers', 'https://chat.whatsapp.com/example-learning-series', 103);
+
+-- Knowledge Building already shows the Forum section (seed 0024); Policy gets it with its forum.
+INSERT OR IGNORE INTO circle_elements (circle_id, element_key) VALUES (3, 'forum');
+
+-- ---- from 0035_notification_settings.sql ----
+-- Preview data for Phase 9b: one unread message from Alex to Admin, and Alex gets emails for @mentions.
+
+INSERT OR IGNORE INTO steward_messages (id, thread_id, from_user_id, body, created_at) VALUES
+  (2043, 204, 3, 'Thanks! Could we talk about the forums at the next Central Circle meeting?', '2026-12-19T15:30:00Z');
+
+UPDATE steward_threads SET last_message_at = '2026-12-19T15:30:00Z'
+WHERE id = 204 AND last_message_at < '2026-12-19T15:30:00Z';
+
+INSERT OR IGNORE INTO notification_settings (user_id, email_messages, email_forum_replies, email_mentions) VALUES
+  (3, 0, 0, 1);
+
+-- ---- from 0036_dashboard_layouts.sql ----
+-- Preview data for Phase 10: Iris (115) has customized her dashboard (Messages first and wide,
+-- Forums and Polls turned on, Alliance updates hidden). Everyone else has the standard layout.
+INSERT OR IGNORE INTO dashboard_layouts (user_id, layout_json) VALUES
+  (115, '[{"key":"messages","size":"wide","hidden":false},{"key":"assigned","size":"narrow","hidden":false},{"key":"events","size":"narrow","hidden":false},{"key":"forums","size":"narrow","hidden":false},{"key":"polls","size":"narrow","hidden":false},{"key":"alliance","size":"narrow","hidden":true},{"key":"circles","size":"narrow","hidden":true},{"key":"agenda","size":"narrow","hidden":true},{"key":"reminders","size":"narrow","hidden":true}]');
+
+-- ---- from 0037_onboarding_faq.sql ----
+-- Preview data for Roadmap Phase 14.
+-- 14.2: Alex (3) suggested a better answer for "What are circles?" (circles grow by invitation,
+-- there's no join request any more). It waits for an admin.
+INSERT OR IGNORE INTO faq_suggestions (id, faq_id, answer, note, suggested_by, status, created_at) VALUES
+  (1, 2, 'Circles are small sociocratic working groups, such as Policy and Knowledge Building. Each has its own purpose, members and meetings. Circles grow by invitation: read a circle''s page, get in touch with its Leader, and they can invite you in. See "How to join a circle" in the Commons.', 'The old answer says to request to join, but circles now work by invitation.', 3, 'pending', '2026-12-19T15:30:00Z');
+
+-- 14.1: Alex has looked at the circles and read the joining guide.
+INSERT OR IGNORE INTO onboarding_steps (user_id, step, done_at) VALUES
+  (3, 'circles', '2026-12-10T10:00:00Z'),
+  (3, 'guide', '2026-12-10T10:05:00Z');

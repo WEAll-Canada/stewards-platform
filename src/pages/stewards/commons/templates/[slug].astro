@@ -1,0 +1,241 @@
+---
+// A circle's meeting notes templates, kept with its Commons resources (Roadmap 4.4; Q4.8–Q4.10).
+// Seen by the circle's members and admins (like the rest of the circle's Commons); changed by its
+// named roles and admins. Internal, External and Loose meeting templates are always there
+// (standard text until the circle changes them); circles can add custom templates.
+// Phase 7 makes notes from the matching template when a scheduled meeting starts.
+// (Notes made from events are in the meeting_notes table; see src/pages/stewards/meetings/[id].astro.)
+import Base from "../../../../layouts/Base.astro";
+import CommonsIcon from "../../../../components/CommonsIcon.astro";
+import RichTextEditor from "../../../../components/RichTextEditor.astro";
+import { currentUser, hasRole } from "../../../../lib/auth";
+import { getCoreResource, listCommonsCircles, listMeetingTemplates } from "../../../../lib/db";
+import { MEETING_TYPES, circleTemplates } from "../../../../lib/meeting-notes";
+import { cleanRichText } from "../../../../lib/rich-text";
+import "../../../../styles/commons.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const isAdmin = hasRole(user, "admin");
+const slug = Astro.params.slug ?? "";
+const circle = (await listCommonsCircles(user.id, isAdmin)).find((c) => c.slug === slug);
+// Central Circle's tab is open to every steward (Q6.6), but its templates are for its members.
+if (!circle || (!circle.role && !isAdmin)) return new Response("Not found", { status: 404 });
+
+const canEdit = circle.role === "lead" || isAdmin;
+const templates = circleTemplates(await listMeetingTemplates(circle.id));
+const notesResource = await getCoreResource(circle.id, "meeting_notes");
+// Templates live in the circle's Meeting Notes folder (Q6.4).
+const back = notesResource
+  ? `/stewards/commons?circle=${circle.slug}&folder=${notesResource.id}`
+  : `/stewards/commons?circle=${circle.slug}`;
+const anchor = (t: { kind: string; id: number | null }) => (t.kind === "custom" ? `template-${t.id}` : `template-${t.kind}`);
+const helpFor = (kind: string) => MEETING_TYPES.find((m) => m.kind === kind)?.help ?? "A template this circle made.";
+const fmt = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" }) : "";
+---
+<Base title={`Meeting notes templates · ${circle.name}`} active="commons" user={user}>
+  <article class="resource-page templates-page" data-slug={circle.slug}>
+    <a class="resource-page__back" href={back}>← {circle.name} · {notesResource?.title ?? "Commons"}</a>
+    <h1>Meeting notes templates</h1>
+    <div class="resource-page__meta">
+      <span class="badge"><CommonsIcon name="lock" size={14} /> Built-in: every circle has these</span>
+      <span>{circle.name}</span>
+    </div>
+    <p class="lede">
+      When a scheduled meeting starts, its notes are made from the template for that kind of meeting.
+      Internal, External and Loose meetings each have one; the circle can add its own too, or save any
+      meeting’s notes as a template.
+      {notesResource && <> Past notes are in the <a href={back}>{notesResource.title}</a> folder.</>}
+    </p>
+
+    <nav class="templates-toc" aria-label="Templates">
+      <ul>
+        {templates.map((t) => (
+          <li><a href={`#${anchor(t)}`}>{t.label}</a></li>
+        ))}
+        {canEdit && <li><a href="#template-new">+ Add a template</a></li>}
+      </ul>
+    </nav>
+
+    {templates.map((t) => (
+      <section class="template" id={anchor(t)} aria-labelledby={`${anchor(t)}-h`}>
+        <header class="template__head">
+          <h2 id={`${anchor(t)}-h`}>{t.label}</h2>
+          <span class="meta">
+            {t.kind === "custom" ? "Custom template" : helpFor(t.kind)}
+            {" · "}
+            {t.usesStandard ? "standard text" : t.updated_by_name ? `changed by ${t.updated_by_name} on ${fmt(t.updated_at)}` : "changed by the circle"}
+          </span>
+        </header>
+        <div class="template__body rich-text" set:html={cleanRichText(t.html)} />
+        {canEdit && (
+          <details>
+            <summary>Edit</summary>
+            <form class="template-form" data-template-form data-kind={t.kind} data-id={t.id ?? ""}>
+              {t.kind === "custom" && (
+                <label>Name <input name="name" required maxlength="80" value={t.label} /></label>
+              )}
+              <RichTextEditor name="html" label={`${t.label} template`} value={t.html} />
+              <div class="resource-page__actions">
+                <button type="submit" class="btn btn--primary">Save template</button>
+                {t.kind !== "custom" && !t.usesStandard && (
+                  <button type="button" class="btn btn--quiet" data-template-reset>Use the standard text</button>
+                )}
+                {t.kind === "custom" && (
+                  <button type="button" class="btn btn-outline-danger" data-template-remove data-name={t.label}>Remove…</button>
+                )}
+              </div>
+              <p role="status" class="form-error" data-template-status></p>
+            </form>
+          </details>
+        )}
+      </section>
+    ))}
+
+    {canEdit && (
+      <section class="template template--new" id="template-new" aria-labelledby="template-new-h">
+        <h2 id="template-new-h">Add a template</h2>
+        <p class="meta">For another kind of meeting this circle holds, for example a retreat or a planning session.</p>
+        <form class="template-form" data-template-create>
+          <label>Name <input name="name" required maxlength="80" placeholder="e.g. Retreat" /></label>
+          <RichTextEditor name="html" label="Template" value="<h3>Check-in</h3><p></p><h3>Notes</h3><p></p>" />
+          <div class="resource-page__actions">
+            <button type="submit" class="btn btn--primary">Add template</button>
+          </div>
+          <p role="status" class="form-error" data-template-status></p>
+        </form>
+      </section>
+    )}
+  </article>
+</Base>
+
+<style>
+  .templates-toc ul {
+    list-style: none;
+    padding: 0;
+    margin: var(--space-4) 0 var(--space-6);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .templates-toc a {
+    display: inline-block;
+    padding: 0.2rem 0.7rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: 999px;
+    font-size: var(--text-sm);
+  }
+
+  .template {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-5);
+    margin-bottom: var(--space-5);
+    scroll-margin-top: var(--space-4);
+  }
+
+  .template__head {
+    display: grid;
+    gap: var(--space-1);
+    margin-bottom: var(--space-3);
+  }
+
+  .template__head h2 {
+    margin: 0;
+  }
+
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .template__body {
+    padding: var(--space-3) var(--space-4);
+    background: var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .template__body :global(h3) {
+    font-size: var(--text-md);
+    margin: var(--space-3) 0 var(--space-1);
+  }
+
+  .template__body :global(h3:first-child) {
+    margin-top: 0;
+  }
+
+  .template-form {
+    display: grid;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+
+  .template-form label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .template-form input {
+    font: inherit;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+</style>
+
+<script>
+  const page = document.querySelector<HTMLElement>(".templates-page");
+  const slug = page?.dataset.slug ?? "";
+
+  async function send(body: Record<string, unknown>, status: HTMLElement | null, anchor?: string) {
+    if (status) status.textContent = "Saving…";
+    const res = await fetch("/api/circles/meeting-templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, ...body }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const target = anchor ?? (data.id ? `template-${data.id}` : "");
+      location.href = `${location.pathname}?saved=${Date.now()}${target ? `#${target}` : ""}`;
+      return;
+    }
+    if (status) status.textContent = data.error ?? "Something went wrong.";
+  }
+
+  document.querySelectorAll<HTMLFormElement>("[data-template-form]").forEach((form) => {
+    const status = form.querySelector<HTMLElement>("[data-template-status]");
+    const kind = form.dataset.kind ?? "";
+    const id = form.dataset.id ? Number(form.dataset.id) : null;
+    const anchor = kind === "custom" ? `template-${id}` : `template-${kind}`;
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const fields = new FormData(form);
+      send({ action: "save", kind, id, name: fields.get("name"), html: fields.get("html") }, status, anchor);
+    });
+    form.querySelector("[data-template-reset]")?.addEventListener("click", () => {
+      send({ action: "save", kind, html: "" }, status, anchor);
+    });
+    form.querySelector<HTMLButtonElement>("[data-template-remove]")?.addEventListener("click", (event) => {
+      const name = (event.currentTarget as HTMLButtonElement).dataset.name;
+      if (!confirm(`Remove the “${name}” template? Notes already made from it stay as they are.`)) return;
+      send({ action: "remove", id }, status, "");
+    });
+  });
+
+  const createForm = document.querySelector<HTMLFormElement>("[data-template-create]");
+  createForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const fields = new FormData(createForm);
+    send(
+      { action: "create", name: fields.get("name"), html: fields.get("html") },
+      createForm.querySelector("[data-template-status]"),
+    );
+  });
+</script>

@@ -1,10 +1,13 @@
 ---
+import { markOnboardingStep } from "../../../lib/db";
 import Base from "../../../layouts/Base.astro";
 import { currentUser } from "../../../lib/auth";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
+// 14.1: "Read the joining guide" on the Getting started checklist.
+await markOnboardingStep(user.id, "guide");
 ---
 <Base title="How to join a circle" active="commons" user={user}>
   <p class="crumbs"><a href="/stewards/commons">Knowledge Commons</a> / How to join a circle</p>

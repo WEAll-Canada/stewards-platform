@@ -1,8 +1,9 @@
 ---
 import type { StewardUser } from "../lib/db";
-import { listUserCircles, recordPageView } from "../lib/db";
+import { countUnreadMessageThreads, getNotificationSummary, listUserCircles, recordPageView } from "../lib/db";
 import "../styles/tokens.css";
 import "../styles/popup.css";
+import ProfilePopup from "../components/ProfilePopup.astro";
 import SiteHeader from "../components/SiteHeader.astro";
 
 interface Props {
@@ -16,6 +17,10 @@ const { title, active, showHeader = true, user = null } = Astro.props;
 const fullTitle = title.includes("WeAll") ? title : `${title} · WeAll Canada Stewards`;
 const userCircles =
   user?.status === "active" ? await listUserCircles(user.id) : [];
+// 5.10: the bell's notices (adds reminders that are now due).
+const notifications = user?.status === "active" ? await getNotificationSummary(user.id) : null;
+// 9.5: unread conversations, shown as a badge on Connect → Messages.
+const unreadMessages = user?.status === "active" ? await countUnreadMessageThreads(user.id) : 0;
 
 // Festival-style page views: steward routes only; admin traffic excluded inside recordPageView.
 if (user?.status === "active") {
@@ -43,10 +48,12 @@ if (user?.status === "active") {
     <title>{fullTitle}</title>
   </head>
   <body>
-    {showHeader && <SiteHeader active={active} user={user} userCircles={userCircles} />}
+    {showHeader && <SiteHeader active={active} user={user} userCircles={userCircles} notifications={notifications} unreadMessages={unreadMessages} />}
     <main>
       <slot />
     </main>
+    {/* 9.4: one profile pop-up (with its message box) on every signed-in page. */}
+    {user?.status === "active" && <ProfilePopup />}
   </body>
 </html>
 

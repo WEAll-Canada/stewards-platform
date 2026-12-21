@@ -17,6 +17,9 @@ const circles = await listCommonsCircles(user.id, isAdmin);
 const requested = Astro.url.searchParams.get("circle") ?? "";
 const circle = circles.find((c) => c.slug === requested) ?? circles[0] ?? null;
 const canReview = !!circle && (circle.role === "lead" || isAdmin);
+// Every steward has Central Circle's tab (Q6.6); outside Central they see only shared items.
+const memberView = !!circle && (!!circle.role || isAdmin);
+const folderId = Number(Astro.url.searchParams.get("folder")) || null;
 ---
 <Base title="Knowledge Commons" active="commons" user={user}>
   <header class="commons-head">
@@ -48,6 +51,11 @@ const canReview = !!circle && (circle.role === "lead" || isAdmin);
           <span>Search</span>
         </button>
       )}
+      {/* Roadmap Q14.5: the FAQ stays its own page, linked from the Commons. */}
+      <a class="tool-btn tip tip--end" href="/stewards/faq" data-tip="Common questions about the platform (stewards can suggest edits)" data-commons-faq>
+        <CommonsIcon name="list" size={18} />
+        <span>FAQ</span>
+      </a>
       <a
         class="tool-btn tip tip--end"
         href={PUBLIC_RESOURCES_URL}
@@ -69,6 +77,6 @@ const canReview = !!circle && (circle.role === "lead" || isAdmin);
       <p><a class="btn btn--primary" href="/stewards/circles">See circles</a> <a class="btn btn--quiet" href="/stewards/commons/how-to-join">How to join a circle</a></p>
     </section>
   ) : (
-    <CircleResources circle={circle} userId={user.id} canReview={canReview} />
+    <CircleResources circle={circle} userId={user.id} canReview={canReview} memberView={memberView} folderId={folderId} />
   )}
 </Base>

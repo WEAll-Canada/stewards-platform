@@ -1,0 +1,73 @@
+---
+// Public page for a Commons resource marked Public (Roadmap 6.2, Q6.3). Anyone with the link can
+// read it, signed in or not. Anything that isn't Public (or isn't approved) is "Not found".
+// The public website can list these later from /api/commons/public.
+import Base from "../../layouts/Base.astro";
+import CommonsIcon from "../../components/CommonsIcon.astro";
+import { currentUser } from "../../lib/auth";
+import { formatBytes, parseTags, resourceType, uploadTypeFor } from "../../lib/commons";
+import { getCommonsResource } from "../../lib/db";
+import "../../styles/commons.css";
+
+const id = Number(Astro.params.id);
+const r = Number.isInteger(id) && id > 0 ? await getCommonsResource(id) : null;
+if (!r || r.visibility !== "public" || r.status !== "approved" || r.is_folder) {
+  return new Response("Not found", { status: 404 });
+}
+const user = await currentUser(Astro.request);
+const type = resourceType(r);
+const fileType = r.file_name ? uploadTypeFor(r.file_name) : null;
+const fileHref = `/api/commons/file/${r.id}`;
+const tags = parseTags(r.tags);
+const fmt = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
+---
+<Base title={r.title} user={user}>
+  <article class="resource-page resource-page--public">
+    <p class="resource-page__trail">
+      <CommonsIcon name="globe" size={14} /> Public resource from the {r.circle_name} circle · WEAll Canada Stewards
+    </p>
+    <h1><span class="resource-page__type" aria-hidden="true"><CommonsIcon name={type.icon} size={26} /></span> {r.title}</h1>
+    <div class="resource-page__meta">
+      <span class="badge"><CommonsIcon name={type.icon} size={14} /> {type.label}</span>
+      <span>Updated {fmt(r.updated_at)}</span>
+    </div>
+
+    {r.summary && <p class="lede">{r.summary}</p>}
+
+    {r.kind === "link" && (
+      <p class="resource-page__actions">
+        <a class="btn btn--primary" href={r.url} target="_blank" rel="noopener noreferrer">
+          Open <CommonsIcon name="external" size={16} /><span class="sr-only"> (opens in a new tab)</span>
+        </a>
+      </p>
+    )}
+
+    {r.file_name && (
+      <div class="resource-page__file">
+        <p class="resource-page__filename"><CommonsIcon name={type.icon} size={18} /> <strong>{r.file_name}</strong> <span>· {fileType?.label ?? "File"} · {formatBytes(r.file_size ?? 0)}</span></p>
+        <p class="resource-page__actions">
+          {fileType?.inline && (
+            <a class="btn btn--primary" href={fileHref} target="_blank" rel="noopener noreferrer">
+              Open file <CommonsIcon name="external" size={16} /><span class="sr-only"> (opens in a new tab)</span>
+            </a>
+          )}
+          <a class:list={["btn", fileType?.inline ? "btn--quiet" : "btn--primary"]} href={`${fileHref}?download=1`} download={r.file_name}>
+            <CommonsIcon name="download" size={16} /> Download
+          </a>
+        </p>
+      </div>
+    )}
+
+    {r.body && !r.file_name && <div class="resource-page__body">{r.body}</div>}
+
+    {tags.length > 0 && (
+      <ul class="resource-page__tags resource-page__tags--plain" aria-label="Tags">
+        {tags.map((t) => <li>◆ {t}</li>)}
+      </ul>
+    )}
+
+    {user?.status === "active" && (
+      <p class="hint"><a href={`/stewards/commons/${r.id}`}>Open it in the Commons →</a></p>
+    )}
+  </article>
+</Base>

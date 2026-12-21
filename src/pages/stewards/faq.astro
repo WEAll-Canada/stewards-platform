@@ -1,30 +1,103 @@
 ---
 import Base from "../../layouts/Base.astro";
 import { currentUser, hasRole } from "../../lib/auth";
-import { listFaqs } from "../../lib/db";
+import PersonName from "../../components/PersonName.astro";
+import { listFaqs, listPendingFaqSuggestions } from "../../lib/db";
 
 const user = await currentUser(Astro.request);
 const faqs = await listFaqs();
-const isAdmin = user && hasRole(user, "admin");
+const isAdmin = Boolean(user && hasRole(user, "admin"));
 const canAsk = user && user.status === "active";
+// 14.2 (Q14.1): waiting suggestions. Admins see all of them; stewards see their own.
+const suggestions = canAsk ? await listPendingFaqSuggestions({ id: user!.id, isAdmin }) : [];
+const mineByFaq = new Map(suggestions.filter((s) => s.suggested_by === user?.id).map((s) => [s.faq_id, s]));
+const waitingByFaq = new Map<number, number>();
+for (const s of suggestions) waitingByFaq.set(s.faq_id, (waitingByFaq.get(s.faq_id) ?? 0) + 1);
+const fmtDate = (iso: string) => iso.slice(0, 10);
 ---
 <Base title="FAQ" active="faq" user={user}>
   <h1>FAQ</h1>
   <p class="lede">Common questions about the Stewards Platform. Ask one below if yours is missing.</p>
 
+  {isAdmin && suggestions.length > 0 && (
+    <section class="faq-suggestions" id="suggestions" aria-labelledby="faq-suggestions-heading">
+      <h2 id="faq-suggestions-heading">Suggested edits waiting for approval ({suggestions.length})</h2>
+      <ul>
+        {suggestions.map((s) => (
+          <li class="faq-suggestion" data-faq-suggestion={s.id}>
+            <p class="faq-suggestion__q"><a href={`#faq-${s.faq_id}`}>{s.question}</a></p>
+            <p class="faq-suggestion__by">
+              Suggested by <PersonName id={s.suggested_by} name={s.suggested_by_name} /> on {fmtDate(s.created_at)}
+            </p>
+            <div class="faq-compare">
+              <div>
+                <h3>Current answer</h3>
+                <p>{s.current_answer.trim() || <em>No answer yet</em>}</p>
+              </div>
+              <div>
+                <h3>Suggested answer</h3>
+                <p data-suggested-answer>{s.answer}</p>
+              </div>
+            </div>
+            {s.note && <p class="faq-suggestion__note"><strong>Why:</strong> {s.note}</p>}
+            <div class="faq-actions">
+              <button type="button" class="btn btn--primary" data-faq-review="approve" data-id={s.id}>Approve</button>
+              <button type="button" class="btn btn--quiet" data-faq-review="decline" data-id={s.id}>Decline</button>
+              <span class="faq-status" role="status"></span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
   <div class="faq-list">
     {faqs.map((f) => {
       const unanswered = !f.answer.trim();
+      const mine = mineByFaq.get(f.id);
+      const waiting = waitingByFaq.get(f.id) ?? 0;
+      const editLabel = isAdmin ? (unanswered ? "Answer this" : "Edit answer") : unanswered ? "Suggest an answer" : "Suggest an edit";
       return (
-        <details open={unanswered && !!isAdmin}>
+        <details open={(unanswered && isAdmin) || Boolean(mine)} id={`faq-${f.id}`} data-faq={f.id}>
           <summary>
             {f.question}
             {unanswered && <span class="faq-flag">Needs an answer</span>}
+            {isAdmin && waiting > 0 && <span class="faq-flag faq-flag--edit">{waiting === 1 ? "1 suggested edit" : `${waiting} suggested edits`}</span>}
           </summary>
           {unanswered ? (
             <p class="note">Flagged for admins — no answer yet.</p>
           ) : (
-            <p>{f.answer}</p>
+            <p class="faq-answer">{f.answer}</p>
+          )}
+          {mine && (
+            <p class="faq-mine" data-faq-mine>
+              Your suggested answer is waiting for an admin to approve it. You can change it below.
+            </p>
+          )}
+          {canAsk && (
+            <div class="faq-edit">
+              <button type="button" class="faq-edit__open" data-faq-edit-open>{mine ? "Change my suggestion" : editLabel}</button>
+              <form class="faq-edit__form stack" data-faq-edit-form data-faq-id={f.id} hidden>
+                <label>
+                  {isAdmin ? "Answer" : "Your suggested answer"}
+                  <textarea name="answer" rows="5" maxlength="4000" required>{mine ? mine.answer : f.answer}</textarea>
+                </label>
+                {!isAdmin && (
+                  <label>
+                    What changed? <span class="optional">(optional, helps the admin)</span>
+                    <input name="note" maxlength="500" value={mine?.note ?? ""} />
+                  </label>
+                )}
+                <p class="faq-edit__help">
+                  {isAdmin ? "Your change goes live straight away." : "An admin checks suggestions before they go live. The current answer stays up until then."}
+                </p>
+                <div class="faq-actions">
+                  <button class="btn btn--primary" type="submit">{isAdmin ? "Save answer" : "Send suggestion"}</button>
+                  <button class="btn btn--quiet" type="button" data-faq-edit-cancel>Cancel</button>
+                  <span class="faq-status" role="status"></span>
+                </div>
+              </form>
+            </div>
           )}
         </details>
       );
@@ -55,7 +128,183 @@ const canAsk = user && user.status === "active";
   )}
 </Base>
 
+<script is:inline>
+  // 14.2: suggest / edit answers and review suggestions. Inline so the buttons work as soon as
+  // they're on the page (no waiting for the bundled script).
+  (() => {
+    const post = async (payload) => {
+      const res = await fetch("/api/faq", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      let data = {};
+      try { data = await res.json(); } catch {}
+      return { ok: res.ok, data };
+    };
+    document.addEventListener("click", async (event) => {
+      const t = event.target instanceof Element ? event.target : null;
+      if (!t) return;
+      const open = t.closest("[data-faq-edit-open]");
+      if (open) {
+        const form = open.parentElement.querySelector("[data-faq-edit-form]");
+        form.hidden = false;
+        open.hidden = true;
+        form.querySelector("textarea").focus();
+        return;
+      }
+      const cancel = t.closest("[data-faq-edit-cancel]");
+      if (cancel) {
+        const form = cancel.closest("[data-faq-edit-form]");
+        form.hidden = true;
+        form.parentElement.querySelector("[data-faq-edit-open]").hidden = false;
+        return;
+      }
+      const review = t.closest("[data-faq-review]");
+      if (review) {
+        const row = review.closest("[data-faq-suggestion]");
+        const status = row.querySelector(".faq-status");
+        row.querySelectorAll("button").forEach((b) => (b.disabled = true));
+        status.textContent = "Saving…";
+        const { ok, data } = await post({
+          action: "review",
+          suggestionId: Number(review.getAttribute("data-id")),
+          decision: review.getAttribute("data-faq-review"),
+        });
+        if (ok) { location.reload(); return; }
+        status.textContent = data.error || "Something went wrong.";
+        row.querySelectorAll("button").forEach((b) => (b.disabled = false));
+      }
+    });
+    document.addEventListener("submit", async (event) => {
+      const form = event.target instanceof Element ? event.target.closest("[data-faq-edit-form]") : null;
+      if (!form) return;
+      event.preventDefault();
+      const status = form.querySelector(".faq-status");
+      const fields = new FormData(form);
+      status.textContent = "Saving…";
+      const { ok, data } = await post({
+        action: "suggest",
+        faqId: Number(form.getAttribute("data-faq-id")),
+        answer: fields.get("answer"),
+        note: fields.get("note") || "",
+      });
+      if (ok) { location.reload(); return; }
+      status.textContent = data.error || "Something went wrong.";
+    });
+  })();
+</script>
+
 <style>
+  .faq-suggestions {
+    margin-top: var(--space-6);
+    padding: var(--space-4) var(--space-5);
+    border: 2px solid var(--color-ink);
+    border-radius: var(--radius-md);
+  }
+
+  .faq-suggestions > ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-5);
+  }
+
+  .faq-suggestion + .faq-suggestion {
+    border-top: 1px solid var(--color-surface-subtle);
+    padding-top: var(--space-5);
+  }
+
+  .faq-suggestion p {
+    margin: 0 0 var(--space-2);
+  }
+
+  .faq-suggestion__q {
+    font-weight: 700;
+  }
+
+  .faq-suggestion__by,
+  .faq-suggestion__note,
+  .faq-edit__help {
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .faq-compare {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--space-3);
+    margin: var(--space-2) 0;
+  }
+
+  .faq-compare > div {
+    background: var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
+  }
+
+  .faq-compare h3 {
+    font-size: var(--text-sm);
+    margin: 0 0 var(--space-1);
+  }
+
+  .faq-compare p {
+    white-space: pre-line;
+  }
+
+  .faq-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+  }
+
+  .faq-status {
+    font-size: var(--text-sm);
+  }
+
+  .faq-answer {
+    white-space: pre-line;
+  }
+
+  .faq-mine {
+    font-size: var(--text-sm);
+    background: var(--color-surface-subtle);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+  }
+
+  .faq-edit {
+    margin-top: var(--space-2);
+  }
+
+  .faq-edit__form {
+    max-width: 36rem;
+    margin-top: var(--space-2);
+  }
+
+  .faq-edit__form[hidden],
+  .faq-edit__open[hidden] {
+    display: none;
+  }
+
+  .faq-edit__open {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .faq-flag--edit {
+    background: var(--color-cyan);
+  }
+
   .faq-list {
     display: grid;
     gap: var(--space-3);

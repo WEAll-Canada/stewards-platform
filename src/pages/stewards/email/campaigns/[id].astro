@@ -1,11 +1,12 @@
 ---
 import Base from "../../../../layouts/Base.astro";
-import { currentUser, hasRole } from "../../../../lib/auth";
-import { getCampaign, listCampaignRecipients } from "../../../../lib/db";
+import { canUseEmail, currentUser, hasRole } from "../../../../lib/auth";
+import { getCampaign, listCampaignRecipients, listCircles } from "../../../../lib/db";
+import { describeSegment } from "../../../../lib/email-segments";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
-if (!hasRole(user, "admin") && !hasRole(user, "circle_lead")) {
+if (!(await canUseEmail(user))) {
   return Astro.redirect("/stewards/dashboard");
 }
 
@@ -15,6 +16,7 @@ if (!campaign) return Astro.redirect("/stewards/email?tab=campaigns");
 if (campaign.status === "draft") return Astro.redirect(`/stewards/email/campaigns?draft=${campaign.id}`);
 
 const recipients = await listCampaignRecipients(campaign.id);
+const circleNames = new Map((await listCircles()).map((c) => [String(c.id), c.name]));
 let stats: Record<string, number> = {};
 try {
   stats = JSON.parse(campaign.stats_json || "{}");
@@ -30,7 +32,7 @@ try {
   <dl class="meta-grid">
     <div><dt>Status</dt><dd>{campaign.status}</dd></div>
     <div><dt>Type</dt><dd>{campaign.campaign_type}</dd></div>
-    <div><dt>Segment</dt><dd>{campaign.segment}</dd></div>
+    <div><dt>Audience</dt><dd>{describeSegment(campaign.segment, circleNames)}</dd></div>
     <div><dt>Recipients</dt><dd>{campaign.recipient_count}</dd></div>
     <div><dt>Sent</dt><dd>{campaign.sent_at?.slice(0, 16).replace("T", " ") ?? "—"}</dd></div>
   </dl>

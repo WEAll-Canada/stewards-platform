@@ -1,9 +1,19 @@
 ---
+import PersonName from "../../components/PersonName.astro";
 import ConnectSubnav from "../../components/ConnectSubnav.astro";
 import StewardAvatar from "../../components/StewardAvatar.astro";
 import Base from "../../layouts/Base.astro";
+import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser } from "../../lib/auth";
-import { getOrCreateDmThread, getUserById, listStewardMessages, listStewardThreads } from "../../lib/db";
+import {
+  getOrCreateDmThread,
+  getUserById,
+  listMessageableStewards,
+  listStewardMessages,
+  listStewardThreads,
+  markStewardThreadRead,
+  userCanMessage,
+} from "../../lib/db";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -21,12 +31,55 @@ if (Number.isFinite(withId) && withId > 0 && withId !== user.id) {
 const threads = await listStewardThreads(user.id);
 const selectedId = Number(Astro.url.searchParams.get("thread") || threads[0]?.id || 0);
 const selected = threads.find((t) => t.id === selectedId) ?? null;
-const messages = selectedId ? await listStewardMessages(selectedId, user.id) : [];
+const messages = selected ? await listStewardMessages(selectedId, user.id) : [];
+// 9.5: opening a conversation marks it read (and clears its bell notice).
+if (selected) {
+  await markStewardThreadRead(selected.id, user.id);
+  selected.unread = 0;
+}
+
+// 9.3: "New message" picker. Picking someone you already talk to opens that conversation.
+const canMessage = await userCanMessage(user.id);
+const threadWith = new Map(threads.filter((t) => t.other_id).map((t) => [t.other_id!, t.id]));
+const catalog = canMessage
+  ? (await listMessageableStewards(user.id)).map((s) => ({
+      id: s.id,
+      name: s.name,
+      avatar: resolveAvatarSrc(s.avatar_url, s.name),
+      thread: threadWith.get(s.id) ?? null,
+    }))
+  : [];
+const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
 ---
 <Base title="Connect · Messages" active="connect" user={user}>
   <h1>Connect</h1>
-  <p class="lede">Direct messages with other stewards. Start one from the directory.</p>
+  <p class="lede">Direct messages with other stewards.</p>
   <ConnectSubnav active="messages" />
+
+  <div class="msg-toolbar">
+    {canMessage ? (
+      <button class="btn btn--primary" type="button" data-new-message>+ New message</button>
+    ) : (
+      <p class="note">
+        Messaging is turned off in your <a href="/stewards/profile?tab=settings">Settings</a>. Turn on “Allow messages
+        from other stewards” to start a conversation.
+      </p>
+    )}
+  </div>
+
+  <dialog class="popup popup--small new-message" data-new-message-dialog aria-labelledby="new-message-title">
+    <h2 id="new-message-title">New message</h2>
+    <label>
+      To
+      <input type="search" data-nm-search placeholder="Search stewards by name…" autocomplete="off" />
+    </label>
+    <ul class="new-message__results" data-nm-results role="listbox" aria-label="Stewards"></ul>
+    <p class="note" data-nm-empty hidden>No steward by that name accepts messages.</p>
+    <div class="new-message__actions">
+      <button class="btn btn--quiet" type="button" data-nm-close>Cancel</button>
+    </div>
+    <script type="application/json" data-nm-catalog set:html={catalogJson}></script>
+  </dialog>
 
   <div class="msg-layout">
     <aside class="thread-list">
@@ -38,10 +91,15 @@ const messages = selectedId ? await listStewardMessages(selectedId, user.id) : [
             <li>
               <a class:list={{ "is-active": t.id === selectedId }} href={`/stewards/messages?thread=${t.id}`}>
                 <StewardAvatar name={t.other_name} avatarUrl={t.other_avatar} />
-                <span>
+                <span class="thread-list__text">
                   <strong>{t.other_name}</strong>
                   <div class="meta">{t.preview.slice(0, 80)}</div>
                 </span>
+                {t.unread > 0 && (
+                  <span class="unread-dot" data-unread title={`${t.unread} unread`}>
+                    <span class="visually-hidden">{t.unread} unread</span>
+                  </span>
+                )}
               </a>
             </li>
           ))}
@@ -53,14 +111,14 @@ const messages = selectedId ? await listStewardMessages(selectedId, user.id) : [
       {selectedId && selected ? (
         <>
           <header class="thread-pane__header">
-            <StewardAvatar name={selected.other_name} avatarUrl={selected.other_avatar} size="md" />
-            <h2>{selected.other_name}</h2>
+            <StewardAvatar name={selected.other_name} avatarUrl={selected.other_avatar} size="md" profileId={selected.other_id} />
+            <h2><PersonName id={selected.other_id} name={selected.other_name} nameOnly /></h2>
           </header>
           <div class="message-log">
             {messages.map((m) => (
               <div class:list={["bubble", { mine: m.from_user_id === user.id }]}>
                 <div class="bubble__who">
-                  <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} />
+                  <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} profileId={m.from_user_id} />
                   <div class="meta">{m.display_name} · {m.created_at.slice(0, 16).replace("T", " ")}</div>
                 </div>
                 <p>{m.body}</p>
@@ -77,13 +135,98 @@ const messages = selectedId ? await listStewardMessages(selectedId, user.id) : [
           </form>
         </>
       ) : (
-        <p class="note">Pick a conversation or message someone from the directory.</p>
+        <p class="note">Pick a conversation, or start one with “+ New message”.</p>
       )}
     </section>
   </div>
 </Base>
 
 <style>
+  .msg-toolbar {
+    margin-top: var(--space-4);
+  }
+
+  .new-message label {
+    display: grid;
+    gap: var(--space-1);
+    font-weight: 700;
+    font-size: var(--text-sm);
+  }
+
+  .new-message input {
+    font: inherit;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .new-message__results {
+    list-style: none;
+    margin: var(--space-3) 0;
+    padding: 0;
+    max-height: 18rem;
+    overflow-y: auto;
+  }
+
+  .new-message__results :global(button) {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    padding: var(--space-2);
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .new-message__results :global(button:hover),
+  .new-message__results :global(button:focus-visible) {
+    background: var(--color-surface-subtle);
+  }
+
+  .new-message__results :global(img) {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .new-message__results :global(.nm-hint) {
+    margin-left: auto;
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .new-message__actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .thread-list__text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .unread-dot {
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--color-hot);
+    flex-shrink: 0;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
   .msg-layout {
     display: grid;
     grid-template-columns: minmax(12rem, 18rem) 1fr;
@@ -163,6 +306,64 @@ const messages = selectedId ? await listStewardMessages(selectedId, user.id) : [
 </style>
 
 <script>
+  // 9.3: "New message" — search any steward who accepts messages.
+  type Pick = { id: number; name: string; avatar: string; thread: number | null };
+  const nmDialog = document.querySelector<HTMLDialogElement>("[data-new-message-dialog]");
+  const nmButton = document.querySelector<HTMLButtonElement>("[data-new-message]");
+  if (nmDialog && nmButton) {
+    const catalog: Pick[] = JSON.parse(nmDialog.querySelector("[data-nm-catalog]")?.textContent || "[]");
+    const search = nmDialog.querySelector<HTMLInputElement>("[data-nm-search]")!;
+    const results = nmDialog.querySelector<HTMLUListElement>("[data-nm-results]")!;
+    const empty = nmDialog.querySelector<HTMLElement>("[data-nm-empty]")!;
+
+    const render = () => {
+      const q = search.value.trim().toLowerCase();
+      const hits = catalog.filter((p) => !q || p.name.toLowerCase().includes(q)).slice(0, 30);
+      results.replaceChildren(
+        ...hits.map((p) => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.pickId = String(p.id);
+          const img = document.createElement("img");
+          img.src = p.avatar;
+          img.alt = "";
+          const name = document.createElement("span");
+          name.textContent = p.name;
+          btn.append(img, name);
+          if (p.thread) {
+            const hint = document.createElement("span");
+            hint.className = "nm-hint";
+            hint.textContent = "Open conversation";
+            btn.append(hint);
+          }
+          btn.addEventListener("click", () => {
+            if (p.thread) {
+              location.href = `/stewards/messages?thread=${p.thread}`;
+              return;
+            }
+            nmDialog.close();
+            document.dispatchEvent(
+              new CustomEvent("message-popup:open", { detail: { id: p.id, name: p.name, avatarSrc: p.avatar } }),
+            );
+          });
+          li.append(btn);
+          return li;
+        }),
+      );
+      empty.hidden = hits.length > 0;
+    };
+
+    nmButton.addEventListener("click", () => {
+      search.value = "";
+      render();
+      nmDialog.showModal();
+      search.focus();
+    });
+    search.addEventListener("input", render);
+    nmDialog.querySelector("[data-nm-close]")?.addEventListener("click", () => nmDialog.close());
+  }
+
   const form = document.querySelector<HTMLFormElement>("#msg-form");
   const status = document.querySelector<HTMLParagraphElement>("#msg-status");
   form?.addEventListener("submit", async (event) => {

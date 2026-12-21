@@ -6,6 +6,7 @@ import {
   findUserByEmail,
   getSessionUser,
   type StewardUser,
+  userHoldsAnyNamedRole,
 } from "./db";
 
 const COOKIE = "steward_session";
@@ -117,6 +118,16 @@ export async function requireUser(request: Request): Promise<StewardUser | Respo
 
 export function hasRole(user: StewardUser, role: string): boolean {
   return user.roles.includes(role);
+}
+
+/**
+ * Email inbox access: admins, plus anyone holding a named role (Leader, Delegate, Facilitator,
+ * Secretary) in any circle (Roadmap 2.7, Q0.2). The older "Circle lead" site role no longer counts.
+ */
+export async function canUseEmail(user: StewardUser | null): Promise<boolean> {
+  if (!user || user.status !== "active") return false;
+  if (hasRole(user, "admin")) return true;
+  return userHoldsAnyNamedRole(user.id);
 }
 
 export async function authenticateEmailPassword(

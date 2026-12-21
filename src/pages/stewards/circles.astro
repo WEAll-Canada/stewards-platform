@@ -1,4 +1,5 @@
 ---
+import { markOnboardingStep } from "../../lib/db";
 import Base from "../../layouts/Base.astro";
 import CirclesSubnav from "../../components/CirclesSubnav.astro";
 import WeAllCircle from "../../components/WeAllCircle.astro";
@@ -7,18 +8,26 @@ import StewardLeadPicker from "../../components/StewardLeadPicker.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser, hasRole } from "../../lib/auth";
 import { getAvailableCircleColors, getCircleColor } from "../../lib/circle-colors";
+import { formatEventWhen } from "../../lib/events";
+import { profilePopupData, profilePopupJson, roleText } from "../../lib/profile-popup";
 import {
   getCircleMapGraph,
   listActiveStewardsSimple,
+  listCircleCardMembers,
   listCirclesForUser,
+  listCirclesWaitingForApproval,
+  listNextOpenEventByCircle,
   listPendingCircleInvitationsForUser,
   listPendingCircleSetupsForUser,
+  listProfileCards,
   listUserCircles,
 } from "../../lib/db";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
+// 14.1: "Explore the circles" on the Getting started checklist.
+await markOnboardingStep(user.id, "circles");
 
 const isAdmin = hasRole(user, "admin");
 const circles = await listCirclesForUser(user.id);
@@ -27,6 +36,22 @@ const pendingSetups = await listPendingCircleSetupsForUser(user.id);
 const pendingInvites = await listPendingCircleInvitationsForUser(user.id);
 const allStewards = isAdmin ? await listActiveStewardsSimple() : [];
 const graph = await getCircleMapGraph();
+const nextOpenEvents = await listNextOpenEventByCircle();
+// New circles whose first Purpose/Aim & Domain wait for the parent circle's approval (Roadmap Q4.3).
+const waitingForApproval = await listCirclesWaitingForApproval();
+const centralCircle = circles.find((c) => c.slug === "central");
+
+// Member photo row on each card (Roadmap 3.1; Q3.4: up to 8 photos, then "+N").
+const MAX_FACES = 8;
+const cardMembers = await listCircleCardMembers();
+const profileCards = await listProfileCards([...cardMembers.values()].flat().map((m) => m.user_id));
+const facesFor = (circleId: number) =>
+  (cardMembers.get(circleId) ?? []).flatMap((m) => {
+    const card = profileCards.get(m.user_id);
+    if (!card) return [];
+    const role = roleText(m.roles, m.via);
+    return [{ card, role, popup: profilePopupJson(profilePopupData(card, role, user.id)) }];
+  });
 
 const availableColors = getAvailableCircleColors(circles.map((c) => c.color_token));
 
@@ -71,11 +96,16 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       <p class="lede">
         Working groups of the alliance. Browse the list, then scroll to the map to see who sits where —
         and how people bridge circles.{" "}
-        <a href="/stewards/circles/sociocracy">How sociocracy works at WEAll</a>
+        <a href="/stewards/circles/sociocracy">How sociocracy works at WEAll Canada</a>
       </p>
     </div>
-    {isAdmin && (
+    {isAdmin ? (
       <button class="btn btn--primary" type="button" id="open-add-circle">Add a circle</button>
+    ) : (
+      <p class="start-circle-note">
+        Want to start a new circle?{" "}
+        <a href={`/stewards/circles/${centralCircle?.slug ?? "central"}`}>Contact Central Circle.</a>
+      </p>
     )}
   </div>
 
@@ -121,10 +151,48 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <div>
             <strong><a href={`/stewards/circles/${c.slug}`}>{c.name}</a></strong>
             {c.status === "dormant" && <span class="meta"> · dormant</span>}
+            {waitingForApproval.has(c.id) && (
+              <span class="waiting-tag" title="Its Purpose/Aim and Domain are waiting for the parent circle’s approval">Waiting for approval</span>
+            )}
             <div class="meta">{c.member_count} members</div>
           </div>
         </div>
         <p>{c.description}</p>
+        {(() => {
+          const faces = facesFor(c.id);
+          if (faces.length === 0) return null;
+          const extra = faces.length - MAX_FACES;
+          return (
+            <div class="face-row" role="group" aria-label={`Members of ${c.name}`}>
+              {faces.slice(0, MAX_FACES).map((f) => (
+                <button type="button" class="face" data-profile={f.popup}>
+                  <img
+                    src={resolveAvatarSrc(f.card.avatar_url, f.card.display_name)}
+                    alt=""
+                    width="36"
+                    height="36"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span class="face__tip">
+                    <strong>{f.card.display_name}</strong>
+                    <span>{f.role}</span>
+                  </span>
+                </button>
+              ))}
+              {extra > 0 && (
+                <a
+                  class="face face--more"
+                  href={`/stewards/circles/${c.slug}#members`}
+                  aria-label={`and ${extra} more: see all members`}
+                  title={`${extra} more: see all members`}
+                >
+                  +{extra}
+                </a>
+              )}
+            </div>
+          );
+        })()}
         {c.membership ? (
           <p class="note">
             You are a {c.membership} here.
@@ -141,6 +209,14 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <button class="btn btn--accent how-to-join-btn" type="button">How to join</button>
         ) : (
           <p class="note">Not open while dormant.</p>
+        )}
+        {nextOpenEvents.get(c.id) && (
+          <p class="next-meeting">
+            <span class="next-meeting__label">Next open meeting:</span>{" "}
+            <a href={`/stewards/events#event-${nextOpenEvents.get(c.id)!.id}`}>
+              {formatEventWhen(nextOpenEvents.get(c.id)!)} · {nextOpenEvents.get(c.id)!.title}
+            </a>
+          </p>
         )}
       </li>
     ))}
@@ -166,13 +242,26 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <input name="name" required maxlength="120" placeholder="e.g. Youth &amp; Future Generations" />
         </label>
         <label>
-          Short description
-          <textarea name="description" rows="2" maxlength="1000" placeholder="What is this circle’s aim?"></textarea>
+          Parent circle
+          <select name="parentId">
+            <option value="">Central Circle (default)</option>
+            {circles.filter((c) => c.slug !== "central").map((c) => (
+              <option value={c.id}>{c.name}{c.status === "dormant" ? " (dormant)" : ""}</option>
+            ))}
+          </select>
+          <span class="dialog-hint">The circle this one is part of. Its named roles approve the new circle’s Purpose/Aim and Domain.</span>
+        </label>
+        <StewardLeadPicker stewards={allStewards} />
+        <label>
+          One line purpose statement <span class="dialog-hint">(optional, shown on the circle’s card)</span>
+          <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?"></textarea>
         </label>
         <CircleColorSelect availableColors={availableColors} />
-        <StewardLeadPicker stewards={allStewards} />
+        <p class="dialog-hint">
+          The Leader then finishes setup: welcome statement, Purpose/Aim and Domain, members and roles, and any other elements.
+        </p>
         <div class="dialog-actions">
-          <button class="btn btn--primary" type="submit">Create &amp; notify steward(s)</button>
+          <button class="btn btn--primary" type="submit">Create &amp; notify the Leader</button>
           <button class="btn btn--quiet" type="button" id="add-circle-cancel">Cancel</button>
         </div>
         <p id="add-circle-status" role="status"></p>
@@ -213,6 +302,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       ))}
     </div>
   </section>
+
 
   <script id="circle-map-data" type="application/json" is:inline set:html={safePayload}></script>
 </Base>
@@ -289,6 +379,24 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     gap: var(--space-3);
   }
 
+  .waiting-tag {
+    display: inline-block;
+    margin-left: var(--space-2);
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    color: var(--color-ink-soft);
+    font-size: var(--text-xs, 0.75rem);
+    font-weight: 600;
+  }
+
+  .dialog-hint {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: 400;
+    color: var(--color-muted);
+  }
+
   .dialog-form > label {
     display: grid;
     gap: var(--space-1);
@@ -325,6 +433,100 @@ const safePayload = payload.replaceAll("<", "\\u003c");
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-md);
     padding: var(--space-4);
+  }
+
+  .start-circle-note {
+    margin: 0;
+    max-width: 18rem;
+    color: var(--color-ink-soft);
+  }
+
+  .next-meeting {
+    margin: var(--space-3) 0 0;
+    font-size: var(--text-sm);
+  }
+
+  .next-meeting__label {
+    font-weight: 600;
+  }
+
+  .face-row {
+    margin: 0 0 var(--space-3);
+    padding: 0 0 0 0.5rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .face-row > .face {
+    margin-left: -0.5rem;
+  }
+
+  .face {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    border: 2px solid var(--color-surface);
+    border-radius: 50%;
+    background: var(--color-surface-subtle);
+    cursor: pointer;
+    transition: transform 0.15s ease;
+  }
+
+  .face img {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .face:hover,
+  .face:focus-visible {
+    transform: translateY(-2px);
+    z-index: 2;
+  }
+
+  .face:focus-visible {
+    outline: 2px solid var(--color-blue);
+    outline-offset: 1px;
+  }
+
+  .face--more {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--color-ink-soft);
+    text-decoration: none;
+  }
+
+  .face__tip {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    clip-path: inset(50%);
+    width: max-content;
+    max-width: 14rem;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--color-ink);
+    color: var(--color-surface);
+    font-size: var(--text-sm);
+    line-height: 1.3;
+    text-align: left;
+    pointer-events: none;
+  }
+
+  .face__tip strong,
+  .face__tip span {
+    display: block;
+  }
+
+  .face:hover .face__tip,
+  .face:focus-visible .face__tip {
+    clip-path: none;
   }
 
   .circle-card__top {
@@ -523,6 +725,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         name: fields.get("name"),
+        parentId: fields.get("parentId") || null,
         description: fields.get("description"),
         colorToken: fields.get("colorToken"),
         leadUserIds,

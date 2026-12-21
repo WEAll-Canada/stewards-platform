@@ -82,9 +82,7 @@ export const GET: APIRoute = async ({ request }) => {
   const target =
     user.status === "applicant"
       ? "/stewards/pending"
-      : user.roles.includes("admin")
-        ? "/stewards/admin"
-        : "/stewards/dashboard";
+      : "/stewards/dashboard";
 
   return redirectWithClear(target, [session.header]);
 };

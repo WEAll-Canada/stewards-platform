@@ -1,10 +1,12 @@
 ---
+import PersonName from "../../components/PersonName.astro";
 import ConnectSubnav from "../../components/ConnectSubnav.astro";
 import StewardAvatar from "../../components/StewardAvatar.astro";
 import Base from "../../layouts/Base.astro";
 import { currentUser } from "../../lib/auth";
 import { CONNECTION_REASONS, CONNECTION_STRENGTHS, formatConnectionReasons } from "../../lib/connections";
 import {
+  getProfileBundle,
   listConnectionsFor,
   listDirectoryAffiliations,
   listDirectoryFilterOptions,
@@ -16,19 +18,46 @@ if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
 
 const params = Astro.url.searchParams;
+const SORTS = [
+  { value: "name", label: "Name A–Z" },
+  { value: "newest", label: "Newest first" },
+  { value: "region", label: "Region" },
+  { value: "shared", label: "Most shared interests" },
+] as const;
+const sortParam = params.get("sort") ?? "name";
+const sort = SORTS.some((o) => o.value === sortParam) ? sortParam : "name";
 const filters = {
   q: params.get("q") ?? "",
   region: params.get("region") ?? "",
   sector: params.get("sector") ?? "",
   interest: params.get("interest") ?? "",
 };
-const hasFilters = Boolean(filters.q || filters.region || filters.sector || filters.interest);
+const connectionsOnly = params.get("connections") === "1";
+const hasFilters = Boolean(filters.q || filters.region || filters.sector || filters.interest || connectionsOnly);
 
-const stewards = await listDirectoryStewards(filters);
-const options = await listDirectoryFilterOptions();
 const connections = await listConnectionsFor(user.id);
 const connectedIds = new Set(connections.map((c) => c.other_id));
+let stewards = await listDirectoryStewards({
+  ...filters,
+  sort: sort === "shared" ? "name" : (sort as "name" | "newest" | "region"),
+});
+if (connectionsOnly) stewards = stewards.filter((s) => connectedIds.has(s.id));
+if (sort === "shared") {
+  const mine = new Set(interestList((await getProfileBundle(user.id))?.interests ?? ""));
+  const shared = (raw: string) => interestList(raw).filter((i) => mine.has(i)).length;
+  // Stable sort keeps name order among stewards with the same count.
+  stewards = [...stewards].sort((a, b) => shared(b.interests) - shared(a.interests));
+}
+const options = await listDirectoryFilterOptions();
 const { byUser: affsByUser, byOrg: membersByOrg } = await listDirectoryAffiliations();
+
+function sortHref(value: string) {
+  const next = new URLSearchParams(params);
+  if (value === "name") next.delete("sort");
+  else next.set("sort", value);
+  const qs = next.toString();
+  return `/stewards/directory${qs ? `?${qs}` : ""}`;
+}
 
 function interestList(raw: string) {
   return (raw || "").split("|").filter(Boolean);
@@ -75,6 +104,11 @@ function interestList(raw: string) {
         ))}
       </select>
     </label>
+    <label class="check dir-filters__connections">
+      <input type="checkbox" name="connections" value="1" checked={connectionsOnly} />
+      My connections only
+    </label>
+    {sort !== "name" && <input type="hidden" name="sort" value={sort} />}
     <div class="dir-filters__actions">
       <button class="btn btn--primary" type="submit">Filter</button>
       {hasFilters && (
@@ -82,6 +116,15 @@ function interestList(raw: string) {
       )}
     </div>
   </form>
+
+  <nav class="dir-sort" aria-label="Sort stewards">
+    <span class="dir-sort__label">Sort:</span>
+    {SORTS.map((o) => (
+      <a href={sortHref(o.value)} class:list={["dir-sort__option", { "is-active": sort === o.value }]} aria-current={sort === o.value ? "true" : undefined}>
+        {o.label}
+      </a>
+    ))}
+  </nav>
 
   <p class="dir-count" aria-live="polite">
     {stewards.length === 0
@@ -109,11 +152,11 @@ function interestList(raw: string) {
           ? `Affiliated: ${orgMembers.map((m) => m.name).join(", ")}`
           : "";
         return (
-          <li class="dir-card" data-id={s.id} data-name={s.display_name || "Steward"}>
+          <li class="dir-card" id={`steward-${s.id}`} data-id={s.id} data-name={s.display_name || "Steward"}>
             <div class="dir-card__top">
-              <StewardAvatar name={s.display_name || "Steward"} avatarUrl={s.avatar_url} size="md" />
+              <StewardAvatar name={s.display_name || "Steward"} avatarUrl={s.avatar_url} size="md" profileId={s.id} />
               <div class="dir-card__identity">
-                <strong>{s.display_name || "Steward"}</strong>
+                <strong><PersonName id={s.id} name={s.display_name || "Steward"} nameOnly /></strong>
                 {s.bio ? (
                   <p class="dir-card__bio">{s.bio}</p>
                 ) : (
@@ -168,9 +211,9 @@ function interestList(raw: string) {
     <ul class="conn-list">
       {connections.map((c) => (
         <li>
-          <StewardAvatar name={c.display_name} avatarUrl={c.avatar_url} />
+          <StewardAvatar name={c.display_name} avatarUrl={c.avatar_url} profileId={c.other_id} />
           <div>
-            <strong>{c.display_name}</strong>
+            <strong><PersonName id={c.other_id} name={c.display_name} nameOnly /></strong>
             <div class="meta">
               {CONNECTION_STRENGTHS.find((s) => s.value === c.strength)?.label ?? `Strength ${c.strength}`}
               {" · "}
@@ -218,9 +261,48 @@ function interestList(raw: string) {
 </Base>
 
 <style>
+  .dir-filters__connections {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    white-space: nowrap;
+  }
+
+  .dir-sort {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .dir-sort__label {
+    color: var(--color-muted);
+  }
+
+  .dir-sort__option {
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: 999px;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .dir-sort__option.is-active {
+    background: var(--color-ink, #111);
+    border-color: var(--color-ink, #111);
+    color: white;
+  }
+
+  .dir-card:target {
+    outline: 3px solid var(--color-cyan);
+    outline-offset: 2px;
+  }
+
   .dir-filters {
     display: grid;
-    grid-template-columns: 1.4fr 1fr 1fr 1fr auto;
+    grid-template-columns: 1.4fr 1fr 1fr 1fr auto auto;
     gap: var(--space-3);
     align-items: end;
     margin: var(--space-6) 0 var(--space-4);

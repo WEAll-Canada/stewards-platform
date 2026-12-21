@@ -31,10 +31,12 @@ export const POST: APIRoute = async ({ request }) => {
   const bodyText = htmlToText(bodyHtml) || String(body.body ?? "").trim();
   const campaignType = String(body.campaignType ?? "marketing");
   const headerVariant = String(body.headerVariant ?? "weall_banner");
-  const segment = parseSegment(body.segment ?? body.segmentKind);
-  if (body.segmentKind && body.segmentValue != null) {
-    segment.value = String(body.segmentValue);
-  }
+  // Audience: { filters: [...] } (new), or the older segment / segmentKind + segmentValue.
+  const segment = Array.isArray(body.filters)
+    ? parseSegment({ filters: body.filters })
+    : body.segmentKind
+      ? parseSegment({ kind: body.segmentKind, value: body.segmentValue })
+      : parseSegment(body.segment);
   const segmentKey = serializeSegment(segment);
   const confirmCount = Number(body.confirmCount);
   const draftId = Number(body.draftId);

@@ -6,8 +6,27 @@
 import CommonsCard from "./CommonsCard.astro";
 import CommonsIcon from "./CommonsIcon.astro";
 import TagInput from "./TagInput.astro";
-import { MAX_UPLOAD_BYTES, UPLOAD_ACCEPT, circleAccentVar, formatBytes, parseTags } from "../lib/commons";
-import { ensureCoreResources, listCommonsResources } from "../lib/db";
+import {
+  MAX_UPLOAD_BYTES,
+  UPLOAD_ACCEPT,
+  VISIBILITIES,
+  circleAccentVar,
+  folderTrail,
+  formatBytes,
+  insideFolder,
+  parseTags,
+} from "../lib/commons";
+import { CENTRAL_CIRCLE_SLUG } from "../lib/circle-roles";
+import {
+  ensureCoreResources,
+  listCircleMeetingNotes,
+  listCommonsResources,
+  listMeetingTemplates,
+  listSharedCommonsResources,
+} from "../lib/db";
+import type { CommonsResourceRow } from "../lib/db";
+import { MEETING_TYPE_LABELS, NOTES_VISIBILITY_LABELS, circleTemplates } from "../lib/meeting-notes";
+import { richTextToPlain } from "../lib/rich-text";
 import "../styles/commons.css";
 
 interface Props {
@@ -16,16 +35,64 @@ interface Props {
   canReview: boolean;
   /** Show a "Resources" heading and Search button (for circle pages). */
   toolbar?: boolean;
+  /**
+   * False for stewards outside the circle: they see only its items shared with all stewards or
+   * the public, flat (no folders), and can't add anything (Roadmap 6.2, Q6.6).
+   */
+  memberView?: boolean;
+  /** The folder to show (Roadmap 6.1); null or missing = the top level. */
+  folderId?: number | null;
+  /** Link to this view's top level, e.g. /stewards/commons?circle=policy. */
+  rootHref?: string;
+  /** Added to folder links, e.g. "#resources" on circle pages. */
+  anchor?: string;
 }
 
-const { circle, userId, canReview, toolbar = false } = Astro.props;
-await ensureCoreResources(circle.id);
-const rows = await listCommonsResources(circle.id, userId, canReview);
+const {
+  circle,
+  userId,
+  canReview,
+  toolbar = false,
+  memberView = true,
+  folderId = null,
+  rootHref = `/stewards/commons?circle=${circle.slug}`,
+  anchor = "",
+} = Astro.props;
+if (memberView) await ensureCoreResources(circle.id);
+const rows = await listCommonsResources(circle.id, userId, canReview, memberView);
 const pending = rows.filter((r) => r.status === "pending");
 const resources = rows.filter((r) => r.status === "approved");
+const isCentral = circle.slug === CENTRAL_CIRCLE_SLUG;
+// Central Circle's tab also lists what other circles share with all stewards (Roadmap 6.2).
+const shared = isCentral ? await listSharedCommonsResources(circle.id) : [];
 
-// Data for search + knowledge graph (approved resources only).
-const graphData = resources.map((r) => ({
+// Folders (Roadmap 6.1, Q6.1): which one is open, and the trail down to it.
+const folderLink = (id: number) => `${rootHref}${rootHref.includes("?") ? "&" : "?"}folder=${id}${anchor}`;
+const topLink = `${rootHref}${anchor}`;
+const current = memberView && folderId ? rows.find((r) => r.id === folderId && r.is_folder) ?? null : null;
+const currentId = current?.id ?? null;
+const trail = folderTrail(rows, currentId);
+const childCount = new Map<number, number>();
+for (const r of rows) if (r.parent_id) childCount.set(r.parent_id, (childCount.get(r.parent_id) ?? 0) + 1);
+const here = (r: CommonsResourceRow) => !memberView || (r.parent_id ?? null) === currentId;
+const locationOf = (r: CommonsResourceRow) =>
+  memberView && r.parent_id ? folderTrail(rows, r.parent_id).map((f) => f.title).join(" / ") : "";
+
+// The Meeting Notes folder holds the circle's notes and shows its templates (Q4.8, Q6.4).
+const meetingNotes = resources.find((r) => r.core_key === "meeting_notes") ?? null;
+const notesIds = meetingNotes ? insideFolder(rows, meetingNotes.id) : new Set<number>();
+const showTemplates = memberView && !!meetingNotes && currentId === meetingNotes.id;
+const templates = showTemplates ? circleTemplates(await listMeetingTemplates(circle.id)) : [];
+const templatesHref = `/stewards/commons/templates/${circle.slug}`;
+// Each meeting's notes (Roadmap 7.1), newest first, filed in the Meeting Notes folder.
+const allNotes = memberView && meetingNotes ? await listCircleMeetingNotes(circle.id) : [];
+const notesList = showTemplates ? allNotes : [];
+if (meetingNotes && allNotes.length) {
+  childCount.set(meetingNotes.id, (childCount.get(meetingNotes.id) ?? 0) + allNotes.length);
+}
+
+// Data for search + knowledge graph (approved resources only; folders aren't content).
+const graphData = resources.filter((r) => !r.is_folder).map((r) => ({
   id: r.id,
   title: r.title,
   kind: r.file_name ? "file" : r.kind,
@@ -39,19 +106,32 @@ const graphJson = JSON.stringify({ circleId: circle.id, resources: graphData }).
 const tagMap = new Map<string, string>();
 for (const r of resources) for (const t of parseTags(r.tags)) if (!tagMap.has(t.toLowerCase())) tagMap.set(t.toLowerCase(), t);
 const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
+const addingTo = current ? current.title : "the top level";
 ---
-<div class:list={["commons-panel", { "commons-panel--standalone": toolbar }]} style={`--panel-accent: ${circleAccentVar(circle.color_token)}`}>
+<div
+  class:list={["commons-panel", { "commons-panel--standalone": toolbar }]}
+  style={`--panel-accent: ${circleAccentVar(circle.color_token)}`}
+  data-commons-panel
+  data-circle-slug={circle.slug}
+>
   {toolbar && (
     <div class="resources-toolbar">
       <div>
         <h2 class="resources-toolbar__title">Resources</h2>
-        <p class="resources-toolbar__hint">The same resources as this circle’s tab in the <a href={`/stewards/commons?circle=${circle.slug}`}>Commons</a>.</p>
+        <p class="resources-toolbar__hint">
+          {memberView
+            ? <>The same resources as this circle’s tab in the <a href={`/stewards/commons?circle=${circle.slug}`}>Commons</a>.</>
+            : "Resources this circle shares with all stewards. Its other resources are for its members."}
+        </p>
       </div>
       <button type="button" class="tool-btn tip tip--end" data-open-search="page" data-tip="Search resources, or update from meeting notes">
         <CommonsIcon name="search" size={18} />
         <span>Search</span>
       </button>
     </div>
+  )}
+  {!memberView && !toolbar && (
+    <p class="commons-note">You’re not a member of {circle.name}, so you see the resources it shares with all stewards, plus those other circles share.</p>
   )}
   <p class="filter-status" data-filter-status hidden>
     <span data-filter-text></span>
@@ -66,23 +146,142 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
         <span class="count" aria-label={`${pending.length} items`}>{pending.length}</span>
       </h2>
       <div class="card-grid">
-        {pending.map((r) => <CommonsCard resource={r} canReview={canReview} />)}
+        {pending.map((r) => (
+          <CommonsCard
+            resource={r}
+            canReview={canReview}
+            folderHref={r.is_folder ? folderLink(r.id) : undefined}
+            childCount={childCount.get(r.id) ?? 0}
+            location={locationOf(r)}
+            inMeetingNotes={notesIds.has(r.id)}
+          />
+        ))}
       </div>
     </section>
   )}
 
   <section aria-labelledby="resources-heading">
-    <h2 id="resources-heading" class="sr-only">{circle.name} resources</h2>
-    <div class="card-grid" data-resource-grid>
-      {resources.map((r) => <CommonsCard resource={r} />)}
-      <button type="button" class="card card--add" data-open-add>
-        <span class="card--add__icon"><CommonsIcon name="plus" size={28} /></span>
-        <span>Add resource</span>
-      </button>
+    <h2 id="resources-heading" class="sr-only">{current ? `${current.title} folder` : `${circle.name} resources`}</h2>
+    <div class="resources-bar">
+      {memberView ? (
+        <nav class="crumbs" aria-label="Folders" data-crumbs>
+          <ol>
+            <li>
+              {current ? <a href={topLink}>All resources</a> : <span aria-current="page">All resources</span>}
+            </li>
+            {trail.map((f, i) => (
+              <li>
+                <span class="crumbs__sep" aria-hidden="true">›</span>
+                {i === trail.length - 1 ? (
+                  <span aria-current="page"><CommonsIcon name="folder" size={16} /> {f.title}</span>
+                ) : (
+                  <a href={folderLink(f.id)}><CommonsIcon name="folder" size={16} /> {f.title}</a>
+                )}
+              </li>
+            ))}
+          </ol>
+          {current && <a class="crumbs__details" href={`/stewards/commons/${current.id}`}>Folder details</a>}
+        </nav>
+      ) : <span />}
+      <label class="sort-control">
+        <CommonsIcon name="sort" size={16} />
+        <span>Sort</span>
+        <select data-sort>
+          <option value="suggested">Suggested</option>
+          <option value="newest">Newest first</option>
+          <option value="name">Name (A–Z)</option>
+          <option value="type">Type</option>
+        </select>
+      </label>
     </div>
+    {current?.summary && <p class="folder-summary">{current.summary}</p>}
+    <div class="card-grid" data-resource-grid>
+      {resources.map((r) => (
+        <CommonsCard
+          resource={r}
+          canReview={canReview}
+          folderHref={r.is_folder ? folderLink(r.id) : undefined}
+          childCount={childCount.get(r.id) ?? 0}
+          location={locationOf(r)}
+          inMeetingNotes={notesIds.has(r.id)}
+          hidden={!here(r)}
+        />
+      ))}
+      {showTemplates && (
+        <article class="card card--core" data-templates-card>
+          <div class="card__preview" aria-hidden="true">
+            <p>{templates.map((t) => t.label).join(" · ")}</p>
+          </div>
+          <div class="card__foot">
+            <h3 class="card__title">
+              <span class="tip tip--start card__badge" data-tip="Standard: every circle has these.">
+                <CommonsIcon name="lock" size={16} />
+              </span>
+              <a class="card__link" href={templatesHref}>
+                Meeting notes templates
+                <span class="sr-only"> (standard, {templates.length} templates)</span>
+              </a>
+            </h3>
+            <p class="card__meta">{templates.length} templates</p>
+          </div>
+          <span class="card__corner tip tip--end" data-tip="Templates">
+            <CommonsIcon name="notes" size={18} />
+          </span>
+        </article>
+      )}
+      {notesList.map((n) => (
+        <article class="card card--core" data-meeting-notes-card={n.id}>
+          <div class="card__preview" aria-hidden="true">
+            <p>{richTextToPlain(n.body_html).slice(0, 220)}</p>
+          </div>
+          <div class="card__foot">
+            <h3 class="card__title">
+              <a class="card__link" href={`/stewards/meetings/${n.id}`}>
+                {n.meeting_date} · {n.title}
+              </a>
+            </h3>
+            <p class="card__meta">
+              {MEETING_TYPE_LABELS[n.meeting_type]} · {NOTES_VISIBILITY_LABELS[n.visibility]}
+              {n.updated_by_name ? ` · edited by ${n.updated_by_name}` : ""}
+            </p>
+          </div>
+          <span class="card__corner tip tip--end" data-tip="Meeting notes">
+            <CommonsIcon name="notes" size={18} />
+          </span>
+        </article>
+      ))}
+      {memberView && (
+        <>
+          <button type="button" class="card card--add" data-open-add data-add-card>
+            <span class="card--add__icon"><CommonsIcon name="plus" size={28} /></span>
+            <span>Add resource</span>
+          </button>
+          <button type="button" class="card card--add" data-open-folder data-add-card>
+            <span class="card--add__icon"><CommonsIcon name="folder-plus" size={28} /></span>
+            <span>New folder</span>
+          </button>
+        </>
+      )}
+    </div>
+    {!memberView && resources.length === 0 && shared.length === 0 && (
+      <p class="no-results">Nothing here is shared with all stewards yet.</p>
+    )}
     <p class="no-results" data-no-results hidden>No resources match your search.</p>
   </section>
 
+  {shared.length > 0 && (
+    <section class="shared" aria-labelledby="shared-heading" data-shared-section hidden={!!current}>
+      <h2 id="shared-heading" class="shared__heading">
+        <CommonsIcon name="people" size={20} /> Shared by other circles
+      </h2>
+      <p class="shared__hint">Resources other circles have shared with all stewards. Each shows the circle it belongs to.</p>
+      <div class="card-grid" data-shared-grid>
+        {shared.map((r) => <CommonsCard resource={r} showCircle={true} />)}
+      </div>
+    </section>
+  )}
+
+  {graphData.length > 0 && (
   <section class="graph" aria-labelledby="graph-heading">
     <div class="graph__head">
       <div>
@@ -119,6 +318,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
       <li><svg width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="12" height="12" rx="2" transform="rotate(45 9 9)" class="legend-topic" /></svg> Tag</li>
     </ul>
   </section>
+  )}
 </div>
 
 <script type="application/json" id="commons-data" set:html={graphJson} />
@@ -129,7 +329,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
     <h2 id="search-title" data-search-title>Search</h2>
     <button class="icon-btn" aria-label="Close"><CommonsIcon name="x" size={20} /></button>
   </form>
-  <div class="modal-tabs" role="tablist" aria-label="Search options" data-search-tabs>
+  <div class="modal-tabs" role="tablist" aria-label="Search options" data-search-tabs data-member-only={memberView ? "0" : "1"} hidden={!memberView}>
     <button type="button" role="tab" id="tab-keywords" aria-controls="panel-keywords" aria-selected="true" class="modal-tab tip tip--start" data-tip="Find resources by keyword or topic">
       <CommonsIcon name="search" size={16} /> Keywords
     </button>
@@ -153,9 +353,9 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
   </div>
 
   <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes" class="modal__panel" hidden>
-    <p>Reads this circle’s <strong>Meeting Notes</strong> and suggests updates for the other resources. Lines that start with these words are picked up:</p>
+    <p>Reads the notes in this circle’s <strong>Meeting Notes</strong> folder and suggests updates for the other resources. Lines that start with these words are picked up:</p>
     <ul class="notes-rules">
-      <li><strong>Decision:</strong> added to the ToR &amp; Decision Log</li>
+      <li><strong>Decision:</strong> added to the Decision Log</li>
       <li><strong>Term:</strong> or <strong>Contact:</strong> added to Glossary &amp; Contacts</li>
       <li><strong>Output:</strong> added to the Outputs Archive</li>
       <li><strong>Resource:</strong> proposed as a new resource</li>
@@ -180,6 +380,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
 </dialog>
 
 <!-- Add a resource -->
+{memberView && (
 <dialog class="modal popup" data-add-dialog aria-labelledby="add-title">
   <form method="dialog" class="modal__close-row">
     <h2 id="add-title">Add a resource to {circle.name}</h2>
@@ -187,20 +388,31 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
   </form>
   <form class="add-form" data-add-form data-max-upload={MAX_UPLOAD_BYTES}>
     <input type="hidden" name="circleId" value={circle.id} />
+    <input type="hidden" name="parentId" value={currentId ?? ""} />
+    <p class="hint"><CommonsIcon name="folder" size={14} /> Goes in: <strong>{addingTo}</strong></p>
     <label>Title <input name="title" required maxlength="200" /></label>
     <fieldset class="kind-choice">
       <legend>How are you adding it?</legend>
       <label class="radio"><input type="radio" name="kind" value="document" checked /> <CommonsIcon name="doc" size={18} /> Create it here</label>
       <label class="radio"><input type="radio" name="kind" value="file" /> <CommonsIcon name="upload" size={18} /> Upload a file from your computer</label>
-      <label class="radio"><input type="radio" name="kind" value="link" /> <CommonsIcon name="external" size={18} /> Link to a document elsewhere (for example Google Docs)</label>
+      <label class="radio"><input type="radio" name="kind" value="link" /> <CommonsIcon name="external" size={18} /> Link to something elsewhere (Google Docs, a video, a podcast, a book…)</label>
     </fieldset>
     <label data-kind-field="link" hidden>Link <input name="url" type="url" maxlength="500" placeholder="https://" /></label>
     <div data-kind-field="file" hidden class="file-field">
-      <label>File <input name="file" type="file" accept={UPLOAD_ACCEPT} data-file-input /></label>
-      <p class="hint">Up to {formatBytes(MAX_UPLOAD_BYTES)}. PDF, Word, Excel, PowerPoint, OpenDocument, text, CSV or images. For bigger files, link to a copy elsewhere.</p>
+      <label>File <input name="file" type="file" accept={UPLOAD_ACCEPT || undefined} data-file-input /></label>
+      <p class="hint">Any document, image, audio or video file, up to {formatBytes(MAX_UPLOAD_BYTES)}. For bigger files, link to a copy elsewhere. The type and icon are worked out for you.</p>
     </div>
     <label>Short description <input name="summary" maxlength="500" /></label>
     <label data-kind-field="document">Document text <textarea name="body" rows="8" maxlength="20000"></textarea></label>
+    <fieldset class="visibility-choice">
+      <legend>Who can see it?</legend>
+      {VISIBILITIES.map((v, i) => (
+        <label class="radio">
+          <input type="radio" name="visibility" value={v.value} checked={i === 0} />
+          <span><strong>{v.label}</strong><span class="hint">{v.help}</span></span>
+        </label>
+      ))}
+    </fieldset>
     <TagInput id="add-tags" suggestions={allTags} />
     {!canReview && <p class="hint"><CommonsIcon name="clock" size={14} /> A circle lead will review it before everyone in the circle can see it.</p>}
     <p role="alert" class="form-error" data-add-error></p>
@@ -210,6 +422,31 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
     </div>
   </form>
 </dialog>
+)}
+
+<!-- New folder (Roadmap 6.1) -->
+{memberView && (
+<dialog class="modal popup popup--small" data-folder-dialog aria-labelledby="folder-title">
+  <form method="dialog" class="modal__close-row">
+    <h2 id="folder-title">New folder</h2>
+    <button class="icon-btn" aria-label="Close"><CommonsIcon name="x" size={20} /></button>
+  </form>
+  <form class="add-form" data-folder-form>
+    <input type="hidden" name="circleId" value={circle.id} />
+    <input type="hidden" name="parentId" value={currentId ?? ""} />
+    <input type="hidden" name="kind" value="folder" />
+    <p class="hint"><CommonsIcon name="folder" size={14} /> Goes in: <strong>{addingTo}</strong></p>
+    <label>Folder name <input name="title" required maxlength="200" /></label>
+    <label>Short description (optional) <input name="summary" maxlength="500" /></label>
+    {!canReview && <p class="hint"><CommonsIcon name="clock" size={14} /> A circle lead will review it first. You can add things to it straight away; they wait for review too.</p>}
+    <p role="alert" class="form-error" data-folder-error></p>
+    <div class="modal__actions">
+      <button type="button" class="btn btn--quiet" data-folder-cancel>Cancel</button>
+      <button type="submit" class="btn btn--primary">{canReview ? "Create folder" : "Submit for review"}</button>
+    </div>
+  </form>
+</dialog>
+)}
 
 <script>
   import { forceSimulation, forceLink, forceManyBody, forceCenter, forceCollide, forceX, forceY } from "d3-force";
@@ -225,22 +462,38 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
   const matches = (r: Res, q: string) => !q || q.split(/\s+/).every((word) => r.text.includes(word));
 
   // ---------- Filtering ----------
-  const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-resource-grid] [data-resource-card]"));
+  // Cards outside the open folder stay on the page (data-here="0") so a search finds them anywhere.
+  const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-resource-grid] [data-resource-card], [data-shared-grid] [data-resource-card]"));
   const byId = new Map(data.resources.map((r) => [String(r.id), r]));
+  const sharedSection = document.querySelector<HTMLElement>("[data-shared-section]");
+  const inFolder = new URLSearchParams(location.search).has("folder");
+  const cardMatches = (card: HTMLElement, q: string) => {
+    if (!q) return true;
+    const r = card.closest("[data-shared-grid]") ? undefined : byId.get(card.dataset.resourceCard ?? "");
+    const text = r ? r.text : `${card.dataset.title ?? ""} ${card.textContent ?? ""}`.toLowerCase();
+    return q.split(/\s+/).every((word) => text.includes(word));
+  };
 
   function applyPageFilter() {
     let shown = 0;
+    let total = 0;
     for (const card of cards) {
-      const r = byId.get(card.dataset.resourceCard ?? "");
-      const ok = !r || matches(r, pageQuery);
+      const ok = pageQuery ? cardMatches(card, pageQuery) : card.dataset.here === "1";
       card.hidden = !ok;
       if (ok) shown += 1;
+      if (pageQuery || card.dataset.here === "1") total += 1;
+      card.querySelectorAll<HTMLElement>("[data-location]").forEach((l) => (l.hidden = !pageQuery));
+    }
+    document.querySelectorAll<HTMLElement>("[data-add-card], [data-templates-card], [data-meeting-notes-card]").forEach((b) => (b.hidden = !!pageQuery));
+    if (sharedSection) {
+      const any = sharedSection.querySelector("[data-resource-card]:not([hidden])");
+      sharedSection.hidden = pageQuery ? !any : inFolder;
     }
     const status = document.querySelector<HTMLElement>("[data-filter-status]");
     const text = document.querySelector<HTMLElement>("[data-filter-text]");
     if (status && text) {
       status.hidden = !pageQuery;
-      text.textContent = `Showing ${shown} of ${cards.length} resources for “${pageQuery}”.`;
+      text.textContent = `Showing ${shown} of ${cards.length} resources (all folders) for “${pageQuery}”.`;
     }
     const none = document.querySelector<HTMLElement>("[data-no-results]");
     if (none) none.hidden = !pageQuery || shown > 0;
@@ -487,7 +740,7 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
       searchScope = btn.dataset.openSearch === "graph" ? "graph" : "page";
       const graphOnly = searchScope === "graph";
       const tabRow = document.querySelector<HTMLElement>("[data-search-tabs]");
-      if (tabRow) tabRow.hidden = graphOnly;
+      if (tabRow) tabRow.hidden = graphOnly || tabRow.dataset.memberOnly === "1";
       selectTab(tabs[0]);
       const title = document.querySelector("[data-search-title]");
       if (title) title.textContent = graphOnly ? "Search the knowledge graph" : "Search";
@@ -649,7 +902,92 @@ const allTags = [...tagMap.values()].sort((a, b) => a.localeCompare(b));
     location.reload();
   });
 
+  // ---------- Sorting (Roadmap 6.4): pinned first, then folders, then the chosen order ----------
+  const sortSelect = document.querySelector<HTMLSelectElement>("[data-sort]");
+  const SORT_KEY = "commons-sort";
+  function sortCards(mode: string) {
+    for (const grid of document.querySelectorAll<HTMLElement>("[data-resource-grid], [data-shared-grid]")) {
+      const items = Array.from(grid.querySelectorAll<HTMLElement>(":scope > [data-resource-card]"));
+      const tail = Array.from(grid.querySelectorAll<HTMLElement>(":scope > [data-meeting-notes-card], :scope > [data-templates-card], :scope > [data-add-card]"));
+      items.sort((a, b) => {
+        const pa = a.dataset.pinned ?? "";
+        const pb = b.dataset.pinned ?? "";
+        if (!!pa !== !!pb) return pa ? -1 : 1;
+        if (pa && pb && pa !== pb) return pa < pb ? 1 : -1;
+        const fa = a.dataset.folder === "1";
+        const fb = b.dataset.folder === "1";
+        const ca = Number(a.dataset.core ?? -1);
+        const cb = Number(b.dataset.core ?? -1);
+        const title = (a.dataset.title ?? "").localeCompare(b.dataset.title ?? "");
+        const newest = (b.dataset.created ?? "").localeCompare(a.dataset.created ?? "");
+        if (mode === "name") return title;
+        if (mode === "newest") return newest;
+        if (mode === "type") return (a.dataset.type ?? "").localeCompare(b.dataset.type ?? "") || title;
+        // Suggested: standard resources in their usual order, then folders A–Z, then newest.
+        if ((ca >= 0) !== (cb >= 0)) return ca >= 0 ? -1 : 1;
+        if (ca >= 0 && cb >= 0) return ca - cb;
+        if (fa !== fb) return fa ? -1 : 1;
+        return fa ? title : newest;
+      });
+      grid.append(...items, ...tail);
+    }
+  }
+  if (sortSelect) {
+    const saved = localStorage.getItem(SORT_KEY);
+    if (saved && [...sortSelect.options].some((o) => o.value === saved)) sortSelect.value = saved;
+    sortSelect.addEventListener("change", () => {
+      localStorage.setItem(SORT_KEY, sortSelect.value);
+      sortCards(sortSelect.value);
+    });
+  }
+
+  // ---------- Pin / unpin ----------
+  document.querySelectorAll<HTMLButtonElement>("[data-pin]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await fetch("/api/commons/pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: Number(btn.dataset.pin), pinned: btn.dataset.pinned !== "1" }),
+      });
+      if (res.ok) {
+        location.reload();
+        return;
+      }
+      btn.disabled = false;
+      const json = await res.json().catch(() => ({}));
+      alert(json.error ?? "Something went wrong.");
+    });
+  });
+
+  // ---------- New folder ----------
+  const folderDialog = document.querySelector<HTMLDialogElement>("[data-folder-dialog]");
+  const folderForm = document.querySelector<HTMLFormElement>("[data-folder-form]");
+  document.querySelector("[data-open-folder]")?.addEventListener("click", () => {
+    folderDialog?.showModal();
+    folderForm?.querySelector<HTMLInputElement>("input[name=title]")?.focus();
+  });
+  document.querySelector("[data-folder-cancel]")?.addEventListener("click", () => folderDialog?.close());
+  folderForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const err = document.querySelector<HTMLElement>("[data-folder-error]");
+    if (err) err.textContent = "";
+    const body = Object.fromEntries(new FormData(folderForm));
+    const res = await fetch("/api/commons/resources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (err) err.textContent = json.error ?? "Something went wrong.";
+      return;
+    }
+    location.reload();
+  });
+
   // ---------- Start ----------
+  if (sortSelect) sortCards(sortSelect.value);
   layoutAndDraw();
   applyPageFilter();
 </script>

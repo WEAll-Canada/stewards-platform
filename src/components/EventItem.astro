@@ -1,0 +1,283 @@
+---
+import PersonName from "./PersonName.astro";
+// One event in the Events page list (Roadmap 5.1, 5.2, 5.6, 5.8): type, label, audience, circle,
+// RSVP buttons and calendar links. data-* attributes feed the filters.
+import type { EventRow } from "../lib/db";
+import {
+  eventAudienceLabel,
+  eventSubLabel,
+  describeRepeat,
+  eventTypeLabel,
+  formatEventWhen,
+  googleCalendarUrl,
+} from "../lib/events";
+
+interface Props {
+  event: EventRow;
+  variant?: "now" | "today" | "upcoming" | "past";
+}
+
+const { event: e, variant = "upcoming" } = Astro.props;
+const past = variant === "past";
+const sub = eventSubLabel(e.sub_label);
+const rsvpd = e.rsvp && e.rsvp !== "cancelled" ? "yes" : "no";
+const cancelled = Boolean(e.cancelled_at);
+const paused = !cancelled && Boolean(e.paused_at);
+// Q5.11: no RSVPs or calendar links while an event is paused or cancelled.
+const live = !past && !paused && !cancelled;
+// What the Edit pop-up needs (Q5.9), for people who may change this event.
+const editData = e.can_manage
+  ? JSON.stringify({
+      id: e.id,
+      title: e.title,
+      description: e.description,
+      startsAt: e.starts_at,
+      endsAt: e.ends_at,
+      location: e.location,
+      visibility: e.visibility,
+      eventType: e.event_type,
+      subLabel: e.sub_label,
+      circleId: e.circle_id,
+      circleName: e.circle_name,
+      podId: e.pod_id,
+      series: Boolean(e.series_id),
+    })
+  : undefined;
+---
+<li
+  id={`event-${e.id}`}
+  data-id={e.id}
+  data-circle={e.circle_id ?? ""}
+  data-type={e.event_type}
+  data-pod={e.pod_id ?? ""}
+  data-rsvpd={rsvpd}
+  data-state={cancelled ? "cancelled" : paused ? "paused" : "active"}
+  data-event={editData}
+  class:list={[
+    "event-item",
+    {
+      "event-item--now": variant === "now" && live,
+      "event-item--today": variant === "today" && live,
+      "event-item--cancelled": cancelled,
+      "event-item--paused": paused,
+    },
+  ]}
+>
+  {variant === "now" && live && <div class="event-item__badge">Live</div>}
+  <strong class="event-item__title">{e.title}</strong>
+  <div class="event-item__chips">
+    {cancelled && <span class="event-chip event-chip--cancelled" data-cancelled-chip>Cancelled</span>}
+    {paused && <span class="event-chip event-chip--paused" data-paused-chip>Paused</span>}
+    <span class={`event-chip event-chip--${e.event_type}`}>{eventTypeLabel(e.event_type)}</span>
+    {sub && <span class="event-chip">{sub}</span>}
+    <span class="event-chip event-chip--audience">{eventAudienceLabel(e.visibility)}</span>
+    {e.circle_name && <span class="event-chip event-chip--circle">{e.circle_name}</span>}
+    {e.pod_name && <span class="event-chip event-chip--pod">Pod: {e.pod_name}</span>}
+    {e.repeat_rule && (
+      <span class="event-chip event-chip--repeat" title={describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)}>
+        ↻ {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)}
+      </span>
+    )}
+  </div>
+  <div class="meta">
+    {formatEventWhen(e)}
+    {e.location && ` · ${e.location}`}
+    {!past && e.rsvp && e.rsvp !== "cancelled" && ` · your RSVP: ${e.rsvp}`}
+  </div>
+  {e.notes_id && (
+    <p class="notes-link"><a href={`/stewards/meetings/${e.notes_id}`} data-notes-link>📝 Meeting notes →</a></p>
+  )}
+  {cancelled && (
+    <p class="meta state-note">This event was cancelled. It will disappear from the list a week after cancelling.</p>
+  )}
+  {paused && (
+    <p class="meta state-note">This event is on hold for now. RSVPs and reminders are off until it’s resumed.</p>
+  )}
+  {live && (
+    <>
+      <p class="attendance">
+        {e.going_count} going · {e.interested_count} interested · {e.maybe_count} maybe
+      </p>
+      {e.going_people.length > 0 && (
+        <ul class="going-people" aria-label="Going" data-going-people>
+          {e.going_people.map((p) => (
+            <li><PersonName id={p.id} name={p.name} /></li>
+          ))}
+        </ul>
+      )}
+      {e.description && <p>{e.description}</p>}
+      <div class="dir-actions">
+        <button class="btn btn--primary rsvp-btn" type="button" data-status="going">Going</button>
+        <button class="btn btn--accent rsvp-btn" type="button" data-status="interested">Interested</button>
+        <button class="btn btn--quiet rsvp-btn" type="button" data-status="maybe">Maybe</button>
+        <button class="btn btn--quiet rsvp-btn" type="button" data-status="cancelled">Cancel RSVP</button>
+      </div>
+      <p class="cal-links">
+        <a href={googleCalendarUrl(e)} target="_blank" rel="noopener noreferrer" data-google-cal>Add to Google Calendar</a>
+        <span aria-hidden="true">·</span>
+        <a href={`/api/events/calendar?id=${e.id}`} data-ics>Apple / Outlook (.ics)</a>
+      </p>
+    </>
+  )}
+  {e.can_manage && !past && (
+    <div class="dir-actions manage-actions" data-manage>
+      {cancelled ? (
+        <button class="btn btn--quiet manage-btn" type="button" data-manage-action="restore">Restore</button>
+      ) : (
+        <>
+          <button class="btn btn--quiet manage-btn" type="button" data-manage-action="edit">Edit</button>
+          {paused ? (
+            <button class="btn btn--quiet manage-btn" type="button" data-manage-action="resume">Resume</button>
+          ) : (
+            <button class="btn btn--quiet manage-btn" type="button" data-manage-action="pause">Pause</button>
+          )}
+          <button class="btn btn--quiet manage-btn manage-btn--danger" type="button" data-manage-action="cancel">Cancel event</button>
+        </>
+      )}
+    </div>
+  )}
+</li>
+
+<style>
+  .going-people {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    margin: var(--space-2) 0 0;
+    padding: 0;
+    font-size: var(--text-sm);
+  }
+
+  .notes-link {
+    margin: var(--space-1) 0 0;
+    font-weight: 600;
+  }
+
+  .event-item {
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .event-item--now {
+    border-left: 3px solid var(--color-hot);
+    padding-left: var(--space-4);
+    background: linear-gradient(90deg, rgba(250, 70, 22, 0.06), transparent 60%);
+  }
+
+  .event-item--today {
+    border-left: 3px solid var(--color-cyan);
+    padding-left: var(--space-4);
+  }
+
+  .event-item__badge {
+    display: inline-block;
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-hot);
+    margin-bottom: var(--space-2);
+  }
+
+  .event-item__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin: var(--space-2) 0;
+  }
+
+  .event-chip {
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    color: var(--color-ink-soft);
+  }
+
+  .event-chip--internal {
+    background: rgba(0, 169, 224, 0.14);
+  }
+
+  .event-chip--external {
+    background: rgba(250, 70, 22, 0.12);
+  }
+
+  .event-chip--loose {
+    background: rgba(120, 190, 32, 0.16);
+  }
+
+  .event-chip--cancelled {
+    background: rgba(250, 70, 22, 0.16);
+    color: var(--color-hot);
+  }
+
+  .event-chip--paused {
+    background: rgba(255, 196, 0, 0.22);
+  }
+
+  .event-item--cancelled .event-item__title {
+    text-decoration: line-through;
+    color: var(--color-muted);
+  }
+
+  .event-item--paused .event-item__title {
+    color: var(--color-ink-soft);
+  }
+
+  .state-note {
+    margin: var(--space-2) 0;
+  }
+
+  .manage-actions {
+    margin-top: var(--space-2);
+  }
+
+  .manage-btn {
+    font-size: var(--text-xs);
+    padding: 0.3rem 0.7rem;
+  }
+
+  .manage-btn--danger {
+    color: var(--color-hot);
+  }
+
+  .event-chip--pod {
+    background: transparent;
+    border: 1px dashed rgba(120, 190, 32, 0.7);
+  }
+
+  .event-chip--audience {
+    background: transparent;
+    border: 1px solid var(--color-surface-subtle);
+  }
+
+  .meta {
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .attendance {
+    margin: var(--space-2) 0;
+    font-size: var(--text-sm);
+    color: var(--color-ink-soft);
+  }
+
+  .dir-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+
+  .cal-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-3) 0 0;
+    font-size: var(--text-sm);
+  }
+</style>

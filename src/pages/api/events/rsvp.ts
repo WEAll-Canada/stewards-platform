@@ -1,6 +1,6 @@
 import type { APIRoute } from "astro";
 import { currentUser } from "../../../lib/auth";
-import { upsertRsvp } from "../../../lib/db";
+import { upsertRsvp, userCanSeeEvent } from "../../../lib/db";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
@@ -21,6 +21,10 @@ export const POST: APIRoute = async ({ request }) => {
   if (!Number.isFinite(eventId)) return Response.json({ error: "Missing event." }, { status: 400 });
   if (!["going", "interested", "maybe", "cancelled"].includes(status)) {
     return Response.json({ error: "Invalid RSVP." }, { status: 400 });
+  }
+
+  if (!(await userCanSeeEvent(eventId, user.id))) {
+    return Response.json({ error: "Event not found." }, { status: 404 });
   }
 
   await upsertRsvp(eventId, user.id, status as "going" | "interested" | "maybe" | "cancelled");

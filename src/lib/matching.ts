@@ -189,3 +189,82 @@ export function rankSimilarityMatches(
   hits.sort((a, b) => b.score - a.score || a.display_name.localeCompare(b.display_name));
   return hits.slice(0, limit);
 }
+
+// ---------------------------------------------------------------------------
+// Roadmap 14.3 (Q14.4): "People you might like to meet" (buddy calls) and matching pods.
+
+export type BuddySuggestion = MatchCandidate & { shared_interests: string[]; reasons: string[]; score: number };
+
+/**
+ * Up to `limit` stewards who share at least one interest with the viewer, most shared first
+ * (same region and sector break ties). Candidates should already exclude the viewer, people they're
+ * connected with, and people who don't accept messages (listBuddyCandidates in db.ts).
+ */
+export function suggestBuddies(
+  candidates: MatchCandidate[],
+  viewer: { id: number; interests: string[]; sector: string; regions: string },
+  limit = 4,
+): BuddySuggestion[] {
+  return rankSimilarityMatches(candidates, viewer, "similar", candidates.length || 1)
+    .filter((h) => h.id !== viewer.id && h.shared_interests.length > 0)
+    .slice(0, limit)
+    .map((h) => ({
+      ...h,
+      reasons: [`You both care about ${joinWords(h.shared_interests.slice(0, 3))}`, ...h.reasons.slice(1)],
+    }));
+}
+
+/** The ready-made invitation put in the message box (the steward can change it before sending). */
+export function buddyInvite(name: string, shared: string[]): string {
+  const first = (name || "").trim().split(/\s+/)[0] || "there";
+  const topic = shared.length ? ` We're both interested in ${joinWords(shared.slice(0, 3))}.` : "";
+  return (
+    `Hi ${first}, the Stewards Platform suggested we might like to meet.${topic} ` +
+    `Would you be up for a 30-minute buddy call in the next few weeks? Let me know a few times that work for you.`
+  );
+}
+
+export type PodLike = {
+  id: number;
+  name: string;
+  description: string;
+  status: string;
+  is_member: number;
+  ends_on: string | null;
+  circle_id: number | null;
+};
+
+// Words too general to say a pod matches an interest on their own.
+const POD_STOP_WORDS = new Set(["and", "the", "for", "with", "community", "other", "local"]);
+
+/**
+ * Open pods (approved, not ended, not turned into a circle) the viewer hasn't joined, whose name or
+ * description mentions one of their interests (any word of four letters or more).
+ */
+export function suggestPods<T extends PodLike>(
+  pods: T[],
+  interests: string[],
+  today: string,
+  limit = 3,
+): (T & { matched_interest: string })[] {
+  const out: (T & { matched_interest: string })[] = [];
+  for (const pod of pods) {
+    if (pod.status !== "approved" || pod.is_member || pod.circle_id) continue;
+    if (pod.ends_on && pod.ends_on < today) continue;
+    const text = `${pod.name} ${pod.description}`.toLowerCase();
+    const hit = interests.find((interest) =>
+      interest
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .some((w) => w.length >= 4 && !POD_STOP_WORDS.has(w) && new RegExp(`\\b${w}`).test(text)),
+    );
+    if (hit) out.push({ ...pod, matched_interest: hit });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function joinWords(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}

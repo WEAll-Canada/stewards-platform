@@ -1,0 +1,260 @@
+---
+// A circle's Agenda (Roadmap 8.1; Q8.1, Q8.2). A standard Commons document, shown here.
+// Topics are sorted by the Eisenhower matrix (urgent + important first). Named roles and admins add
+// items straight away and approve members' suggestions; any member can suggest. Decided items link
+// to their exact Decision log entry (8.3), and decisions due for revisiting come back here (8.4).
+// Topics other circles' meetings suggested arrive as suggestions marked "From <circle>" (8.6, Q8.7).
+import Base from "../../../../layouts/Base.astro";
+import AgendaAddDialog from "../../../../components/AgendaAddDialog.astro";
+import DecisionDialog from "../../../../components/DecisionDialog.astro";
+import { currentUser, hasRole } from "../../../../lib/auth";
+import {
+  QUADRANTS,
+  agendaAnchor,
+  decisionsHref,
+  quadrantOf,
+  sortByPriority,
+} from "../../../../lib/agenda";
+import { ensureDueRevisits, getCircleBySlug, listAgendaItems } from "../../../../lib/db";
+import "../../../../styles/commons.css";
+import "../../../../styles/agenda.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const slug = Astro.params.slug ?? "";
+const circle = await getCircleBySlug(slug, user.id);
+if (!circle) return Astro.redirect("/stewards/circles");
+
+await ensureDueRevisits();
+const isAdmin = hasRole(user, "admin");
+const isMember = !!circle.membership || isAdmin;
+const canReview = circle.membership === "lead" || isAdmin;
+
+const items = await listAgendaItems(circle.id);
+const open = sortByPriority(items.filter((i) => i.status === "open"));
+// Suggestions: members see them all (named roles approve); others don't see them.
+const suggested = isMember ? items.filter((i) => i.status === "suggested") : [];
+const decided = items.filter((i) => i.status === "decided").reverse();
+const earlier = isMember ? items.filter((i) => i.status === "closed" || i.status === "declined").reverse() : [];
+const byQuadrant = QUADRANTS.map((q) => ({ ...q, items: open.filter((i) => quadrantOf(i) === q.key) }));
+const today = new Date().toISOString().slice(0, 10);
+const fmt = (iso: string) => iso.slice(0, 10);
+---
+<Base title={`${circle.name} · Agenda`} active="circles" user={user}>
+  <article class="resource-page agenda-page" data-agenda-page>
+    <a class="resource-page__back" href={`/stewards/circles/${circle.slug}#agenda-decisions`}>← {circle.name}</a>
+    <h1>Agenda</h1>
+    <p class="lede">
+      Topics waiting for {circle.name}’s next meetings, most pressing first (urgent and important at the top).
+      Decided topics move to the <a href={decisionsHref(circle.slug)}>Decision log</a>.
+    </p>
+    {isMember && (
+      <div class="agenda-tools">
+        <button type="button" class="btn btn--accent" data-open-agenda-add>
+          {canReview ? "+ Add to agenda" : "+ Suggest an item"}
+        </button>
+        {canReview && (
+          <button type="button" class="btn btn--quiet" data-open-decision>Insert decision</button>
+        )}
+      </div>
+    )}
+
+    {suggested.length > 0 && (
+      <section class="agenda-suggested" aria-labelledby="suggested-heading">
+        <h2 id="suggested-heading">Waiting for approval</h2>
+        <ul class="agenda-list">
+          {suggested.map((i) => (
+            <li class="agenda-item agenda-item--suggested" id={agendaAnchor(i.id)} data-agenda-item={i.id}>
+              <strong>{i.title}</strong>
+              {i.details && <p>{i.details}</p>}
+              <p class="meta">
+                {i.from_circle_id ? (
+                  <><span class="agenda-from" data-agenda-from>From <a href={`/stewards/circles/${i.from_circle_slug}`}>{i.from_circle_name}</a></span> · suggested by {i.submitted_by_name ?? "a steward"} · {fmt(i.created_at)}</>
+                ) : (
+                  <>Suggested by {i.submitted_by_name ?? "a member"} · {fmt(i.created_at)}</>
+                )}
+                {i.meeting_note_id && <> · from <a href={`/stewards/meetings/${i.meeting_note_id}`}>{i.meeting_note_title}</a></>}
+              </p>
+              {canReview && (
+                <div class="agenda-item__actions">
+                  <button type="button" class="btn btn--primary" data-agenda-action="approve" data-id={i.id}>Approve</button>
+                  <button type="button" class="btn btn--quiet" data-agenda-action="decline" data-id={i.id}>Decline</button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+
+    {open.length === 0 ? (
+      <p class="meta agenda-empty">Nothing on the agenda right now.</p>
+    ) : (
+      <div class="agenda-matrix" aria-label="Agenda by priority">
+        {byQuadrant.map((q) => (
+          <section class={`agenda-quadrant agenda-quadrant--${q.key}`} aria-labelledby={`q-${q.key}`}>
+            <h2 id={`q-${q.key}`}>{q.label}</h2>
+            <p class="meta">{q.help}</p>
+            {q.items.length === 0 ? (
+              <p class="meta">None.</p>
+            ) : (
+              <ul class="agenda-list">
+                {q.items.map((i) => (
+                  <li class="agenda-item" id={agendaAnchor(i.id)} data-agenda-item={i.id}>
+                    <strong>{i.title}</strong>
+                    {i.details && <p>{i.details}</p>}
+                    <p class="meta">
+                      {i.source === "revisit" && i.revisit_of_decision_id ? (
+                        <>Back for revisiting · <a href={decisionsHref(circle.slug, i.revisit_of_decision_id)}>see the decision</a></>
+                      ) : i.from_circle_id ? (
+                        <><span class="agenda-from" data-agenda-from>From <a href={`/stewards/circles/${i.from_circle_slug}`}>{i.from_circle_name}</a></span> · {fmt(i.created_at)}</>
+                      ) : (
+                        <>Added by {i.submitted_by_name ?? "someone"} · {fmt(i.created_at)}</>
+                      )}
+                      {i.meeting_note_id && <> · from <a href={`/stewards/meetings/${i.meeting_note_id}`}>{i.meeting_note_title}</a></>}
+                    </p>
+                    {canReview && (
+                      <div class="agenda-item__actions">
+                        <button type="button" class="btn btn--quiet" data-open-decision data-agenda-id={i.id} data-agenda-title={i.title}>
+                          Insert decision
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn--quiet"
+                          data-agenda-edit
+                          data-id={i.id}
+                          data-title={i.title}
+                          data-details={i.details}
+                          data-important={i.important ? "1" : ""}
+                          data-urgent={i.urgent ? "1" : ""}
+                        >Edit</button>
+                        <button type="button" class="btn btn--quiet" data-agenda-action="close" data-id={i.id}>Take off agenda</button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        ))}
+      </div>
+    )}
+
+    {decided.length > 0 && (
+      <section class="agenda-done" aria-labelledby="decided-heading">
+        <h2 id="decided-heading">Decided</h2>
+        <ul class="agenda-list">
+          {decided.map((i) => (
+            <li class="agenda-item agenda-item--done" id={agendaAnchor(i.id)} data-agenda-item={i.id}>
+              <strong>{i.title}</strong>
+              <p class="meta">
+                Decided {fmt(i.updated_at)}
+                {i.decision_id && <> · <a href={decisionsHref(circle.slug, i.decision_id)} data-decision-link>See the decision →</a></>}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+
+    {earlier.length > 0 && (
+      <details class="agenda-earlier">
+        <summary>Taken off the agenda ({earlier.length})</summary>
+        <ul class="agenda-list">
+          {earlier.map((i) => (
+            <li class="agenda-item agenda-item--done" id={agendaAnchor(i.id)} data-agenda-item={i.id}>
+              <strong>{i.title}</strong>
+              <p class="meta">{i.status === "declined" ? "Suggestion not accepted" : "Taken off the agenda"}{i.reviewed_by_name && ` · ${i.reviewed_by_name}`}</p>
+              {canReview && (
+                <button type="button" class="btn btn--quiet" data-agenda-action="reopen" data-id={i.id}>Put back on agenda</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
+    <p role="status" class="form-error" data-agenda-status></p>
+  </article>
+
+  {isMember && <AgendaAddDialog circleId={circle.id} canReview={canReview} />}
+  {canReview && <DecisionDialog circleId={circle.id} defaultDate={today} openItems={open.concat(suggested)} />}
+  {canReview && (
+    <dialog class="popup agenda-dialog" id="agenda-edit-dialog">
+      <form class="stack" data-agenda-edit-form>
+        <h2>Edit agenda item</h2>
+        <input type="hidden" name="id" />
+        <label>Title <input name="title" required maxlength="200" /></label>
+        <label>Details <textarea name="details" rows="3" maxlength="4000"></textarea></label>
+        <fieldset class="choice-group">
+          <legend>Priority</legend>
+          <label class="choice"><input type="checkbox" name="important" /> <span>Important</span></label>
+          <label class="choice"><input type="checkbox" name="urgent" /> <span>Urgent</span></label>
+        </fieldset>
+        <div class="dir-actions">
+          <button type="submit" class="btn btn--primary">Save</button>
+          <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+        </div>
+        <p role="status" class="form-error" data-agenda-edit-status></p>
+      </form>
+    </dialog>
+  )}
+</Base>
+
+<script>
+  const status = document.querySelector<HTMLElement>("[data-agenda-status]");
+  async function send(payload: Record<string, unknown>, out: HTMLElement | null) {
+    const res = await fetch("/api/circles/agenda", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (out) out.textContent = data.error ?? "Something went wrong. Please try again.";
+      return false;
+    }
+    window.location.reload();
+    return true;
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-agenda-action]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      btn.disabled = true;
+      send({ action: btn.dataset.agendaAction, id: Number(btn.dataset.id) }, status).then((ok) => {
+        if (!ok) btn.disabled = false;
+      });
+    }),
+  );
+
+  const editDialog = document.querySelector<HTMLDialogElement>("#agenda-edit-dialog");
+  const editForm = editDialog?.querySelector<HTMLFormElement>("[data-agenda-edit-form]");
+  document.querySelectorAll<HTMLButtonElement>("[data-agenda-edit]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!editDialog || !editForm) return;
+      const f = (n: string) => editForm.elements.namedItem(n) as HTMLInputElement;
+      f("id").value = btn.dataset.id ?? "";
+      f("title").value = btn.dataset.title ?? "";
+      f("details").value = btn.dataset.details ?? "";
+      f("important").checked = !!btn.dataset.important;
+      f("urgent").checked = !!btn.dataset.urgent;
+      editDialog.showModal();
+    }),
+  );
+  editDialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => editDialog.close());
+  editForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = new FormData(editForm);
+    send(
+      {
+        action: "edit",
+        id: Number(data.get("id")),
+        title: data.get("title"),
+        details: data.get("details"),
+        important: data.get("important") === "on",
+        urgent: data.get("urgent") === "on",
+      },
+      editForm.querySelector("[data-agenda-edit-status]"),
+    );
+  });
+</script>

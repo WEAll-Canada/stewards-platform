@@ -2,7 +2,7 @@
 import AdminSubnav from "../../../components/AdminSubnav.astro";
 import Base from "../../../layouts/Base.astro";
 import { currentUser, hasRole } from "../../../lib/auth";
-import { listPendingApplications, listPendingCircleJoins } from "../../../lib/db";
+import { listPendingAimsDomainFor, listPendingApplications, listPendingCircleJoins } from "../../../lib/db";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -10,6 +10,7 @@ if (!hasRole(user, "admin")) return Astro.redirect("/stewards/dashboard");
 
 const pending = await listPendingApplications();
 const circleJoins = await listPendingCircleJoins();
+const aimsDomainChanges = await listPendingAimsDomainFor({ id: user.id, isAdmin: true });
 
 function interestList(raw: string) {
   return (raw || "").split("|").filter(Boolean).join(", ");
@@ -18,7 +19,7 @@ function interestList(raw: string) {
 <Base title="Admin" active="admin" user={user}>
   <h1>Admin</h1>
   <p class="lede">
-    Approve steward applications and circle join requests.
+    Approve steward applications, circle join requests and Purpose/Aim &amp; Domain changes.
     <a href="/stewards/email">Open email</a>
   </p>
   <AdminSubnav active="approvals" />
@@ -78,6 +79,25 @@ function interestList(raw: string) {
             <div class="app-actions">
               <button class="btn btn--primary" type="button" data-decision="approved">Approve</button>
               <button class="btn btn--quiet" type="button" data-decision="rejected">Reject</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    )}
+
+    <h2>Purpose/Aim &amp; Domain changes</h2>
+    {aimsDomainChanges.length === 0 ? (
+      <p class="note">No Purpose/Aim &amp; Domain changes waiting.</p>
+    ) : (
+      <ul class="app-list" data-ad-admin-list>
+        {aimsDomainChanges.map((c) => (
+          <li class="app-card">
+            <div>
+              <strong>{c.circle_name}</strong>
+              <div class="meta">Proposed by {c.proposed_by_name || "a steward"} · {c.proposed_at.slice(0, 10)}</div>
+            </div>
+            <div class="app-actions">
+              <a class="btn btn--primary" href={`/stewards/circles/${c.circle_slug}#aims-domain`}>Review →</a>
             </div>
           </li>
         ))}

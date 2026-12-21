@@ -1,0 +1,176 @@
+/* Agenda and Decision log (Roadmap Phase 8a). */
+
+.agenda-page {
+  max-width: 64rem;
+}
+
+.agenda-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+.agenda-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.agenda-item {
+  background: var(--color-surface);
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  scroll-margin-top: calc(var(--header-height) + var(--space-4));
+}
+
+.agenda-item p {
+  margin: var(--space-1) 0 0;
+}
+
+.agenda-item:target {
+  outline: 3px solid var(--color-highlight);
+  outline-offset: 2px;
+}
+
+.agenda-item--suggested {
+  background: var(--commons-pending-bg);
+  border-color: var(--commons-pending-edge);
+}
+
+.agenda-item--done {
+  background: var(--color-surface-subtle);
+}
+
+.agenda-item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.agenda-suggested,
+.agenda-done,
+.agenda-earlier {
+  margin-top: var(--space-5);
+}
+
+.agenda-earlier summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: var(--space-2);
+}
+
+/* The Eisenhower matrix: 2×2 on wide screens, one column in priority order on narrow ones. */
+.agenda-matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.agenda-quadrant {
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  background: var(--color-surface-subtle);
+  border-top: 4px solid var(--color-muted);
+}
+
+.agenda-quadrant h2 {
+  font-size: var(--text-md);
+  margin: 0;
+}
+
+.agenda-quadrant > .meta {
+  margin: 0 0 var(--space-2);
+}
+
+.agenda-quadrant--do {
+  border-top-color: var(--color-danger);
+}
+
+.agenda-quadrant--schedule {
+  border-top-color: var(--color-primary);
+}
+
+.agenda-quadrant--quick {
+  border-top-color: var(--color-warning);
+}
+
+.decision-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+
+.decision-facts div {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.decision-facts dt {
+  font-weight: 600;
+}
+
+.decision-facts dd {
+  margin: 0;
+}
+
+/* Compact versions on the circle page and in meeting notes. */
+.agenda-mini {
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.agenda-mini li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+
+.priority-tag {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 0 0.45rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-subtle);
+  white-space: nowrap;
+}
+
+.priority-tag--do {
+  background: var(--color-danger);
+  color: var(--color-inverse);
+}
+
+.priority-tag--schedule {
+  background: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+/* Cross-circle topics (Roadmap 8.6). */
+.agenda-share > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.agenda-share__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: var(--space-1) var(--space-2);
+  max-height: 12rem;
+  overflow-y: auto;
+  margin-top: var(--space-1);
+}
+
+.agenda-from {
+  font-weight: 600;
+}

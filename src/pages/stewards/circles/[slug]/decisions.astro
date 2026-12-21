@@ -1,0 +1,88 @@
+---
+import PersonName from "../../../../components/PersonName.astro";
+// A circle's Decision log (Roadmap 8.2–8.4). A standard Commons document, shown here.
+// Each entry: decision, details, date decided, the meeting it came from (link to its notes), and
+// when to revisit it. Entries that settled an Agenda item link to it, and the item links back (8.3).
+// When the revisit date arrives the decision goes back on the Agenda (8.4, Q8.2).
+import Base from "../../../../layouts/Base.astro";
+import DecisionDialog from "../../../../components/DecisionDialog.astro";
+import { currentUser, hasRole } from "../../../../lib/auth";
+import { agendaHref, decisionAnchor, revisitLabel, sortByPriority } from "../../../../lib/agenda";
+import { ensureDueRevisits, getCircleBySlug, listAgendaItems, listCircleDecisions } from "../../../../lib/db";
+import "../../../../styles/commons.css";
+import "../../../../styles/agenda.css";
+
+const user = await currentUser(Astro.request);
+if (!user) return Astro.redirect("/stewards/login");
+if (user.status !== "active") return Astro.redirect("/stewards/pending");
+
+const slug = Astro.params.slug ?? "";
+const circle = await getCircleBySlug(slug, user.id);
+if (!circle) return Astro.redirect("/stewards/circles");
+
+await ensureDueRevisits();
+const isAdmin = hasRole(user, "admin");
+const isMember = !!circle.membership || isAdmin;
+const canReview = circle.membership === "lead" || isAdmin;
+const decisions = await listCircleDecisions(circle.id);
+const openItems = canReview
+  ? sortByPriority((await listAgendaItems(circle.id)).filter((i) => i.status === "open" || i.status === "suggested"))
+  : [];
+const today = new Date().toISOString().slice(0, 10);
+---
+<Base title={`${circle.name} · Decision log`} active="circles" user={user}>
+  <article class="resource-page agenda-page" data-decisions-page>
+    <a class="resource-page__back" href={`/stewards/circles/${circle.slug}#agenda-decisions`}>← {circle.name}</a>
+    <h1>Decision log</h1>
+    <p class="lede">
+      What {circle.name} has decided, newest first. Topics still waiting for a decision are on the{" "}
+      <a href={agendaHref(circle.slug)}>Agenda</a>.
+    </p>
+    {canReview && (
+      <div class="agenda-tools">
+        <button type="button" class="btn btn--accent" data-open-decision>Insert decision</button>
+      </div>
+    )}
+    {decisions.length === 0 ? (
+      <p class="meta agenda-empty">No decisions recorded yet.</p>
+    ) : (
+      <ol class="agenda-list decision-list">
+        {decisions.map((d) => (
+          <li class="agenda-item decision-item" id={decisionAnchor(d.id)} data-decision={d.id}>
+            <strong>{d.title}</strong>
+            {d.detail && <p>{d.detail}</p>}
+            <dl class="decision-facts">
+              <div><dt>Decided</dt><dd>{d.decided_at.slice(0, 10)}</dd></div>
+              <div>
+                <dt>Meeting</dt>
+                <dd>
+                  {d.meeting_note_id ? (
+                    isMember ? (
+                      <a href={`/stewards/meetings/${d.meeting_note_id}`} data-meeting-link>{d.meeting_note_title} ({d.meeting_note_date})</a>
+                    ) : (
+                      <>{d.meeting_note_title} ({d.meeting_note_date})</>
+                    )
+                  ) : (
+                    "Between meetings"
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Revisit</dt>
+                <dd>
+                  {d.revisit_on ? `${revisitLabel(d.revisit)} · ${d.revisit_on}` : revisitLabel(d.revisit)}
+                  {d.revisit_agenda_id && <> · <a href={agendaHref(circle.slug, d.revisit_agenda_id)}>back on the agenda</a></>}
+                </dd>
+              </div>
+              {d.agenda_item_id && (
+                <div><dt>Agenda</dt><dd><a href={agendaHref(circle.slug, d.agenda_item_id)} data-agenda-link>See the agenda item →</a></dd></div>
+              )}
+            </dl>
+            <p class="meta">Logged by <PersonName id={d.created_by} name={d.created_by_name} /></p>
+          </li>
+        ))}
+      </ol>
+    )}
+  </article>
+  {canReview && <DecisionDialog circleId={circle.id} defaultDate={today} openItems={openItems} />}
+</Base>

@@ -1,0 +1,93 @@
+---
+// Commons items connected to a forum or one of its threads, with "Connect a Commons item" for people
+// who can edit items here (Roadmap 9.2 follow-up, 2026-12-20). Data comes from forumItems() in
+// src/lib/forum-items.ts; /api/forums checks every change again.
+import type { ConnectCandidate, ForumItem } from "../lib/forum-items";
+import CommonsIcon from "./CommonsIcon.astro";
+
+interface Props {
+  forumId: number;
+  /** Set on a thread page: items are connected to this thread. */
+  threadId?: number | null;
+  connected: ForumItem[];
+  candidates: ConnectCandidate[];
+}
+const { forumId, threadId = null, connected, candidates } = Astro.props;
+const where = threadId ? "this thread" : "this forum";
+---
+{(connected.length > 0 || candidates.length > 0) && (
+  <section class="forum-resources" aria-labelledby="forum-resources-h" data-forum-items data-forum-id={forumId} data-thread-id={threadId ?? ""}>
+    <h2 id="forum-resources-h"><CommonsIcon name="doc" size={16} /> Connected Commons items</h2>
+    {connected.length === 0 ? (
+      <p class="meta">No Commons items connected to {where} yet.</p>
+    ) : (
+      <ul class="forum-resources__list">
+        {connected.map((r) => (
+          <li data-forum-item={r.id}>
+            <a href={`/stewards/commons/${r.id}`}>{r.title}</a>
+            <span class="meta">
+              · {r.circle_name}
+              {!threadId && r.threadId && r.threadTitle && (
+                <> · in <a href={`/stewards/forums/thread/${r.threadId}`}>{r.threadTitle}</a></>
+              )}
+            </span>
+            {r.canDisconnect && (
+              <button type="button" class="link-btn" data-disconnect-item={r.id} data-thread={r.threadId ?? ""} aria-label={`Disconnect ${r.title}`}>Disconnect</button>
+            )}
+          </li>
+        ))}
+      </ul>
+    )}
+    {candidates.length > 0 && (
+      <form class="chat-links__add" data-connect-item-form>
+        <label>
+          Connect a Commons item to {where}
+          <select name="resourceId" required>
+            <option value="">Choose an item…</option>
+            {candidates.map((c) => (
+              <option value={c.id}>
+                {c.title} ({c.circle_name}){c.otherPlaces > 0 ? ` · also in ${c.otherPlaces} other place${c.otherPlaces === 1 ? "" : "s"}` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" class="btn btn--quiet">Connect</button>
+        <p class="meta">An item can be connected to several forums and threads; connecting it here keeps its other connections.</p>
+        <p role="status" class="form-error" data-connect-item-status></p>
+      </form>
+    )}
+  </section>
+)}
+
+<script>
+  const box = document.querySelector<HTMLElement>("[data-forum-items]");
+  const forumId = Number(box?.dataset.forumId);
+  const threadId = box?.dataset.threadId ? Number(box.dataset.threadId) : null;
+  const send = (resourceId: number, connect: boolean, linkThreadId: number | null = threadId) =>
+    fetch("/api/forums", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: connect ? "connect_resource" : "disconnect_resource", resourceId, forumId, threadId: linkThreadId }),
+    });
+  const form = box?.querySelector<HTMLFormElement>("[data-connect-item-form]");
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const id = Number(new FormData(form).get("resourceId"));
+    if (!id) return;
+    const res = await send(id, true);
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      form.querySelector<HTMLElement>("[data-connect-item-status]")!.textContent = result.error ?? "Couldn’t connect it. Please try again.";
+      return;
+    }
+    window.location.reload();
+  });
+  box?.querySelectorAll<HTMLButtonElement>("[data-disconnect-item]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await send(Number(btn.dataset.disconnectItem), false, btn.dataset.thread ? Number(btn.dataset.thread) : null);
+      if (res.ok) window.location.reload();
+      else btn.disabled = false;
+    }),
+  );
+</script>

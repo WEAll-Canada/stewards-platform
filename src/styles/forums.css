@@ -1,0 +1,264 @@
+/* Forums (Roadmap 9.1, 9.2, 9.6): board list, board page, thread page, chat links. */
+
+.forums-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin: var(--space-4) 0 var(--space-3);
+}
+
+.forums-head h2 {
+  margin: 0;
+}
+
+.forum-group h3 {
+  font-size: var(--text-md);
+  margin: var(--space-6) 0 var(--space-2);
+  color: var(--color-muted);
+}
+
+.forum-list,
+.thread-list-forum,
+.post-list,
+.chat-links__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.forum-card {
+  border: 1px solid var(--color-surface-subtle);
+  border-radius: var(--radius-md, 12px);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface);
+}
+
+.forum-card--archived {
+  opacity: 0.7;
+}
+
+.forum-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 700;
+  font-size: var(--text-lg, 1.15rem);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+
+.forum-card__title:hover,
+.forum-card__title:focus-visible {
+  text-decoration: underline;
+}
+
+.forum-card__desc {
+  margin: var(--space-1) 0 0;
+}
+
+.forum-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
+.forum-card__circle {
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.forum-page__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.forum-page__head h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: 0;
+}
+
+.forum-page__desc {
+  max-width: 48rem;
+}
+
+.chat-links,
+.forum-resources {
+  margin: var(--space-5, 1.5rem) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md, 12px);
+  background: var(--color-surface-subtle);
+}
+
+.chat-links h2,
+.forum-resources h2 {
+  font-size: var(--text-md);
+  margin: 0 0 var(--space-2);
+}
+
+.chat-links__list {
+  gap: var(--space-2);
+}
+
+.chat-links__list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.chat-link {
+  font-weight: 700;
+}
+
+.chat-link__service {
+  display: inline-block;
+  padding: 0 0.5rem;
+  margin-right: var(--space-1);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.chat-links__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.chat-links__add label {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.chat-links__add .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.thread-form,
+.reply-form {
+  margin: var(--space-3) 0 var(--space-5, 1.5rem);
+  padding: var(--space-4);
+  border: 1px solid var(--color-surface-subtle);
+  border-radius: var(--radius-md, 12px);
+}
+
+.thread-row,
+.post {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-surface-subtle);
+}
+
+.thread-row--hidden,
+.post--hidden .post__body {
+  opacity: 0.6;
+}
+
+.thread-row__main,
+.post__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-row__title {
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.thread-row__preview {
+  margin: var(--space-1) 0;
+  color: var(--color-ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.post__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0 0 var(--space-1);
+}
+
+.post__meta time {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
+.post__body > :first-child {
+  margin-top: 0;
+}
+
+.post__body > :last-child {
+  margin-bottom: 0;
+}
+
+.post__actions {
+  display: flex;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+
+.post__edit {
+  margin-top: var(--space-2);
+}
+
+/* Discussion button on Commons cards and the open view (9.2). */
+.discussion-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* .stack sets display, so keep hidden forms hidden. */
+.thread-form[hidden],
+.post__edit[hidden],
+.post__body[hidden] {
+  display: none;
+}
+
+.forum-resources__list {
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.forum-resources__list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+
+.forum-resources h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.forum-resources select {
+  max-width: 32rem;
+}

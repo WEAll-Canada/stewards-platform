@@ -6,16 +6,27 @@ interface StewardOption {
 
 interface Props {
   stewards: StewardOption[];
+  /** Box heading. */
+  legend?: string;
+  /** Name of the hidden inputs that carry the chosen ids. */
+  inputName?: string;
+  /** Spoken label for the search box. */
+  searchLabel?: string;
 }
 
-const { stewards } = Astro.props;
+const {
+  stewards,
+  legend = "Leader (sets up the circle). The first steward you pick becomes Leader; anyone else joins as a member.",
+  inputName = "leadUserIds",
+  searchLabel = "Search stewards to lead this circle",
+} = Astro.props;
 const payload = JSON.stringify(
   stewards.map((s) => ({ id: s.id, name: s.display_name || "Steward" })),
 );
 ---
 
-<fieldset class="lead-picker" data-lead-picker-root>
-  <legend>Assign steward(s) to set up &amp; lead this circle</legend>
+<fieldset class="lead-picker" data-lead-picker-root data-input-name={inputName}>
+  <legend>{legend}</legend>
   <div class="lead-picker__selected" data-lead-selected></div>
   <div class="lead-picker__search">
     <input
@@ -23,7 +34,7 @@ const payload = JSON.stringify(
       data-lead-search
       placeholder="Search stewards by name…"
       autocomplete="off"
-      aria-label="Search stewards to lead this circle"
+      aria-label={searchLabel}
     />
     <div class="lead-picker__results" data-lead-results hidden></div>
   </div>
@@ -154,7 +165,7 @@ const payload = JSON.stringify(
 
         const hidden = document.createElement("input");
         hidden.type = "hidden";
-        hidden.name = "leadUserIds";
+        hidden.name = root.dataset.inputName || "leadUserIds";
         hidden.value = String(s.id);
         chip.appendChild(hidden);
 

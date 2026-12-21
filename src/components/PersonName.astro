@@ -1,0 +1,104 @@
+---
+// Roadmap 9.4: a steward's photo beside their name, anywhere members appear. Clicking opens the
+// profile pop-up (ProfilePopup.astro, on every signed-in page via Base.astro), which loads the
+// details by id. Only the person's id and name are needed: the photo comes from /api/avatar/<id>.
+// Without an id (a former steward, an outside sender) it shows initials and the name, not clickable.
+import { resolveAvatarSrc } from "../lib/avatars";
+
+interface Props {
+  id?: number | null;
+  name: string;
+  /** xs = 1.5rem photo for inline text ("Added by …"), sm = 2rem. */
+  size?: "xs" | "sm";
+  /** Show the photo only (the name is still read out to screen readers). */
+  photoOnly?: boolean;
+  /** Show the name only, for places that already show a large photo beside it. */
+  nameOnly?: boolean;
+  class?: string;
+}
+
+const { id = null, name, size = "xs", photoOnly = false, nameOnly = false, class: extra = "" } = Astro.props;
+const label = name || "Steward";
+const hasId = typeof id === "number" && Number.isInteger(id) && id > 0;
+const src = hasId ? `/api/avatar/${id}` : resolveAvatarSrc("", label);
+const dim = size === "sm" ? 32 : 24;
+---
+{hasId ? (
+  <button
+    type="button"
+    class:list={["person-name", `person-name--${size}`, extra]}
+    data-profile-id={id}
+    data-person-name
+    aria-label={photoOnly ? `${label}: open profile` : undefined}
+    title={photoOnly ? label : undefined}
+  >
+    {!nameOnly && <img src={src} alt="" width={dim} height={dim} loading="lazy" decoding="async" />}
+    {!photoOnly && <span class="person-name__text">{label}</span>}
+  </button>
+) : (
+  <span class:list={["person-name", "person-name--static", `person-name--${size}`, extra]}>
+    {!nameOnly && <img src={src} alt="" width={dim} height={dim} loading="lazy" decoding="async" />}
+    {photoOnly ? <span class="person-name__sr">{label}</span> : <span class="person-name__text">{label}</span>}
+  </span>
+)}
+
+<style>
+  .person-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    vertical-align: middle;
+    text-align: left;
+  }
+
+  button.person-name {
+    cursor: pointer;
+  }
+
+  button.person-name:hover .person-name__text,
+  button.person-name:focus-visible .person-name__text {
+    text-decoration: underline;
+  }
+
+  button.person-name:focus-visible {
+    outline: 2px solid var(--color-cyan);
+    outline-offset: 2px;
+    border-radius: 999px;
+  }
+
+  .person-name img {
+    flex-shrink: 0;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--color-surface-subtle);
+  }
+
+  .person-name--xs img {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  .person-name--sm img {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  .person-name__text {
+    overflow-wrap: anywhere;
+  }
+
+  .person-name__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+</style>

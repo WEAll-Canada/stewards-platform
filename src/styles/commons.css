@@ -1146,3 +1146,479 @@
 .commons-panel--standalone {
   border-radius: var(--radius-md);
 }
+
+/* ---------- Roadmap Phase 6: folders, privacy, pinning, sorting, shared items ---------- */
+.resources-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 700;
+}
+
+.crumbs li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.crumbs a,
+.crumbs [aria-current] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.crumbs [aria-current] {
+  color: var(--color-ink);
+}
+
+.crumbs__sep {
+  color: var(--commons-muted);
+  padding: 0 var(--space-1);
+}
+
+.crumbs__details {
+  font-size: var(--text-sm);
+}
+
+.folder-summary {
+  margin: 0 0 var(--space-4);
+  color: var(--commons-muted);
+}
+
+.sort-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+
+.sort-control select {
+  min-height: 2.25rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font: inherit;
+  font-weight: 400;
+}
+
+.card--folder {
+  border-width: 2px;
+}
+
+.card--folder .card__preview {
+  background: var(--color-surface-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.card--pinned {
+  border-color: var(--color-ink);
+}
+
+.card__badge--pin {
+  color: var(--color-ink);
+}
+
+.card__pin {
+  position: absolute;
+  top: var(--space-2);
+  right: calc(var(--space-2) + 2.2rem);
+  display: inline-grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--commons-muted);
+  cursor: pointer;
+  opacity: 0;
+  z-index: 3;
+}
+
+.card:hover .card__pin,
+.card:focus-within .card__pin,
+.card__pin:focus-visible,
+.card__pin.is-on {
+  opacity: 1;
+}
+
+.card__pin.is-on {
+  color: var(--color-ink);
+  border-color: var(--commons-card-edge);
+}
+
+@media (hover: none) {
+  .card__pin {
+    opacity: 1;
+  }
+}
+
+.card__visibility {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0.1rem var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--commons-card-edge);
+  background: var(--color-surface);
+  font-size: var(--text-xs, 0.8rem);
+  font-weight: 700;
+}
+
+.card__circle {
+  display: inline-block;
+  margin: 0 0 var(--space-2);
+  padding: 0.1rem var(--space-2);
+  border-left: 4px solid var(--tag-accent, var(--color-ink));
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+
+.card__location {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.card__location[hidden] {
+  display: none;
+}
+
+.shared {
+  margin-top: var(--space-8);
+}
+
+.shared__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
+}
+
+.shared__hint,
+.commons-note {
+  margin: 0 0 var(--space-4);
+  color: var(--commons-muted);
+}
+
+.visibility-choice {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-sm);
+}
+
+.visibility-choice .radio {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.visibility-choice .radio input {
+  margin-top: 0.3rem;
+}
+
+.visibility-choice .radio > span {
+  display: grid;
+}
+
+.visibility-choice .hint {
+  font-size: var(--text-sm);
+  color: var(--commons-muted);
+}
+
+.resource-page__trail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  color: var(--commons-muted);
+  font-size: var(--text-sm);
+}
+
+.resource-page__type {
+  display: inline-flex;
+  vertical-align: -0.15em;
+  color: var(--color-ink-soft);
+}
+
+.resource-page__media {
+  display: block;
+  max-width: 100%;
+  margin: var(--space-4) 0;
+  border-radius: var(--radius-sm);
+}
+
+.public-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  font-size: var(--text-sm);
+  word-break: break-all;
+}
+
+.folder-contents ul {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.folder-contents li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.resource-page__tags--plain li {
+  list-style: none;
+}
+
+.card:has(.card__pin) .card__preview {
+  padding-right: 5rem;
+}
+
+/* Roadmap 6.6 / 6.7: comments with @mentions, and the Discussion placeholder (forums come in Phase 9). */
+.card__talk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+.card__comments {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--commons-muted);
+  text-decoration: none;
+}
+.card__comments:hover,
+.card__comments:focus-visible {
+  color: var(--color-ink);
+  text-decoration: underline;
+}
+.card__discussion {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+
+.card__discussion:hover,
+.card__discussion:focus-visible {
+  text-decoration: underline;
+}
+
+.comments {
+  margin-top: var(--space-8);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--color-surface-subtle);
+}
+.comments__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.comments__head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.comments__count {
+  color: var(--commons-muted);
+  font-weight: normal;
+}
+.discussion-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  text-decoration: none;
+}
+.connected-forum {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+}
+.connected-forums ul {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-6);
+  display: grid;
+  gap: var(--space-1);
+}
+.connected-forums li .link-btn {
+  margin-left: var(--space-2);
+  font-size: var(--text-sm);
+}
+.connect-forum {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+.connect-forum summary {
+  cursor: pointer;
+  color: var(--oi-blue);
+}
+.connect-forum__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+}
+.connect-forum__form label {
+  display: grid;
+  gap: var(--space-1);
+}
+.connect-forum__form .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+.comments__list {
+  margin: var(--space-4) 0;
+  padding: 0;
+  list-style: none;
+}
+.comment {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-surface-subtle);
+}
+.comment:target {
+  background: color-mix(in srgb, var(--color-yellow) 18%, transparent);
+}
+.comment__main {
+  flex: 1;
+  min-width: 0;
+}
+.comment__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+}
+.comment__meta time {
+  color: var(--commons-muted);
+  font-size: var(--text-sm);
+}
+.comment__body {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mention {
+  padding: 0 0.2em;
+  border-radius: 0.3em;
+  background: color-mix(in srgb, var(--color-cyan) 18%, transparent);
+  font-weight: 600;
+}
+.comment__delete {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+}
+.comments__form {
+  margin-top: var(--space-4);
+}
+.comments__form label {
+  font-weight: 600;
+}
+.mention-box {
+  position: relative;
+}
+.mention-box textarea {
+  width: 100%;
+}
+.mention-list {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  z-index: 20;
+  min-width: 16rem;
+  max-width: 100%;
+  margin: 2px 0 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+  border: 1px solid var(--commons-card-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+}
+.mention-list li {
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+.mention-list li.is-active,
+.mention-list li:hover {
+  background: var(--color-surface-subtle);
+}
+
+/* Radio and checkbox rows (used in pop-ups such as Add to agenda, Add a poll and the poll page). */
+.choice-group {
+  border: 1px solid var(--color-surface-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.choice-group legend {
+  font-weight: 700;
+  padding: 0 0.25rem;
+}
+
+.choice {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  font-weight: 400;
+}
+
+.choice > input[type="radio"],
+.choice > input[type="checkbox"] {
+  padding: 0;
+  flex: none;
+}

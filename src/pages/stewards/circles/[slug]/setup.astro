@@ -1,10 +1,31 @@
 ---
+// New-circle setup (Roadmap 4.3–4.5). Steps in order: welcome statement → Purpose/Aim and Domain
+// (required) → members and roles → other elements (add-ons and the meeting notes template) →
+// name and page details. Each step saves on its own. "Finish setup" stays off until the minimum
+// from Q4.2 is in place: name, Aims, Domain, a Leader and a parent circle (Central by default).
+// A new circle's first Purpose/Aim & Domain go through the parent circle's approval (Q4.3).
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
+import CircleRolesManager from "../../../../components/CircleRolesManager.astro";
+import RichTextEditor from "../../../../components/RichTextEditor.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
+import { OPTIONAL_ELEMENTS } from "../../../../lib/circle-elements";
 import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
-import { CIRCLE_MODULES, getCircleBySlug, listUsedCircleColorTokens } from "../../../../lib/db";
+import { circleTemplates } from "../../../../lib/meeting-notes";
+import {
+  aimsDomainApproverCircle,
+  canApproveAimsDomain,
+  circleSetupMissing,
+  getAimsDomain,
+  getCircleBySlug,
+  getCircleFamily,
+  listMeetingTemplates,
+  listActiveStewardsSimple,
+  listCircleElements,
+  listCircleMembers,
+  listUsedCircleColorTokens,
+} from "../../../../lib/db";
 
 const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
@@ -14,28 +35,46 @@ const slug = Astro.params.slug ?? "";
 const circle = await getCircleBySlug(slug, user.id);
 if (!circle) return Astro.redirect("/stewards/circles");
 
-const canEdit = circle.membership === "lead" || hasRole(user, "admin");
+const isAdmin = hasRole(user, "admin");
+const canEdit = circle.membership === "lead" || isAdmin;
 if (!canEdit) return Astro.redirect(`/stewards/circles/${slug}`);
 
 const variant = normalizeCircleColorToken(circle.color_token);
 const usedColors = await listUsedCircleColorTokens(circle.id);
 const availableColors = getAvailableCircleColors(usedColors, circle.color_token);
 
-const activeModules = new Set(
-  (circle.enabled_modules || "members|events|resources|decisions").split("|").filter(Boolean),
-);
+const isCentral = circle.slug === "central";
+const family = await getCircleFamily(circle.id);
+const parentName = isCentral ? null : family.parent?.name ?? "Central Circle";
+const aimsDomain = await getAimsDomain(circle.id);
+const adDraft = aimsDomain.pending ?? aimsDomain.approved;
+const selfApproves = await canApproveAimsDomain(circle.id, { id: user.id, isAdmin });
+const approver = await aimsDomainApproverCircle(circle.id);
+const members = await listCircleMembers(circle.id);
+const stewards = await listActiveStewardsSimple();
+const elements = await listCircleElements(circle.id);
+const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
+const missing = await circleSetupMissing(circle.id);
+const leader = members.find((m) => m.direct && m.roles.some((r) => r.role === "leader"));
+const done = circle.setup_completed === 1;
+const circleUrl = `/stewards/circles/${circle.slug}`;
 
-const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint: string }> = {
-  members: { label: "Members list", hint: "Show circle leads and members on the circle page." },
-  events: { label: "Upcoming events", hint: "Display upcoming gatherings linked to this circle." },
-  resources: { label: "Resources", hint: "Let members share links, docs, and notes." },
-  decisions: { label: "Decision log", hint: "Record sociocratic consent decisions openly." },
-};
+const checklist = [
+  { label: "Name", ok: circle.name.trim() !== "", note: circle.name, step: "step-details" },
+  {
+    label: "Purpose/Aim and Domain",
+    ok: !!adDraft,
+    note: aimsDomain.approved ? "approved" : aimsDomain.pending ? "written, waiting for approval" : "not written yet",
+    step: "step-aims",
+  },
+  { label: "A Leader", ok: !!leader, note: leader ? leader.display_name : "nobody yet", step: "step-members" },
+  { label: "Parent circle", ok: true, note: parentName ?? "none (Central Circle is the top circle)", step: null },
+];
 ---
 <Base title={`Set up ${circle.name}`} active="circles" user={user}>
   <p class="crumb">
     <a href="/stewards/circles">Circles</a> /
-    <a href={`/stewards/circles/${circle.slug}`}>{circle.name}</a> /
+    <a href={circleUrl}>{circle.name}</a> /
     Setup
   </p>
 
@@ -44,61 +83,195 @@ const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint:
     <div>
       <h1>Set up {circle.name}</h1>
       <p class="lede">
-        You’ve been assigned to lead this circle. Pick the modules you want on the circle page, fill in
-        your intro and “How to join” guide, and launch it for the alliance.
+        Work through the steps in order. Each step saves on its own, so you can stop and come back any time.
       </p>
     </div>
   </header>
 
-  <form id="circle-setup-form" class="setup-form" data-slug={circle.slug}>
-    <fieldset class="setup-step">
-      <legend>Step 1 · Pick your circle modules</legend>
-      <p class="meta">Choose which sections appear on the circle’s page. You can change these anytime in Edit.</p>
-      <div class="module-grid">
-        {CIRCLE_MODULES.map((mod) => (
-          <label class="module-option">
-            <input type="checkbox" name="modules" value={mod} checked={activeModules.has(mod)} />
+  <div class="setup-layout">
+    <aside class="setup-checklist" aria-labelledby="needed-heading">
+      <h2 id="needed-heading">Needed to finish setup</h2>
+      <ul>
+        {checklist.map((c) => (
+          <li class:list={[{ ok: c.ok }]}>
+            <span class="tick" aria-hidden="true">{c.ok ? "✓" : "○"}</span>
             <span>
-              <strong>{moduleInfo[mod].label}</strong>
-              <span class="meta">{moduleInfo[mod].hint}</span>
+              {c.step ? <a href={`#${c.step}`}>{c.label}</a> : c.label}
+              <span class="visually-hidden">{c.ok ? "(done)" : "(still needed)"}</span>
+              <span class="meta">{c.note}</span>
             </span>
-          </label>
+          </li>
         ))}
-      </div>
-    </fieldset>
+      </ul>
+      <ol class="step-links">
+        <li><a href="#step-welcome">Welcome statement</a></li>
+        <li><a href="#step-aims">Purpose/Aim and Domain</a></li>
+        <li><a href="#step-members">Members and roles</a></li>
+        <li><a href="#step-elements">Other elements</a></li>
+        <li><a href="#step-details">Name and page details</a></li>
+      </ol>
+    </aside>
 
-    <fieldset class="setup-step">
-      <legend>Step 2 · Fill out your circle details</legend>
-      <label>
-        Circle name
-        <input name="name" required maxlength="120" value={circle.name} />
-      </label>
-      <label>
-        Short description
-        <textarea name="description" rows="3" maxlength="1000" placeholder="What is this circle’s purpose?">{circle.description}</textarea>
-      </label>
-      <label>
-        Welcome note
-        <textarea name="welcomeNote" rows="4" maxlength="4000" placeholder="A warm welcome or current priorities for visitors…">{circle.welcome_note}</textarea>
-      </label>
-      <label>
-        How to join (shown when stewards click “How to join”)
-        <textarea name="howToJoin" rows="4" maxlength="4000" placeholder="Explain how stewards can get involved, meeting times, or what skills help most…">{circle.how_to_join}</textarea>
-      </label>
-      <label data-resources-field>
-        Resources intro
-        <textarea name="resourcesBlurb" rows="2" maxlength="1000" placeholder="Optional intro above your shared resources…">{circle.resources_blurb}</textarea>
-      </label>
-      <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
-      <input type="hidden" name="status" value={circle.status} />
-    </fieldset>
+    <div class="setup-steps" data-slug={circle.slug} data-circle-id={circle.id}>
+      <section class="setup-step" id="step-welcome" aria-labelledby="step-welcome-h">
+        <h2 id="step-welcome-h"><span class="step-num">1</span> Welcome statement <span class="optional">optional</span></h2>
+        <p class="meta">A warm welcome or current news, shown at the top of the circle page.</p>
+        <form class="stack" data-step-form="welcome">
+          <label>
+            <span class="visually-hidden">Welcome statement</span>
+            <textarea name="text" rows="4" maxlength="4000" placeholder="Welcome! We’re the circle that…">{circle.welcome_note}</textarea>
+          </label>
+          <div class="step-actions">
+            <button class="btn btn--primary" type="submit">Save and continue</button>
+            <a class="btn btn--quiet" href="#step-aims">Skip</a>
+          </div>
+          <p class="form-status" data-step-status role="status"></p>
+        </form>
+      </section>
 
-    <div class="setup-actions">
-      <button class="btn btn--primary" type="submit">Complete setup &amp; open circle</button>
-      <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}`}>Skip for now</a>
+      <section class="setup-step" id="step-aims" aria-labelledby="step-aims-h">
+        <h2 id="step-aims-h"><span class="step-num">2</span> Purpose/Aim and Domain <span class="required">required</span></h2>
+        {aimsDomain.approved && !aimsDomain.pending && <p class="meta">Approved. You can still change them here.</p>}
+        {aimsDomain.pending && (
+          <p class="meta">
+            Written and waiting for approval by {approver && approver.id !== circle.id ? `a named role of ${approver.name}` : "a named role"} or an admin.
+            Until then the circle shows as “Waiting for approval”.
+          </p>
+        )}
+        {!adDraft && (
+          <p class="meta">
+            {selfApproves
+              ? "Because you can approve them yourself, they go live as soon as you save."
+              : `After you save, ${approver && approver.id !== circle.id ? `a named role of ${approver.name}` : "a named role"} or an admin approves them. Until then the circle shows as “Waiting for approval”.`}
+          </p>
+        )}
+        <form class="stack" data-step-form="aims">
+          <div class="ad-pair">
+            <RichTextEditor name="aims" label="Purpose/Aim" help="What do we want to accomplish?" value={adDraft?.aims_html ?? ""} />
+            <RichTextEditor name="domain" label="Domain" help="What are the areas of activity?" value={adDraft?.domain_html ?? ""} />
+          </div>
+          <div class="step-actions">
+            <button class="btn btn--primary" type="submit">Save and continue</button>
+          </div>
+          <p class="form-status" data-step-status role="status"></p>
+        </form>
+      </section>
+
+      <section class="setup-step" id="step-members" aria-labelledby="step-members-h">
+        <h2 id="step-members-h"><span class="step-num">3</span> Members and roles <span class="required">a Leader is required</span></h2>
+        <CircleRolesManager
+          slug={circle.slug}
+          circleName={circle.name}
+          isCentral={isCentral}
+          members={members}
+          stewards={stewards}
+        />
+        <div class="step-actions">
+          <a class="btn btn--primary" href="#step-elements">Continue</a>
+        </div>
+      </section>
+
+      <section class="setup-step" id="step-elements" aria-labelledby="step-elements-h">
+        <h2 id="step-elements-h"><span class="step-num">4</span> Other elements <span class="optional">optional</span></h2>
+        <p class="meta">
+          Every circle already has the standard elements: Purpose/Aim and Domain, Members and roles, Meetings and events,
+          Meeting notes, Agenda, Decision log, Resources, How to join, Terms of Reference and Parent circle.
+          Pick any other sociocratic elements that help define this circle. You fill them in on the Edit page.
+        </p>
+        <form data-step-form="elements">
+          <fieldset class="element-grid">
+            <legend class="visually-hidden">Add-on elements</legend>
+            {OPTIONAL_ELEMENTS.filter((e) => e.key !== "welcome").map((e) => (
+              <label class="element-option">
+                <input type="checkbox" name="elements" value={e.key} checked={elements.has(e.key)} disabled={elements.has(e.key)} />
+                <span>
+                  <strong>{e.label}</strong>
+                  {e.kind === "soon" && <span class="soon-tag">coming soon</span>}
+                  {elements.has(e.key) && <span class="soon-tag">added</span>}
+                  <span class="meta">{e.help}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <div class="step-actions">
+            <button class="btn btn--primary" type="submit">Add the ticked elements</button>
+          </div>
+          <p class="form-status" data-step-status role="status"></p>
+        </form>
+
+        <div class="template-form">
+          <h3>Meeting notes templates</h3>
+          <p class="meta">
+            Ready to use: {notesTemplates.map((t) => t.label).join(", ")}. Notes for each scheduled meeting will be made
+            from the matching template when it starts. Change them, or add your own, any time in the circle’s Commons.
+          </p>
+          <div class="step-actions">
+            <a class="btn btn--quiet" href={`/stewards/commons/templates/${circle.slug}`} target="_blank" rel="noopener">
+              Open the templates<span class="visually-hidden"> (opens in a new tab)</span>
+            </a>
+            <a class="btn btn--primary" href="#step-details">Continue</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="setup-step" id="step-details" aria-labelledby="step-details-h">
+        <h2 id="step-details-h"><span class="step-num">5</span> Name and page details</h2>
+        <form class="stack" data-step-form="details">
+          <label>
+            Circle name
+            <input name="name" required maxlength="120" value={circle.name} />
+          </label>
+          <label>
+            One line purpose statement (shown on the circle’s card)
+            <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?">{circle.description}</textarea>
+          </label>
+          <label>
+            How to join (shown when stewards click “How to join”)
+            <textarea name="howToJoin" rows="4" maxlength="4000" placeholder="Explain how stewards can get involved, meeting times, or what skills help most…">{circle.how_to_join}</textarea>
+          </label>
+          <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
+
+          <input type="hidden" name="resourcesBlurb" value={circle.resources_blurb} />
+          <input type="hidden" name="status" value={circle.status} />
+          <div class="step-actions">
+            <button class="btn btn--primary" type="submit">Save details</button>
+          </div>
+          <p class="form-status" data-step-status role="status"></p>
+        </form>
+      </section>
+
+      <section class="setup-finish" aria-labelledby="finish-h">
+        <h2 id="finish-h">{done ? "Setup is finished" : "Finish setup"}</h2>
+        {done ? (
+          <p class="meta">This circle is set up. Keep changing things any time from the Edit page.</p>
+        ) : missing.length > 0 ? (
+          <p class="meta" id="finish-help">
+            Still needed: {missing.join(", ")}. The button turns on once these are saved.
+          </p>
+        ) : (
+          <p class="meta" id="finish-help">Everything needed is in place.</p>
+        )}
+        <div class="step-actions">
+          {done ? (
+            <a class="btn btn--primary" href={circleUrl}>Go to the circle page</a>
+          ) : (
+            <button
+              class="btn btn--primary"
+              type="button"
+              data-finish
+              disabled={missing.length > 0}
+              aria-describedby="finish-help"
+            >
+              Finish setup &amp; open circle
+            </button>
+          )}
+          <a class="btn btn--quiet" href={`${circleUrl}/edit`}>Go to the Edit page</a>
+          {!done && <a class="btn btn--quiet" href={circleUrl}>Come back later</a>}
+        </div>
+        <p class="form-status" data-finish-status role="status"></p>
+      </section>
     </div>
-    <p id="setup-status" role="status"></p>
-  </form>
+  </div>
 </Base>
 
 <style>
@@ -130,48 +303,173 @@ const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint:
     font-size: var(--text-sm);
   }
 
-  .setup-form {
+  .setup-layout {
     display: grid;
-    gap: var(--space-6);
-    max-width: 42rem;
+    grid-template-columns: 15rem 1fr;
+    gap: var(--space-8);
+    align-items: start;
   }
 
-  .setup-step {
+  @media (max-width: 52rem) {
+    .setup-layout {
+      grid-template-columns: 1fr;
+    }
+
+    .setup-layout .setup-checklist {
+      position: static;
+    }
+  }
+
+  .setup-checklist {
+    position: sticky;
+    top: var(--space-4);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-4);
+    font-size: var(--text-sm);
+  }
+
+  .setup-checklist h2 {
+    font-size: var(--text-md);
+    margin: 0 0 var(--space-3);
+  }
+
+  .setup-checklist ul {
+    list-style: none;
+    margin: 0 0 var(--space-4);
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .setup-checklist ul li {
+    display: grid;
+    grid-template-columns: 1.25rem 1fr;
+    gap: var(--space-1);
+  }
+
+  .setup-checklist ul li > span:last-child {
+    display: grid;
+  }
+
+  .setup-checklist .tick {
+    font-weight: 700;
+    color: var(--color-muted);
+  }
+
+  .setup-checklist ul li.ok .tick {
+    color: var(--color-success, #2e7d32);
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .step-links {
+    margin: 0;
+    padding-left: var(--space-5);
+    display: grid;
+    gap: var(--space-1);
+    border-top: 1px solid var(--color-surface-subtle);
+    padding-top: var(--space-3);
+  }
+
+  .setup-steps {
+    display: grid;
+    gap: var(--space-6);
+    max-width: 48rem;
+  }
+
+  .setup-step,
+  .setup-finish {
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-md);
     padding: var(--space-5);
     display: grid;
     gap: var(--space-3);
+    scroll-margin-top: var(--space-4);
   }
 
-  .setup-step legend {
-    font-weight: 700;
-    font-size: var(--text-md);
-    padding: 0 var(--space-2);
+  .setup-finish {
+    background: var(--color-surface-subtle);
   }
 
-  .setup-step > label {
+  .setup-step h2,
+  .setup-finish h2 {
+    margin: 0;
+    font-size: var(--text-lg, 1.25rem);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .step-num {
+    display: inline-grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 50%;
+    background: var(--color-ink, #222);
+    color: var(--color-surface, #fff);
+    font-size: var(--text-sm);
+  }
+
+  .optional,
+  .required {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    color: var(--color-ink-soft);
+  }
+
+  .required {
+    background: var(--color-accent-soft, #fdecc8);
+  }
+
+  .stack {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .stack > label {
     display: grid;
     gap: var(--space-1);
     font-size: var(--text-sm);
     font-weight: 700;
   }
 
-  .setup-step input:not([type="checkbox"]),
-  .setup-step textarea {
+  .stack input:not([type="checkbox"]),
+  .stack textarea {
     font: inherit;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
   }
 
-  .module-grid {
+  .ad-pair {
     display: grid;
-    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  .element-grid {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
     grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
   }
 
-  .module-option {
+  .element-option {
     display: flex;
     gap: var(--space-3);
     align-items: flex-start;
@@ -179,61 +477,150 @@ const moduleInfo: Record<(typeof CIRCLE_MODULES)[number], { label: string; hint:
     border: 1px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
     cursor: pointer;
+    font-size: var(--text-sm);
   }
 
-  .module-option span {
+  .element-option span {
     display: grid;
     gap: 0.15rem;
   }
 
-  .setup-actions {
+  .soon-tag {
+    justify-self: start;
+    font-size: 0.75rem;
+    padding: 0 0.4rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    color: var(--color-ink-soft);
+  }
+
+  .template-form {
+    margin-top: var(--space-4);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-surface-subtle);
+  }
+
+  .step-actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-3);
     align-items: center;
   }
+
+  .form-status {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
 </style>
 
 <script>
-  const form = document.querySelector<HTMLFormElement>("#circle-setup-form");
-  const statusEl = document.querySelector<HTMLParagraphElement>("#setup-status");
-  const resourcesField = document.querySelector<HTMLElement>("[data-resources-field]");
-  const resourcesCheckbox = form?.querySelector<HTMLInputElement>('input[name="modules"][value="resources"]');
+  const root = document.querySelector<HTMLElement>(".setup-steps");
+  const slug = root?.dataset.slug ?? "";
+  const circleId = Number(root?.dataset.circleId);
+  const SCROLL_KEY = "circle-setup-scroll";
 
-  function syncResourcesVisibility() {
-    if (!resourcesField || !resourcesCheckbox) return;
-    resourcesField.hidden = !resourcesCheckbox.checked;
+  // After a step saves, reload (so the checklist updates) and land on the next step.
+  const pending = sessionStorage.getItem(SCROLL_KEY);
+  if (pending) {
+    sessionStorage.removeItem(SCROLL_KEY);
+    // Wait for the page (and the browser's own scroll restore) before jumping to the step.
+    if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+    const jump = () => setTimeout(() => document.getElementById(pending)?.scrollIntoView({ block: "start" }), 50);
+    if (document.readyState === "complete") jump();
+    else window.addEventListener("load", jump, { once: true });
   }
-  syncResourcesVisibility();
-  resourcesCheckbox?.addEventListener("change", syncResourcesVisibility);
+  function reloadAt(stepId: string) {
+    sessionStorage.setItem(SCROLL_KEY, stepId);
+    location.reload();
+  }
 
-  form?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!statusEl) return;
-    statusEl.textContent = "Saving circle setup…";
-    const fields = new FormData(form);
-    const enabledModules = fields.getAll("modules").map(String);
-    const res = await fetch("/api/circles/update", {
+  async function post(url: string, body: Record<string, unknown>) {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        slug: form.dataset.slug,
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, data } as { ok: boolean; data: Record<string, any> };
+  }
+
+  const steps: Record<string, (form: HTMLFormElement, status: HTMLElement) => Promise<void>> = {
+    async welcome(form, status) {
+      const text = String(new FormData(form).get("text") ?? "");
+      if (!text.trim()) {
+        document.getElementById("step-aims")?.scrollIntoView({ block: "start" });
+        return;
+      }
+      status.textContent = "Saving…";
+      const added = await post("/api/circles/elements", { action: "add", slug, key: "welcome" });
+      const saved = added.ok && (await post("/api/circles/elements", { action: "save", slug, key: "welcome", text }));
+      if (saved && saved.ok) return reloadAt("step-aims");
+      status.textContent = (saved && saved.data.error) || added.data.error || "Couldn’t save the welcome statement.";
+    },
+    async aims(form, status) {
+      const fields = new FormData(form);
+      status.textContent = "Saving…";
+      const res = await post("/api/circles/aims-domain", {
+        action: "propose",
+        circleId,
+        aims: fields.get("aims"),
+        domain: fields.get("domain"),
+      });
+      if (res.ok) return reloadAt("step-members");
+      status.textContent = res.data.error ?? "Couldn’t save Purpose/Aim and Domain.";
+    },
+    async elements(form, status) {
+      const keys = new FormData(form).getAll("elements").map(String);
+      if (keys.length === 0) {
+        status.textContent = "Tick the elements you want to add first.";
+        return;
+      }
+      status.textContent = "Adding…";
+      for (const key of keys) {
+        const res = await post("/api/circles/elements", { action: "add", slug, key });
+        if (!res.ok) {
+          status.textContent = res.data.error ?? "Couldn’t add that element.";
+          return;
+        }
+      }
+      reloadAt("step-elements");
+    },
+    async details(form, status) {
+      const fields = new FormData(form);
+      status.textContent = "Saving…";
+      const res = await post("/api/circles/update", {
+        slug,
         name: fields.get("name"),
         description: fields.get("description"),
-        welcomeNote: fields.get("welcomeNote"),
         howToJoin: fields.get("howToJoin"),
         resourcesBlurb: fields.get("resourcesBlurb"),
         colorToken: fields.get("colorToken"),
         status: fields.get("status"),
-        enabledModules,
-        setupCompleted: true,
-      }),
+      });
+      if (res.ok) return reloadAt("finish-h");
+      status.textContent = res.data.error ?? "Couldn’t save the details.";
+    },
+  };
+
+  document.querySelectorAll<HTMLFormElement>("[data-step-form]").forEach((form) => {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const status = form.querySelector<HTMLElement>("[data-step-status]");
+      const run = steps[form.dataset.stepForm ?? ""];
+      if (status && run) run(form, status);
     });
-    const data = await res.json();
+  });
+
+  const finishBtn = document.querySelector<HTMLButtonElement>("[data-finish]");
+  const finishStatus = document.querySelector<HTMLElement>("[data-finish-status]");
+  finishBtn?.addEventListener("click", async () => {
+    if (!finishStatus) return;
+    finishStatus.textContent = "Finishing setup…";
+    const res = await post("/api/circles/setup", { action: "finish", slug });
     if (res.ok) {
-      window.location.href = `/stewards/circles/${form.dataset.slug}`;
+      window.location.href = `/stewards/circles/${slug}`;
       return;
     }
-    statusEl.textContent = data.error ?? "Couldn’t save circle setup.";
+    finishStatus.textContent = res.data.error ?? "Couldn’t finish setup.";
   });
 </script>

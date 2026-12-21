@@ -24,6 +24,7 @@ export const POST: APIRoute = async ({ request }) => {
   const patch: {
     status?: StewardUser["status"];
     roles?: string[];
+    isAdmin?: boolean;
     profile_type?: "steward" | "partner";
   } = {};
 
@@ -33,11 +34,14 @@ export const POST: APIRoute = async ({ request }) => {
   if (Array.isArray(body.roles)) {
     patch.roles = body.roles.filter((r): r is string => typeof r === "string");
   }
+  if (typeof body.isAdmin === "boolean") {
+    patch.isAdmin = body.isAdmin;
+  }
   if (body.profile_type === "steward" || body.profile_type === "partner") {
     patch.profile_type = body.profile_type;
   }
 
-  if (!patch.status && !patch.roles && !patch.profile_type) {
+  if (!patch.status && !patch.roles && patch.isAdmin === undefined && !patch.profile_type) {
     return Response.json({ error: "Nothing to update." }, { status: 400 });
   }
 

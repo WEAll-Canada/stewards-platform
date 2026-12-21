@@ -1,9 +1,30 @@
 ---
+import PersonName from "../../components/PersonName.astro";
 import Base from "../../layouts/Base.astro";
+import EventItem from "../../components/EventItem.astro";
+import CircleColorSelect from "../../components/CircleColorSelect.astro";
 import { currentUser, hasRole } from "../../lib/auth";
-import { listCirclesForUser, listEventsForUser } from "../../lib/db";
+import { getAvailableCircleColors } from "../../lib/circle-colors";
 import {
+  listCirclesForUser,
+  listEventApprovalQueue,
+  listEventsForUser,
+  listMySubmittedEvents,
+  listPodMeetingNotes,
+  listPodMembers,
+  listPodsForUser,
+  podIsClosed,
+} from "../../lib/db";
+import {
+  EVENT_AUDIENCES,
+  EVENT_SUB_LABELS,
+  EVENT_TYPES,
+  REPEAT_RULES,
   buildMonthGrid,
+  describeRepeat,
+  eventAudienceLabel,
+  eventSubLabel,
+  eventTypeLabel,
   formatEventWhen,
   isOngoing,
   isToday,
@@ -14,11 +35,55 @@ const user = await currentUser(Astro.request);
 if (!user) return Astro.redirect("/stewards/login");
 if (user.status !== "active") return Astro.redirect("/stewards/pending");
 
-const events = await listEventsForUser(user.id);
-const circles = await listCirclesForUser(user.id);
-const canCreate = hasRole(user, "admin") || hasRole(user, "circle_lead") || hasRole(user, "steward");
+const isAdmin = hasRole(user, "admin");
+const events = await listEventsForUser(user.id, isAdmin);
+const allCircles = await listCirclesForUser(user.id);
+// Stewards add events to circles they belong to; admins to any circle.
+const circles = isAdmin ? allCircles : allCircles.filter((c) => c.membership);
+const canCreate = isAdmin || hasRole(user, "circle_lead") || hasRole(user, "steward");
+const approvalQueue = await listEventApprovalQueue({ id: user.id, isAdmin });
+const mySubmitted = await listMySubmittedEvents(user.id);
+
+// Pods (5.4): approved pods for everyone, plus the viewer's own waiting ones (admins: all waiting).
+const todayIso = new Date().toISOString().slice(0, 10);
+// Waiting first, then open, then closed or declined (newest first within each).
+const podRank = (p: { status: string; ends_on: string | null; circle_id: number | null }) =>
+  p.status === "pending" ? 0 : p.status === "approved" && !podIsClosed(p, todayIso) ? 1 : 2;
+const pods = (await listPodsForUser({ id: user.id, isAdmin })).sort((a, b) => podRank(a) - podRank(b) || b.id - a.id);
+const podMembers = await listPodMembers(pods.map((p) => p.id));
+// Pod meeting notes (Q7.4): members, the starter and admins see all; others only notes for all stewards.
+const podNotes = await listPodMeetingNotes(pods.map((p) => p.id));
+const podInsider = (p: (typeof pods)[number]) => isAdmin || !!p.is_member || p.created_by === user.id;
+const visiblePodNotes = (p: (typeof pods)[number]) =>
+  (podNotes.get(p.id) ?? []).filter((n) => podInsider(p) || n.visibility === "stewards");
+const openPods = pods.filter((p) => p.status === "approved" && !podIsClosed(p, todayIso));
+// Any steward can add meetings to any open pod (Q5.8).
+const myOpenPods = openPods;
+const podStatusText = (p: (typeof pods)[number]) =>
+  p.status === "pending"
+    ? "Waiting for admin approval"
+    : p.status === "declined"
+      ? "Declined"
+      : p.circle_id
+        ? "Became a circle"
+        : podIsClosed(p, todayIso)
+          ? "Closed"
+          : "Open";
+const availableColors = isAdmin ? getAvailableCircleColors(allCircles.map((c) => c.color_token)) : [];
+const pendingPodCount = pods.filter((p) => p.status === "pending" && isAdmin).length;
+
+// Filters (5.8): circles and types that actually appear in the list.
+const filterCircles = [
+  ...new Map(events.filter((e) => e.circle_id).map((e) => [e.circle_id, e.circle_name ?? ""])).entries(),
+].sort((a, b) => a[1].localeCompare(b[1]));
+
+const filterPods = [
+  ...new Map(events.filter((e) => e.pod_id).map((e) => [e.pod_id, e.pod_name ?? ""])).entries(),
+].sort((a, b) => a[1].localeCompare(b[1]));
 
 const now = new Date();
+const podMeetings = (podId: number) =>
+  events.filter((e) => e.pod_id === podId && isUpcoming(e, now.getTime()));
 const happeningNow = events.filter((e) => isOngoing(e, now.getTime()));
 const todayEvents = events.filter((e) => isToday(e, now) && !isOngoing(e, now.getTime()));
 const upcoming = events.filter((e) => isUpcoming(e, now.getTime()) && !isToday(e, now));
@@ -50,44 +115,116 @@ for (const e of events) {
       <h1>Events</h1>
       <p class="lede">What’s on now, what’s coming, and a month view for planning.</p>
       <p class="subscribe">
+        <button class="btn btn--accent" type="button" data-subscribe>Subscribe to my calendar</button>
         <a class="btn btn--quiet" href="/api/events/calendar">Download calendar (.ics)</a>
-        <span class="meta">Subscribe in Google Calendar, Outlook, or Apple Calendar.</span>
+        <span class="meta">Each event also has its own “Add to Google Calendar” link.</span>
       </p>
     </div>
     <div class="view-toggle" role="tablist" aria-label="Events view">
       <button type="button" class="view-toggle__btn is-active" data-view="list" aria-selected="true">List</button>
       <button type="button" class="view-toggle__btn" data-view="calendar" aria-selected="false">Calendar</button>
+      <button type="button" class="view-toggle__btn" data-view="pods" aria-selected="false">
+        Pods{pendingPodCount > 0 && <span class="count-badge" data-pending-pods>{pendingPodCount}</span>}
+      </button>
     </div>
   </header>
+
+  {approvalQueue.length > 0 && (
+    <section class="review-panel" id="approvals" data-approval-queue aria-labelledby="approvals-heading">
+      <h2 id="approvals-heading">Waiting for your approval</h2>
+      <p class="meta">Stewards submitted these events. They stay hidden from everyone else until approved.</p>
+      <ul class="review-list">
+        {approvalQueue.map((e) => (
+          <li class="review-item" data-review-id={e.id}>
+            <strong>{e.title}</strong>
+            <div class="meta">
+              {eventTypeLabel(e.event_type)}
+              {e.sub_label && ` · ${eventSubLabel(e.sub_label)}`}
+              {` · ${eventAudienceLabel(e.visibility)}`}
+              {e.circle_name ? ` · ${e.circle_name}` : e.pod_name ? "" : " · No circle"}
+              {e.pod_name && ` · Pod: ${e.pod_name}`}
+            </div>
+            <div class="meta">
+              {formatEventWhen(e)}
+              {e.location && ` · ${e.location}`}
+              {" · submitted by "}<PersonName id={e.created_by} name={e.created_by_name} />
+            </div>
+            {e.repeat_rule && (
+              <div class="meta" data-series>
+                Repeats: {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)} ({e.series_count} meetings, approved or declined together)
+              </div>
+            )}
+            {e.description && <p>{e.description}</p>}
+            <div class="dir-actions">
+              <button class="btn btn--primary review-btn" type="button" data-decision="approved">Approve</button>
+              <button class="btn btn--quiet review-btn" type="button" data-decision="declined">Decline</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
+  {mySubmitted.length > 0 && (
+    <section class="review-panel review-panel--mine" data-my-submitted aria-labelledby="mine-heading">
+      <h2 id="mine-heading">Your submitted events</h2>
+      <ul class="review-list">
+        {mySubmitted.map((e) => (
+          <li class="review-item">
+            <strong>{e.title}</strong>
+            <span class:list={["status-pill", { "status-pill--declined": e.status === "declined" }]}>
+              {e.status === "declined" ? "Declined" : "Waiting for approval"}
+            </span>
+            <div class="meta">
+              {formatEventWhen(e)} · {eventTypeLabel(e.event_type)}
+              {e.circle_name && ` · ${e.circle_name}`}
+            </div>
+            {e.repeat_rule && (
+              <div class="meta">
+                Repeats: {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)} ({e.series_count} meetings)
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
+  <form class="event-filters" data-event-filters aria-label="Filter events">
+    <label>
+      Circle
+      <select name="circle">
+        <option value="">All circles</option>
+        {filterCircles.map(([id, name]) => <option value={String(id)}>{name}</option>)}
+      </select>
+    </label>
+    <label>
+      Type
+      <select name="type">
+        <option value="">All types</option>
+        {EVENT_TYPES.map((t) => <option value={t.value}>{t.label}</option>)}
+      </select>
+    </label>
+    {filterPods.length > 0 && (
+      <label>
+        Pod
+        <select name="pod">
+          <option value="">All pods</option>
+          {filterPods.map(([id, name]) => <option value={String(id)}>{name}</option>)}
+        </select>
+      </label>
+    )}
+    <label class="event-filters__check">
+      <input type="checkbox" name="mine" /> Only my RSVPs
+    </label>
+  </form>
 
   <div data-events-panel="list">
     {happeningNow.length > 0 && (
       <section class="events-section events-section--now">
         <h2>Happening now</h2>
         <ul class="event-list">
-          {happeningNow.map((e) => (
-            <li data-id={e.id} class="event-item event-item--now">
-              <div class="event-item__badge">Live</div>
-              <strong>{e.title}</strong>
-              <div class="meta">
-                {formatEventWhen(e)}
-                {e.location && ` · ${e.location}`}
-                {e.circle_name && ` · ${e.circle_name}`}
-                {e.rsvp && ` · your RSVP: ${e.rsvp}`}
-              </div>
-              <p class="attendance">
-                {e.going_count} going · {e.interested_count} interested · {e.maybe_count} maybe
-                {e.going_names.length > 0 && ` · ${e.going_names.join(", ")}`}
-              </p>
-              {e.description && <p>{e.description}</p>}
-              <div class="dir-actions">
-                <button class="btn btn--primary rsvp-btn" type="button" data-status="going">Going</button>
-                <button class="btn btn--accent rsvp-btn" type="button" data-status="interested">Interested</button>
-                <button class="btn btn--quiet rsvp-btn" type="button" data-status="maybe">Maybe</button>
-                <button class="btn btn--quiet rsvp-btn" type="button" data-status="cancelled">Cancel RSVP</button>
-              </div>
-            </li>
-          ))}
+          {happeningNow.map((e) => <EventItem event={e} variant="now" />)}
         </ul>
       </section>
     )}
@@ -96,78 +233,28 @@ for (const e of events) {
       <section class="events-section">
         <h2>Today</h2>
         <ul class="event-list">
-          {todayEvents.map((e) => (
-            <li data-id={e.id} class="event-item event-item--today">
-              <strong>{e.title}</strong>
-              <div class="meta">
-                {formatEventWhen(e)}
-                {e.location && ` · ${e.location}`}
-                {e.circle_name && ` · ${e.circle_name}`}
-                {e.rsvp && ` · your RSVP: ${e.rsvp}`}
-              </div>
-              <p class="attendance">
-                {e.going_count} going · {e.interested_count} interested · {e.maybe_count} maybe
-                {e.going_names.length > 0 && ` · ${e.going_names.join(", ")}`}
-              </p>
-              {e.description && <p>{e.description}</p>}
-              <div class="dir-actions">
-                <button class="btn btn--primary rsvp-btn" type="button" data-status="going">Going</button>
-                <button class="btn btn--accent rsvp-btn" type="button" data-status="interested">Interested</button>
-                <button class="btn btn--quiet rsvp-btn" type="button" data-status="maybe">Maybe</button>
-                <button class="btn btn--quiet rsvp-btn" type="button" data-status="cancelled">Cancel RSVP</button>
-              </div>
-            </li>
-          ))}
+          {todayEvents.map((e) => <EventItem event={e} variant="today" />)}
         </ul>
       </section>
     )}
 
-    <section class="events-section">
+    <section class="events-section" data-always>
       <h2>Upcoming</h2>
       {upcoming.length === 0 ? (
         <p class="meta">No upcoming events yet.</p>
       ) : (
         <ul class="event-list">
-          {upcoming.map((e) => (
-            <li data-id={e.id} class="event-item">
-              <strong>{e.title}</strong>
-              <div class="meta">
-                {formatEventWhen(e)}
-                {e.location && ` · ${e.location}`}
-                {e.circle_name && ` · ${e.circle_name}`}
-                {e.rsvp && ` · your RSVP: ${e.rsvp}`}
-              </div>
-              <p class="attendance">
-                {e.going_count} going · {e.interested_count} interested · {e.maybe_count} maybe
-                {e.going_names.length > 0 && ` · ${e.going_names.join(", ")}`}
-              </p>
-              {e.description && <p>{e.description}</p>}
-              <div class="dir-actions">
-                <button class="btn btn--primary rsvp-btn" type="button" data-status="going">Going</button>
-                <button class="btn btn--accent rsvp-btn" type="button" data-status="interested">Interested</button>
-                <button class="btn btn--quiet rsvp-btn" type="button" data-status="maybe">Maybe</button>
-                <button class="btn btn--quiet rsvp-btn" type="button" data-status="cancelled">Cancel RSVP</button>
-              </div>
-            </li>
-          ))}
+          {upcoming.map((e) => <EventItem event={e} />)}
         </ul>
       )}
+      <p class="meta" data-no-match hidden>No events match these filters.</p>
     </section>
 
     {past.length > 0 && (
       <section class="events-section events-section--past">
         <h2>Recent</h2>
         <ul class="event-list">
-          {past.slice(0, 5).map((e) => (
-            <li data-id={e.id} class="event-item">
-              <strong>{e.title}</strong>
-              <div class="meta">
-                {formatEventWhen(e)}
-                {e.location && ` · ${e.location}`}
-                {e.circle_name && ` · ${e.circle_name}`}
-              </div>
-            </li>
-          ))}
+          {past.slice(0, 5).map((e) => <EventItem event={e} variant="past" />)}
         </ul>
       </section>
     )}
@@ -193,16 +280,326 @@ for (const e of events) {
               }}
             >
               {cell.day && <div class="calendar__day">{cell.day}</div>}
-              {dayEvents.slice(0, 3).map((e) => (
-                <div class="calendar__event" title={e.title}>{e.title}</div>
+              {dayEvents.map((e) => (
+                <div
+                  class="calendar__event"
+                  title={`${e.title} (${eventTypeLabel(e.event_type)})`}
+                  data-circle={e.circle_id ?? ""}
+                  data-type={e.event_type}
+                  data-pod={e.pod_id ?? ""}
+                  data-rsvpd={e.rsvp && e.rsvp !== "cancelled" ? "yes" : "no"}
+                >
+                  {e.title}
+                </div>
               ))}
-              {dayEvents.length > 3 && <div class="calendar__more">+{dayEvents.length - 3}</div>}
             </div>
           );
         })}
       </div>
     </section>
   </div>
+
+
+  <div data-events-panel="pods" id="pods" hidden>
+    <section class="pods-intro">
+      <div>
+        <h2>Pods</h2>
+        <p class="meta">
+          A pod is a small, temporary group around a shared interest, for organizing loose meetings.
+          Anyone can start one; an admin approves it. Anyone can add a meeting to a pod; its starter approves it.
+        </p>
+      </div>
+      <button class="btn btn--primary" type="button" data-start-pod>+ Start a pod</button>
+    </section>
+
+    {pods.length === 0 ? (
+      <p class="meta" data-no-pods>No pods yet. Start the first one!</p>
+    ) : (
+      <ul class="pod-list">
+        {pods.map((p) => {
+          const members = podMembers.get(p.id) ?? [];
+          const closed = podIsClosed(p, todayIso);
+          const open = p.status === "approved" && !closed;
+          const meetings = podMeetings(p.id);
+          return (
+            <li
+              class:list={["pod-card", { "pod-card--closed": closed || p.status === "declined", "pod-card--pending": p.status === "pending" }]}
+              data-pod-id={p.id}
+              data-pod-name={p.name}
+            >
+              <div class="pod-card__head">
+                <h3>{p.name}</h3>
+                <span class:list={["status-pill", { "status-pill--declined": p.status === "declined" }]} data-pod-status>
+                  {podStatusText(p)}
+                </span>
+              </div>
+              <p>{p.description}</p>
+              <p class="meta">
+                Started by <PersonName id={p.created_by} name={p.created_by_name} /> · {p.member_count} {p.member_count === 1 ? "member" : "members"}
+                {p.ends_on && ` · ${closed && !p.circle_id ? "ended" : "ends"} ${p.ends_on}`}
+              </p>
+              {members.length > 0 && (
+                <ul class="meta pod-card__members" data-pod-member-list>
+                  {members.map((m) => <li><PersonName id={m.user_id} name={m.display_name} /></li>)}
+                </ul>
+              )}
+              {p.circle_id && p.circle_slug && (
+                <p class="pod-card__circle">
+                  Now the circle <a href={`/stewards/circles/${p.circle_slug}`}>{p.circle_name}</a>.
+                </p>
+              )}
+
+              {(open || meetings.length > 0) && (
+                <div class="pod-card__meetings">
+                  <h4>Upcoming meetings</h4>
+                  {meetings.length === 0 ? (
+                    <p class="meta">No meetings planned yet.</p>
+                  ) : (
+                    <ul>
+                      {meetings.map((e) => (
+                        <li>
+                          <a href={`#event-${e.id}`} data-go-event={e.id}>{e.title}</a>
+                          <span class="meta"> · {formatEventWhen(e)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {(visiblePodNotes(p).length > 0 || (p.status === "approved" && podInsider(p))) && (
+                <div class="pod-card__meetings pod-card__notes">
+                  <h4>Meeting notes</h4>
+                  {visiblePodNotes(p).length === 0 ? (
+                    <p class="meta">No notes yet. Notes are made when each pod meeting starts.</p>
+                  ) : (
+                    <ul>
+                      {visiblePodNotes(p).slice(0, 8).map((n) => (
+                        <li><a href={`/stewards/meetings/${n.id}`}>{n.meeting_date} · {n.title}</a></li>
+                      ))}
+                    </ul>
+                  )}
+                  {p.status === "approved" && podInsider(p) && (
+                    <button class="btn btn--quiet" type="button" data-add-pod-notes data-pod-id={p.id} data-pod-name={p.name}>
+                      + Add notes
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div class="dir-actions">
+                {open && !p.is_member && (
+                  <button class="btn btn--primary pod-btn" type="button" data-pod-action="join">Join</button>
+                )}
+                {open && (
+                  <button class="btn btn--accent" type="button" data-add-pod-meeting>+ Add a meeting</button>
+                )}
+                {!!p.is_member && p.status !== "declined" && !p.circle_id && (
+                  <button class="btn btn--quiet pod-btn" type="button" data-pod-action="leave">Leave</button>
+                )}
+                {isAdmin && p.status === "pending" && (
+                  <>
+                    <button class="btn btn--primary pod-btn" type="button" data-pod-action="review" data-decision="approved">Approve</button>
+                    <button class="btn btn--quiet pod-btn" type="button" data-pod-action="review" data-decision="declined">Decline</button>
+                  </>
+                )}
+                {isAdmin && open && members.length > 0 && (
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    data-convert-pod
+                    data-pod-description={p.description}
+                    data-pod-members={JSON.stringify(members)}
+                    data-pod-starter={p.created_by}
+                  >
+                    Turn into a circle
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </div>
+
+  <dialog id="add-pod-notes-dialog" class="popup">
+    <form class="stack" data-add-pod-notes-form>
+      <h2>Add meeting notes</h2>
+      <p class="meta">For a pod meeting that wasn’t scheduled as an event. Starts from the Loose meeting template.</p>
+      <input type="hidden" name="podId" />
+      <label>Meeting name <input name="title" required maxlength="120" /></label>
+      <label>Date <input type="date" name="date" required value={todayIso} /></label>
+      <fieldset class="choice-group">
+        <legend>Who can see the notes</legend>
+        <label class="choice"><input type="radio" name="visibility" value="circle" checked /> <span>Pod members only</span></label>
+        <label class="choice"><input type="radio" name="visibility" value="stewards" /> <span>All stewards</span></label>
+      </fieldset>
+      <div class="dir-actions">
+        <button type="submit" class="btn btn--primary">Add notes</button>
+        <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
+      </div>
+      <p role="status" class="form-error" data-add-pod-notes-status></p>
+    </form>
+  </dialog>
+
+  <dialog id="subscribe-dialog" class="popup">
+    <div class="stack">
+      <h2>Subscribe to my calendar</h2>
+      <p class="meta">
+        Add this private link to your calendar app once, and the events you can see here keep showing up there,
+        including changes and cancellations. Calendar apps usually check for updates every few hours.
+      </p>
+      <label>
+        Your private calendar link
+        <input type="text" readonly data-feed-url value="Making your link…" />
+      </label>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="button" data-copy-feed>Copy link</button>
+        <a class="btn btn--accent" href="#" data-feed-webcal>Open in Apple / Outlook</a>
+        <a class="btn btn--accent" href="#" target="_blank" rel="noopener noreferrer" data-feed-google>Add to Google Calendar</a>
+      </div>
+      <p class="meta">
+        Keep this link to yourself: anyone with it can see your events. If it gets shared by mistake,{" "}
+        <button class="link-btn" type="button" data-reset-feed>make a new link</button>{" "}and the old one stops working.
+      </p>
+      <p role="status" data-feed-status></p>
+      <div class="dir-actions">
+        <button class="btn btn--quiet" type="button" data-close-dialog>Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="edit-event-dialog" class="popup">
+    <form id="edit-event-form" class="stack">
+      <h2>Edit event</h2>
+      <input type="hidden" name="eventId" />
+      <fieldset class="choice-group" data-scope-group hidden>
+        <legend>This is a repeating event. Change…</legend>
+        <label class="choice"><input type="radio" name="scope" value="one" checked /> <span>Only this meeting</span></label>
+        <label class="choice"><input type="radio" name="scope" value="all" /> <span>This and all upcoming meetings <span class="meta">(times move by the same amount)</span></span></label>
+      </fieldset>
+      <label>Title <input name="title" required maxlength="200" /></label>
+      <fieldset class="choice-group" data-edit-types>
+        <legend>Type of meeting</legend>
+        {EVENT_TYPES.map((t) => (
+          <label class="choice">
+            <input type="radio" name="eventType" value={t.value} required />
+            <span><strong>{t.label}</strong></span>
+          </label>
+        ))}
+      </fieldset>
+      <label>
+        Label (optional)
+        <select name="subLabel">
+          <option value="">None</option>
+          {EVENT_SUB_LABELS.map((t) => <option value={t.value}>{t.label}</option>)}
+        </select>
+      </label>
+      <fieldset class="choice-group">
+        <legend>Who can see it?</legend>
+        {EVENT_AUDIENCES.map((a) => (
+          <label class="choice">
+            <input type="radio" name="visibility" value={a.value} required />
+            <span>{a.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <label>
+        Circle
+        <select name="circleId">
+          <option value="">No circle (whole alliance)</option>
+          {circles.map((c) => <option value={c.id}>{c.name}</option>)}
+        </select>
+      </label>
+      <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
+      <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
+      <label>Location <input name="location" maxlength="200" /></label>
+      <label>Description <textarea name="description" rows="3" maxlength="4000"></textarea></label>
+      <p class="meta">People who RSVP’d get a notice if the time or place changes.</p>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="submit">Save changes</button>
+        <button class="btn btn--quiet" type="button" data-close-dialog>Cancel</button>
+      </div>
+      <p id="edit-event-status" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="event-action-dialog" class="popup">
+    <form id="event-action-form" class="stack">
+      <h2 data-action-title>Pause event</h2>
+      <p data-action-text></p>
+      <input type="hidden" name="eventId" />
+      <input type="hidden" name="action" />
+      <fieldset class="choice-group" data-scope-group hidden>
+        <legend>This is a repeating event. Apply to…</legend>
+        <label class="choice"><input type="radio" name="scope" value="one" checked /> <span>Only this meeting</span></label>
+        <label class="choice"><input type="radio" name="scope" value="all" /> <span>This and all upcoming meetings</span></label>
+      </fieldset>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="submit" data-action-confirm>Pause</button>
+        <button class="btn btn--quiet" type="button" data-close-dialog>Keep as is</button>
+      </div>
+      <p id="event-action-status" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="start-pod-dialog" class="popup">
+    <form id="start-pod-form" class="stack">
+      <h2>Start a pod</h2>
+      <p class="meta">
+        {isAdmin
+          ? "As an admin, your pod opens straight away."
+          : "An admin will check your pod before others can see and join it. You can see it here meanwhile."}
+      </p>
+      <label>Name <input name="name" required maxlength="120" placeholder="e.g. Doughnut economics reading group" /></label>
+      <label>
+        What is it about?
+        <textarea name="description" rows="3" required maxlength="1000" placeholder="The interest that brings people together, and what you hope to do."></textarea>
+      </label>
+      <label>
+        End date <span class="meta">(optional; after this the pod shows as closed but is kept for reference)</span>
+        <input name="endsOn" type="date" min={todayIso} />
+      </label>
+      <div class="dir-actions">
+        <button class="btn btn--primary" type="submit">{isAdmin ? "Start pod" : "Submit pod"}</button>
+        <button class="btn btn--quiet" type="button" data-close-dialog>Cancel</button>
+      </div>
+      <p id="start-pod-status" role="status"></p>
+    </form>
+  </dialog>
+
+  {isAdmin && (
+    <dialog id="convert-pod-dialog" class="popup">
+      <form id="convert-pod-form" class="stack">
+        <h2>Turn this pod into a circle</h2>
+        <p class="meta">
+          Its members become circle members, with the Leader you choose. The circle then goes through
+          the normal setup steps, and the pod closes with a link to the new circle.
+        </p>
+        <input type="hidden" name="podId" />
+        <label>Circle name <input name="name" required maxlength="120" /></label>
+        <label>
+          Parent circle
+          <select name="parentId">
+            <option value="">Central Circle (default)</option>
+            {allCircles.filter((c) => c.slug !== "central").map((c) => <option value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+        <label>Leader <select name="leaderId" required></select></label>
+        <label>
+          One line purpose statement <span class="meta">(optional)</span>
+          <textarea name="description" rows="2" maxlength="1000"></textarea>
+        </label>
+        <CircleColorSelect availableColors={availableColors} />
+        <div class="dir-actions">
+          <button class="btn btn--primary" type="submit">Create the circle</button>
+          <button class="btn btn--quiet" type="button" data-close-dialog>Cancel</button>
+        </div>
+        <p id="convert-pod-status" role="status"></p>
+      </form>
+    </dialog>
+  )}
 
   {canCreate && (
     <section class="add-event" data-add-event>
@@ -211,28 +608,82 @@ for (const e of events) {
       </button>
       <div class="add-event__form" hidden data-add-panel>
         <h2>Add an event</h2>
+        {!isAdmin && (
+          <p class="meta" data-approval-note>
+            Your event will be checked before it appears for others: by an admin, or by a Leader, Delegate,
+            Facilitator or Secretary of its circle. If you hold one of those roles in the circle, it goes up
+            straight away.
+          </p>
+        )}
         <form id="event-form" class="stack" style="max-width: 32rem;">
           <label>Title <input name="title" required maxlength="200" /></label>
-          <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
-          <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
-          <label>Location <input name="location" maxlength="200" placeholder="Online" /></label>
-          <label>Description <textarea name="description" rows="3" maxlength="4000"></textarea></label>
+
+          <fieldset class="choice-group">
+            <legend>Type of meeting <span class="req">(required)</span></legend>
+            {EVENT_TYPES.map((t) => (
+              <label class="choice">
+                <input type="radio" name="eventType" value={t.value} required />
+                <span><strong>{t.label}</strong> <span class="meta">{t.hint}</span></span>
+              </label>
+            ))}
+          </fieldset>
+
           <label>
-            Visibility
-            <select name="visibility">
-              <option value="stewards">Stewards</option>
-              <option value="public">Public</option>
-              <option value="circle">Circle only</option>
+            Label (optional)
+            <select name="subLabel">
+              <option value="">None</option>
+              {EVENT_SUB_LABELS.map((t) => <option value={t.value}>{t.label}</option>)}
             </select>
           </label>
+
+          <fieldset class="choice-group">
+            <legend>Who can see it? <span class="req">(required)</span></legend>
+            {EVENT_AUDIENCES.map((a) => (
+              <label class="choice">
+                <input type="radio" name="visibility" value={a.value} required />
+                <span>{a.label}</span>
+              </label>
+            ))}
+            <p class="meta">Meeting notes for this event will be visible to the same people.</p>
+          </fieldset>
+
           <label>
-            Circle (if circle-only)
+            Circle <span class="meta" data-circle-hint>(optional; required for circle-members-only)</span>
             <select name="circleId">
-              <option value="">—</option>
+              <option value="">No circle (whole alliance)</option>
               {circles.map((c) => <option value={c.id}>{c.name}</option>)}
             </select>
           </label>
-          <button class="btn btn--primary" type="submit">Create event</button>
+
+          {myOpenPods.length > 0 && (
+            <label>
+              Pod <span class="meta">(optional; pod meetings are Loose meetings)</span>
+              <select name="podId" data-pod-select>
+                <option value="">No pod</option>
+                {myOpenPods.map((p) => <option value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          )}
+
+          <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
+          <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
+          <div class="repeat-row">
+            <label>
+              Repeats
+              <select name="repeat" data-repeat>
+                <option value="">Doesn’t repeat</option>
+                {REPEAT_RULES.map((r) => <option value={r.value}>{r.label}</option>)}
+              </select>
+            </label>
+            <label data-repeat-until hidden>
+              Until
+              <input name="repeatUntil" type="date" />
+            </label>
+          </div>
+          <p class="meta" data-repeat-summary hidden></p>
+          <label>Location <input name="location" maxlength="200" placeholder="Online" /></label>
+          <label>Description <textarea name="description" rows="3" maxlength="4000"></textarea></label>
+          <button class="btn btn--primary" type="submit">{isAdmin ? "Create event" : "Submit event"}</button>
           <p id="event-status" role="status"></p>
         </form>
       </div>
@@ -242,6 +693,226 @@ for (const e of events) {
 </Base>
 
 <style>
+  .link-btn {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--color-highlight);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  [data-feed-url] {
+    width: 100%;
+    font-family: var(--font-mono, monospace);
+    font-size: var(--text-xs);
+  }
+
+  .review-panel {
+    margin-bottom: var(--space-8);
+    padding: var(--space-5, 1.25rem);
+    border: 1px solid var(--color-surface-subtle);
+    border-left: 3px solid var(--color-hot);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+  }
+
+  .review-panel--mine {
+    border-left-color: var(--color-cyan);
+  }
+
+  .review-panel h2 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-lg);
+  }
+
+  .review-list {
+    list-style: none;
+    padding: 0;
+    margin: var(--space-4) 0 0;
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .review-item + .review-item {
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-surface-subtle);
+  }
+
+  .status-pill {
+    margin-left: var(--space-2);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(0, 169, 224, 0.14);
+  }
+
+  .status-pill--declined {
+    background: rgba(250, 70, 22, 0.14);
+  }
+
+  .event-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    align-items: end;
+    margin-bottom: var(--space-6);
+    font-size: var(--text-sm);
+  }
+
+  .event-filters[hidden] {
+    display: none;
+  }
+
+  .event-filters label {
+    display: grid;
+    gap: 0.25rem;
+    font-weight: 600;
+  }
+
+  .event-filters__check {
+    display: flex !important;
+    align-items: center;
+    gap: var(--space-2) !important;
+    padding-bottom: 0.65rem;
+  }
+
+  .count-badge {
+    display: inline-block;
+    min-width: 1.2rem;
+    margin-left: 0.35rem;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    background: var(--color-hot);
+    color: #fff;
+    font-size: var(--text-xs);
+    line-height: 1.2rem;
+    text-align: center;
+  }
+
+  .pods-intro {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: end;
+    gap: var(--space-4);
+    margin-bottom: var(--space-6);
+  }
+
+  .pods-intro h2 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-lg);
+  }
+
+  .pods-intro p {
+    margin: 0;
+    max-width: 40rem;
+  }
+
+  .pod-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 var(--space-8);
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  .pod-card {
+    padding: var(--space-4) var(--space-5, 1.25rem);
+    border: 1px solid var(--color-surface-subtle);
+    border-top: 3px solid var(--color-cyan);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+  }
+
+  .pod-card__members {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    padding: 0;
+  }
+
+  .pod-card--pending {
+    border-top-color: var(--color-hot);
+  }
+
+  .pod-card--closed {
+    opacity: 0.7;
+    border-top-color: var(--color-surface-subtle);
+  }
+
+  .pod-card__head {
+    display: flex;
+    justify-content: space-between;
+    align-items: start;
+    gap: var(--space-2);
+  }
+
+  .pod-card h3 {
+    margin: 0;
+    font-size: var(--text-base, 1rem);
+  }
+
+  .pod-card p {
+    margin: var(--space-2) 0 0;
+  }
+
+  .pod-card__meetings {
+    margin-top: var(--space-3);
+  }
+
+  .pod-card__meetings h4 {
+    margin: 0 0 var(--space-1, 0.25rem);
+    font-size: var(--text-sm);
+  }
+
+  .pod-card__meetings ul {
+    margin: 0;
+    padding-left: 1.1rem;
+    font-size: var(--text-sm);
+  }
+
+  .repeat-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+  }
+
+  .repeat-row label {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .choice-group {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    padding: var(--space-3) var(--space-4);
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .choice-group legend {
+    font-weight: 700;
+    padding: 0 0.25rem;
+  }
+
+  .choice {
+    display: flex;
+    gap: var(--space-2);
+    align-items: baseline;
+  }
+
+  .req {
+    font-weight: 400;
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
   .events-intro {
     display: flex;
     flex-wrap: wrap;
@@ -259,11 +930,6 @@ for (const e of events) {
     margin: var(--space-3) 0 0;
   }
 
-  .attendance {
-    margin: var(--space-2) 0;
-    font-size: var(--text-sm);
-    color: var(--color-ink-soft);
-  }
 
   .view-toggle {
     display: inline-flex;
@@ -312,32 +978,9 @@ for (const e of events) {
     gap: var(--space-4);
   }
 
-  .event-item {
-    padding-bottom: var(--space-4);
-    border-bottom: 1px solid var(--color-surface-subtle);
-  }
 
-  .event-item--now {
-    border-left: 3px solid var(--color-hot);
-    padding-left: var(--space-4);
-    background: linear-gradient(90deg, rgba(250, 70, 22, 0.06), transparent 60%);
-  }
 
-  .event-item--today {
-    border-left: 3px solid var(--color-cyan);
-    padding-left: var(--space-4);
-  }
 
-  .event-item__badge {
-    display: inline-block;
-    font-family: var(--font-ui);
-    font-size: var(--text-xs);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--color-hot);
-    margin-bottom: var(--space-2);
-  }
 
   .events-section--past {
     opacity: 0.72;
@@ -482,19 +1125,27 @@ for (const e of events) {
     });
   });
 
-  const listPanel = document.querySelector<HTMLElement>('[data-events-panel="list"]');
-  const calPanel = document.querySelector<HTMLElement>('[data-events-panel="calendar"]');
+  const filtersBar = document.querySelector<HTMLElement>("[data-event-filters]");
+  const showView = (view: string) => {
+    document.querySelectorAll<HTMLButtonElement>(".view-toggle__btn").forEach((b) => {
+      const on = b.dataset.view === view;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll<HTMLElement>("[data-events-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.eventsPanel !== view;
+    });
+    // Filters apply to the list and calendar, not the pods tab.
+    if (filtersBar) filtersBar.hidden = view === "pods";
+  };
   document.querySelectorAll<HTMLButtonElement>(".view-toggle__btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll<HTMLButtonElement>(".view-toggle__btn").forEach((b) => {
-        b.classList.toggle("is-active", b === btn);
-        b.setAttribute("aria-selected", b === btn ? "true" : "false");
-      });
-      const view = btn.dataset.view;
-      if (listPanel) listPanel.hidden = view !== "list";
-      if (calPanel) calPanel.hidden = view !== "calendar";
+      const view = btn.dataset.view ?? "list";
+      showView(view);
+      history.replaceState(null, "", view === "pods" ? "#pods" : location.pathname + location.search);
     });
   });
+  if (location.hash === "#pods") showView("pods");
 
   const addRoot = document.querySelector<HTMLElement>("[data-add-event]");
   const addToggle = addRoot?.querySelector<HTMLButtonElement>("[data-add-toggle]");
@@ -529,14 +1180,456 @@ for (const e of events) {
         location: fields.get("location"),
         description: fields.get("description"),
         visibility: fields.get("visibility"),
+        eventType: fields.get("eventType"),
+        subLabel: fields.get("subLabel") ?? "",
         circleId: fields.get("circleId") || null,
+        podId: fields.get("podId") || null,
+        repeat: fields.get("repeat") ?? "",
+        repeatUntil: fields.get("repeatUntil") ?? "",
       }),
     });
     const data = await res.json();
     if (res.ok) {
+      if (data.status === "pending") {
+        eventStatus.textContent =
+          data.count > 1
+            ? `Thanks! Your ${data.count} meetings are waiting for approval.`
+            : "Thanks! Your event is waiting for approval.";
+        setTimeout(() => location.reload(), 1200);
+        return;
+      }
       location.reload();
       return;
     }
     eventStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  // Repeats (5.5): show "Until" and a plain-words summary once a repeat is chosen.
+  const repeatSelect = form?.querySelector<HTMLSelectElement>("[data-repeat]");
+  const untilLabel = form?.querySelector<HTMLElement>("[data-repeat-until]");
+  const untilInput = untilLabel?.querySelector<HTMLInputElement>("input");
+  const repeatSummary = form?.querySelector<HTMLElement>("[data-repeat-summary]");
+  const startInput = form?.querySelector<HTMLInputElement>('input[name="startsAt"]');
+  const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const NTH = ["1st", "2nd", "3rd", "4th", "last"];
+  const updateRepeat = () => {
+    const rule = repeatSelect?.value ?? "";
+    if (untilLabel) untilLabel.hidden = !rule;
+    if (untilInput) untilInput.required = Boolean(rule);
+    if (!repeatSummary) return;
+    const start = startInput?.value ? new Date(`${startInput.value}:00Z`) : null;
+    if (!rule || !start || Number.isNaN(start.getTime())) {
+      repeatSummary.hidden = true;
+      return;
+    }
+    const day = DAYS[start.getUTCDay()];
+    const what =
+      rule === "weekly"
+        ? `every ${day}`
+        : rule === "biweekly"
+          ? `every other ${day}`
+          : `on the ${NTH[Math.min(5, Math.ceil(start.getUTCDate() / 7)) - 1]} ${day} of each month`;
+    const until = untilInput?.value ? ` until ${untilInput.value}` : "";
+    repeatSummary.textContent = `Repeats ${what}${until}. Each meeting gets its own RSVPs.`;
+    repeatSummary.hidden = false;
+  };
+  [repeatSelect, untilInput, startInput].forEach((el) => el?.addEventListener("change", updateRepeat));
+
+  // Circle is required when the audience is "Circle members only".
+  const circleSelect = form?.querySelector<HTMLSelectElement>('select[name="circleId"]');
+  form?.querySelectorAll<HTMLInputElement>('input[name="visibility"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      if (circleSelect) circleSelect.required = radio.checked && radio.value === "circle";
+    });
+  });
+
+  // Approve / decline (5.3).
+  document.querySelectorAll<HTMLElement>("[data-review-id]").forEach((row) => {
+    row.querySelectorAll<HTMLButtonElement>(".review-btn").forEach((button) => {
+      button.addEventListener("click", async () => {
+        row.querySelectorAll<HTMLButtonElement>(".review-btn").forEach((b) => (b.disabled = true));
+        const res = await fetch("/api/events/review", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ eventId: Number(row.dataset.reviewId), decision: button.dataset.decision }),
+        });
+        if (res.ok) {
+          location.reload();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        rsvpStatus.textContent = data.error ?? "Something went wrong.";
+        row.querySelectorAll<HTMLButtonElement>(".review-btn").forEach((b) => (b.disabled = false));
+      });
+    });
+  });
+
+  // Filters (5.8): circle, type, my RSVPs. Applies to the list and the calendar.
+  const filterForm = document.querySelector<HTMLFormElement>("[data-event-filters]");
+  const applyFilters = () => {
+    if (!filterForm) return;
+    const f = new FormData(filterForm);
+    const circle = String(f.get("circle") ?? "");
+    const type = String(f.get("type") ?? "");
+    const pod = String(f.get("pod") ?? "");
+    const mine = f.get("mine") === "on";
+    const matches = (el: HTMLElement) =>
+      (!circle || el.dataset.circle === circle) &&
+      (!type || el.dataset.type === type) &&
+      (!pod || el.dataset.pod === pod) &&
+      (!mine || el.dataset.rsvpd === "yes");
+    document
+      .querySelectorAll<HTMLElement>('[data-events-panel] .event-item, [data-events-panel] .calendar__event')
+      .forEach((el) => (el.hidden = !matches(el)));
+    let anyVisible = false;
+    document.querySelectorAll<HTMLElement>(".events-section").forEach((section) => {
+      const items = [...section.querySelectorAll<HTMLElement>(".event-item")];
+      const visible = items.some((i) => !i.hidden);
+      if (visible) anyVisible = true;
+      if (!section.hasAttribute("data-always")) section.hidden = items.length > 0 && !visible;
+    });
+    const noMatch = document.querySelector<HTMLElement>("[data-no-match]");
+    const filtering = Boolean(circle || type || pod || mine);
+    if (noMatch) noMatch.hidden = !filtering || anyVisible;
+  };
+  filterForm?.addEventListener("change", applyFilters);
+  filterForm?.addEventListener("submit", (e) => e.preventDefault());
+  // Pods (5.4): start, join / leave, approve, add a meeting, turn into a circle.
+  document.querySelectorAll<HTMLDialogElement>("dialog.popup").forEach((dialog) => {
+    dialog.querySelector<HTMLButtonElement>("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+  });
+  const postPod = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/pods", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+  const reloadOnPods = () => {
+    location.hash = "pods";
+    location.reload();
+  };
+
+  const startDialog = document.querySelector<HTMLDialogElement>("#start-pod-dialog");
+  document.querySelector<HTMLButtonElement>("[data-start-pod]")?.addEventListener("click", () => startDialog?.showModal());
+  const startForm = document.querySelector<HTMLFormElement>("#start-pod-form");
+  const startStatus = document.querySelector<HTMLParagraphElement>("#start-pod-status");
+  startForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (startStatus) startStatus.textContent = "Saving…";
+    const f = new FormData(startForm);
+    const { res, data } = await postPod({
+      action: "create",
+      name: f.get("name"),
+      description: f.get("description"),
+      endsOn: f.get("endsOn") ?? "",
+    });
+    if (res.ok) {
+      if (startStatus) {
+        startStatus.textContent =
+          data.status === "pending" ? "Thanks! Your pod is waiting for an admin to approve it." : "Pod started.";
+      }
+      setTimeout(reloadOnPods, data.status === "pending" ? 1200 : 0);
+      return;
+    }
+    if (startStatus) startStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-pod-id]").forEach((card) => {
+    const podId = Number(card.dataset.podId);
+    card.querySelectorAll<HTMLButtonElement>(".pod-btn").forEach((button) => {
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        const { res, data } = await postPod({
+          action: button.dataset.podAction,
+          decision: button.dataset.decision,
+          podId,
+        });
+        if (res.ok) return reloadOnPods();
+        rsvpStatus.textContent = data.error ?? "Something went wrong.";
+        button.disabled = false;
+      });
+    });
+
+    // "+ Add a meeting": open the add form with this pod and Loose meeting chosen.
+    card.querySelector<HTMLButtonElement>("[data-add-pod-meeting]")?.addEventListener("click", () => {
+      if (addPanel?.hidden) addToggle?.click();
+      const podSelect = form?.querySelector<HTMLSelectElement>("[data-pod-select]");
+      if (podSelect) {
+        podSelect.value = String(podId);
+        podSelect.dispatchEvent(new Event("change"));
+      }
+      addRoot?.scrollIntoView({ behavior: "smooth", block: "start" });
+      form?.querySelector<HTMLInputElement>('input[name="title"]')?.focus({ preventScroll: true });
+    });
+  });
+
+  // Picking a pod makes it a Loose meeting.
+  const podSelect = form?.querySelector<HTMLSelectElement>("[data-pod-select]");
+  podSelect?.addEventListener("change", () => {
+    const typeRadios = form?.querySelectorAll<HTMLInputElement>('input[name="eventType"]') ?? [];
+    typeRadios.forEach((r) => {
+      if (podSelect.value) r.checked = r.value === "loose";
+      r.disabled = Boolean(podSelect.value) && r.value !== "loose";
+    });
+  });
+
+  // Links from a pod card to its meetings switch to the list first.
+  document.querySelectorAll<HTMLAnchorElement>("[data-go-event]").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      showView("list");
+      document.querySelector(`#event-${link.dataset.goEvent}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  });
+
+  const convertDialog = document.querySelector<HTMLDialogElement>("#convert-pod-dialog");
+  const convertForm = document.querySelector<HTMLFormElement>("#convert-pod-form");
+  const convertStatus = document.querySelector<HTMLParagraphElement>("#convert-pod-status");
+  document.querySelectorAll<HTMLButtonElement>("[data-convert-pod]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!convertForm || !convertDialog) return;
+      const card = button.closest<HTMLElement>("[data-pod-id]");
+      const members: { user_id: number; display_name: string }[] = JSON.parse(button.dataset.podMembers ?? "[]");
+      (convertForm.elements.namedItem("podId") as HTMLInputElement).value = card?.dataset.podId ?? "";
+      (convertForm.elements.namedItem("name") as HTMLInputElement).value = card?.dataset.podName ?? "";
+      (convertForm.elements.namedItem("description") as HTMLTextAreaElement).value = button.dataset.podDescription ?? "";
+      const leader = convertForm.elements.namedItem("leaderId") as HTMLSelectElement;
+      leader.replaceChildren(
+        ...members.map((m) => {
+          const option = new Option(m.display_name, String(m.user_id));
+          option.selected = String(m.user_id) === button.dataset.podStarter;
+          return option;
+        }),
+      );
+      if (convertStatus) convertStatus.textContent = "";
+      convertDialog.showModal();
+    });
+  });
+  convertForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (convertStatus) convertStatus.textContent = "Creating the circle…";
+    const f = new FormData(convertForm);
+    const { res, data } = await postPod({
+      action: "convert",
+      podId: Number(f.get("podId")),
+      name: f.get("name"),
+      description: f.get("description"),
+      parentId: f.get("parentId") || null,
+      leaderId: Number(f.get("leaderId")),
+      colorToken: f.get("colorToken"),
+    });
+    if (res.ok) {
+      location.href = `/stewards/circles/${data.slug}`;
+      return;
+    }
+    if (convertStatus) convertStatus.textContent = data.error ?? "Something went wrong.";
+  });
+  // Phase 5c (Q5.9–Q5.11): edit, pause / resume, cancel / restore, for one meeting or the whole series.
+  const editDialog = document.querySelector<HTMLDialogElement>("#edit-event-dialog");
+  const editForm = document.querySelector<HTMLFormElement>("#edit-event-form");
+  const editStatus = document.querySelector<HTMLParagraphElement>("#edit-event-status");
+  const actionDialog = document.querySelector<HTMLDialogElement>("#event-action-dialog");
+  const actionForm = document.querySelector<HTMLFormElement>("#event-action-form");
+  const actionStatus = document.querySelector<HTMLParagraphElement>("#event-action-status");
+  const toLocal = (iso: string | null) => (iso ? iso.slice(0, 16) : "");
+  const ACTION_TEXT: Record<string, { title: string; text: string; confirm: string }> = {
+    pause: {
+      title: "Pause this event?",
+      text: "It stays on the list marked “Paused”, with RSVPs and reminders off, until you resume it. People who RSVP’d get a notice.",
+      confirm: "Pause",
+    },
+    resume: { title: "Resume this event?", text: "It goes back to normal, with RSVPs and reminders on.", confirm: "Resume" },
+    cancel: {
+      title: "Cancel this event?",
+      text: "It shows as “Cancelled” for a week, then is deleted. People who RSVP’d get a notice. You can restore it during that week.",
+      confirm: "Cancel event",
+    },
+    restore: { title: "Restore this event?", text: "It goes back on the list as before.", confirm: "Restore" },
+  };
+  const setScope = (formEl: HTMLFormElement, series: boolean) => {
+    const group = formEl.querySelector<HTMLElement>("[data-scope-group]");
+    if (group) group.hidden = !series;
+    const one = formEl.querySelector<HTMLInputElement>('input[name="scope"][value="one"]');
+    if (one) one.checked = true;
+  };
+  const postManage = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/events/manage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  document.querySelectorAll<HTMLElement>(".event-item[data-event]").forEach((row) => {
+    const data = JSON.parse(row.dataset.event ?? "{}");
+    row.querySelectorAll<HTMLButtonElement>(".manage-btn").forEach((button) => {
+      button.addEventListener("click", () => {
+        const action = button.dataset.manageAction ?? "";
+        if (action === "edit") {
+          if (!editForm || !editDialog) return;
+          const el = (name: string) => editForm.elements.namedItem(name) as HTMLInputElement;
+          el("eventId").value = String(data.id);
+          el("title").value = data.title ?? "";
+          el("location").value = data.location ?? "";
+          (editForm.elements.namedItem("description") as HTMLTextAreaElement).value = data.description ?? "";
+          el("startsAt").value = toLocal(data.startsAt);
+          el("endsAt").value = toLocal(data.endsAt);
+          (editForm.elements.namedItem("subLabel") as HTMLSelectElement).value = data.subLabel ?? "";
+          const circle = editForm.elements.namedItem("circleId") as HTMLSelectElement;
+          if (data.circleId && ![...circle.options].some((o) => o.value === String(data.circleId))) {
+            circle.add(new Option(data.circleName ?? "This circle", String(data.circleId)));
+          }
+          circle.value = data.circleId ? String(data.circleId) : "";
+          editForm.querySelectorAll<HTMLInputElement>('input[name="eventType"]').forEach((r) => {
+            r.checked = r.value === data.eventType;
+            r.disabled = Boolean(data.podId) && r.value !== "loose";
+          });
+          editForm.querySelectorAll<HTMLInputElement>('input[name="visibility"]').forEach((r) => {
+            r.checked = r.value === data.visibility;
+          });
+          setScope(editForm, data.series);
+          if (editStatus) editStatus.textContent = "";
+          editDialog.showModal();
+          return;
+        }
+        if (!actionForm || !actionDialog) return;
+        const words = ACTION_TEXT[action];
+        (actionForm.elements.namedItem("eventId") as HTMLInputElement).value = String(data.id);
+        (actionForm.elements.namedItem("action") as HTMLInputElement).value = action;
+        actionForm.querySelector("[data-action-title]")!.textContent = words.title;
+        actionForm.querySelector("[data-action-text]")!.textContent = `${data.title}: ${words.text}`;
+        actionForm.querySelector("[data-action-confirm]")!.textContent = words.confirm;
+        setScope(actionForm, data.series);
+        if (actionStatus) actionStatus.textContent = "";
+        actionDialog.showModal();
+      });
+    });
+  });
+
+  editForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (editStatus) editStatus.textContent = "Saving…";
+    const f = new FormData(editForm);
+    const { res, data } = await postManage({
+      action: "edit",
+      eventId: Number(f.get("eventId")),
+      scope: f.get("scope") ?? "one",
+      title: f.get("title"),
+      startsAt: toIso(String(f.get("startsAt") ?? "")),
+      endsAt: toIso(String(f.get("endsAt") ?? "")) || null,
+      location: f.get("location"),
+      description: f.get("description"),
+      visibility: f.get("visibility"),
+      eventType: f.get("eventType") ?? "loose",
+      subLabel: f.get("subLabel") ?? "",
+      circleId: f.get("circleId") || null,
+    });
+    if (res.ok) {
+      if (data.status === "pending" && editStatus) {
+        editStatus.textContent = "Saved. Because it moved to another circle, it’s waiting for approval again.";
+        setTimeout(() => location.reload(), 1500);
+        return;
+      }
+      location.reload();
+      return;
+    }
+    if (editStatus) editStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  actionForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (actionStatus) actionStatus.textContent = "Saving…";
+    const f = new FormData(actionForm);
+    const { res, data } = await postManage({
+      action: f.get("action"),
+      eventId: Number(f.get("eventId")),
+      scope: f.get("scope") ?? "one",
+    });
+    if (res.ok) {
+      location.reload();
+      return;
+    }
+    if (actionStatus) actionStatus.textContent = data.error ?? "Something went wrong.";
+  });
+
+  // 5.7: private calendar subscription link.
+  const subDialog = document.querySelector<HTMLDialogElement>("#subscribe-dialog");
+  const feedInput = subDialog?.querySelector<HTMLInputElement>("[data-feed-url]");
+  const feedStatus = subDialog?.querySelector<HTMLElement>("[data-feed-status]");
+  const showFeed = (d: { url: string; webcal: string }) => {
+    if (feedInput) feedInput.value = d.webcal;
+    subDialog?.querySelector<HTMLAnchorElement>("[data-feed-webcal]")?.setAttribute("href", d.webcal);
+    subDialog
+      ?.querySelector<HTMLAnchorElement>("[data-feed-google]")
+      ?.setAttribute("href", `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(d.webcal)}`);
+  };
+  const loadFeed = async (reset: boolean) => {
+    const res = await fetch("/api/events/feed-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reset }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (feedStatus) feedStatus.textContent = data.error ?? "Something went wrong.";
+      return;
+    }
+    showFeed(data);
+    if (feedStatus) feedStatus.textContent = reset ? "New link made. The old one no longer works." : "";
+  };
+  document.querySelector<HTMLButtonElement>("[data-subscribe]")?.addEventListener("click", () => {
+    subDialog?.showModal();
+    void loadFeed(false);
+  });
+  subDialog?.querySelector<HTMLButtonElement>("[data-copy-feed]")?.addEventListener("click", async () => {
+    if (!feedInput) return;
+    try {
+      await navigator.clipboard.writeText(feedInput.value);
+      if (feedStatus) feedStatus.textContent = "Copied.";
+    } catch {
+      feedInput.select();
+      if (feedStatus) feedStatus.textContent = "Select the link and copy it.";
+    }
+  });
+  subDialog?.querySelector<HTMLButtonElement>("[data-reset-feed]")?.addEventListener("click", () => {
+    if (confirm("Make a new link? Calendars using the old link will stop updating until you add the new one.")) {
+      void loadFeed(true);
+    }
+  });
+</script>
+
+<script>
+  // Pod meeting notes (Q7.4): + Add notes for a pod meeting that wasn't scheduled.
+  const podNotesDialog = document.querySelector<HTMLDialogElement>("#add-pod-notes-dialog");
+  const podNotesForm = document.querySelector<HTMLFormElement>("[data-add-pod-notes-form]");
+  document.querySelectorAll<HTMLButtonElement>("[data-add-pod-notes]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!podNotesForm || !podNotesDialog) return;
+      podNotesForm.podId.value = btn.dataset.podId ?? "";
+      podNotesForm.querySelector<HTMLInputElement>("[name=title]")!.value = `${btn.dataset.podName ?? "Pod"} meetup`;
+      podNotesDialog.showModal();
+    }),
+  );
+  podNotesDialog?.querySelector("[data-close-dialog]")?.addEventListener("click", () => podNotesDialog.close());
+  podNotesForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const out = podNotesForm.querySelector<HTMLElement>("[data-add-pod-notes-status]")!;
+    const data = Object.fromEntries(new FormData(podNotesForm));
+    const res = await fetch("/api/meetings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", ...data, podId: Number(data.podId), type: "loose" }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = result.error ?? "Couldn’t add the notes.";
+      return;
+    }
+    location.href = result.href;
   });
 </script>

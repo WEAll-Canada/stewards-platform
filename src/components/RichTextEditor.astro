@@ -1,0 +1,173 @@
+---
+// Simple rich text editor with no library (Roadmap Q0.1): bold, italic, headings, lists, links.
+// Reusable: put it inside a <form>; its value is posted as `name` (HTML). The server must clean
+// it with cleanRichText() from src/lib/rich-text.ts before saving and before showing.
+// Swap for a library editor later (operator TODO) without changing callers.
+import { cleanRichText } from "../lib/rich-text";
+
+interface Props {
+  name: string;
+  label: string;
+  /** Helper text shown under the label. */
+  help?: string;
+  value?: string;
+  placeholder?: string;
+}
+
+const { name, label, help, value = "", placeholder = "" } = Astro.props;
+const id = `rte-${name}-${Math.random().toString(36).slice(2, 8)}`;
+const initial = cleanRichText(value);
+---
+<div class="rte" data-rte>
+  <span class="rte__label" id={`${id}-label`}>{label}</span>
+  {help && <p class="rte__help" id={`${id}-help`}>{help}</p>}
+  <div class="rte__toolbar" role="toolbar" aria-label={`Formatting for ${label}`}>
+    <button type="button" data-cmd="bold" title="Bold" aria-label="Bold"><strong>B</strong></button>
+    <button type="button" data-cmd="italic" title="Italic" aria-label="Italic"><em>I</em></button>
+    <button type="button" data-cmd="heading" title="Heading" aria-label="Heading">H</button>
+    <button type="button" data-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">• List</button>
+    <button type="button" data-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1. List</button>
+    <button type="button" data-cmd="link" title="Link" aria-label="Add a link">Link</button>
+    <button type="button" data-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Clear</button>
+  </div>
+  <div
+    class="rte__area"
+    id={id}
+    contenteditable="true"
+    role="textbox"
+    aria-multiline="true"
+    aria-labelledby={`${id}-label`}
+    aria-describedby={help ? `${id}-help` : undefined}
+    data-placeholder={placeholder}
+    data-rte-area
+    set:html={initial}
+  />
+  <input type="hidden" name={name} value={initial} data-rte-value />
+</div>
+
+<style is:global>
+  .rte {
+    display: grid;
+    gap: var(--space-1);
+  }
+
+  .rte__label {
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+
+  .rte__help {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .rte__toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    margin-top: var(--space-1);
+  }
+
+  .rte__toolbar button {
+    font: inherit;
+    font-size: var(--text-sm);
+    padding: 0.15rem 0.55rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    cursor: pointer;
+  }
+
+  .rte__toolbar button:hover,
+  .rte__toolbar button:focus-visible {
+    background: var(--color-surface-subtle);
+  }
+
+  .rte__area {
+    min-height: 7rem;
+    max-height: 22rem;
+    overflow-y: auto;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    line-height: 1.5;
+  }
+
+  .rte__area:focus {
+    outline: 2px solid var(--color-blue);
+    outline-offset: 1px;
+  }
+
+  .rte__area:empty::before {
+    content: attr(data-placeholder);
+    color: var(--color-muted);
+  }
+
+  .rte__area > :first-child {
+    margin-top: 0;
+  }
+
+  .rte__area > :last-child {
+    margin-bottom: 0;
+  }
+
+  .rte__area h3,
+  .rte__area h4 {
+    font-size: var(--text-md);
+    margin: var(--space-2) 0 var(--space-1);
+  }
+</style>
+
+<script>
+  function init(root: HTMLElement) {
+    if (root.dataset.rteReady) return;
+    root.dataset.rteReady = "1";
+    const area = root.querySelector<HTMLElement>("[data-rte-area]");
+    const field = root.querySelector<HTMLInputElement>("[data-rte-value]");
+    if (!area || !field) return;
+    const sync = () => {
+      field.value = area.innerHTML;
+    };
+    area.addEventListener("input", sync);
+    document.execCommand("defaultParagraphSeparator", false, "p");
+
+    // Paste as plain text, so formatting from other apps doesn't come along.
+    area.addEventListener("paste", (event) => {
+      event.preventDefault();
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      document.execCommand("insertText", false, text);
+    });
+
+    root.querySelectorAll<HTMLButtonElement>("[data-cmd]").forEach((btn) => {
+      // Keep the text selection when clicking a toolbar button.
+      btn.addEventListener("mousedown", (event) => event.preventDefault());
+      btn.addEventListener("click", () => {
+        area.focus();
+        const cmd = btn.dataset.cmd ?? "";
+        if (cmd === "heading") {
+          const current = String(document.queryCommandValue("formatBlock")).toLowerCase();
+          document.execCommand("formatBlock", false, current === "h3" ? "p" : "h3");
+        } else if (cmd === "link") {
+          const url = window.prompt("Link address (starting with https://)", "https://");
+          if (!url || url === "https://") return;
+          if (!/^(https?:\/\/|mailto:)/i.test(url.trim())) {
+            window.alert("Links need to start with https://, http:// or mailto:");
+            return;
+          }
+          document.execCommand("createLink", false, url.trim());
+        } else if (cmd === "removeFormat") {
+          document.execCommand("removeFormat");
+          document.execCommand("unlink");
+        } else {
+          document.execCommand(cmd);
+        }
+        sync();
+      });
+    });
+  }
+
+  document.querySelectorAll<HTMLElement>("[data-rte]").forEach(init);
+</script>

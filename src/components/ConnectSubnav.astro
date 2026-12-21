@@ -1,9 +1,28 @@
 ---
+import MeetSuggestions from "./MeetSuggestions.astro";
+import { currentUser, hasRole } from "../lib/auth";
+import { countUnreadMessageThreads } from "../lib/db";
+
 interface Props {
-  active: "directory" | "match" | "network" | "messages";
+  active: "directory" | "match" | "network" | "messages" | "forums";
 }
 const { active } = Astro.props;
+// Roadmap 9.5: unread conversations badge on the Messages tab.
+const viewer = await currentUser(Astro.request);
+// Roadmap 14.3 (Q14.4, Rebecca): "People you might like to meet" sits above the tabs, so it shows
+// on every Connect tab.
+const unread = viewer?.status === "active" ? await countUnreadMessageThreads(viewer.id) : 0;
 ---
+{viewer?.status === "active" && (
+  <section class="meet-section" id="meet" aria-labelledby="meet-heading">
+    <h2 id="meet-heading">People you might like to meet</h2>
+    <p class="meet-section__lede">
+      Stewards who share your interests. Send one a message to suggest a short buddy call, or join a pod.
+    </p>
+    <MeetSuggestions viewer={{ id: viewer.id, isAdmin: hasRole(viewer, "admin") }} limit={4} layout="row" />
+  </section>
+)}
+
 <nav class="tabs" role="tablist" aria-label="Connect sections">
   <a
     class:list={["tabs__tab", { "is-active": active === "directory" }]}
@@ -40,10 +59,39 @@ const { active } = Astro.props;
     id="tab-messages"
   >
     Messages
+    {unread > 0 && (
+      <span class="tabs__badge" data-messages-badge aria-label={`${unread} unread`}>{unread}</span>
+    )}
+  </a>
+  <a
+    class:list={["tabs__tab", { "is-active": active === "forums" }]}
+    href="/stewards/forums"
+    role="tab"
+    aria-selected={active === "forums"}
+    id="tab-forums"
+  >
+    Forums
   </a>
 </nav>
 
 <style>
+  .meet-section {
+    margin: var(--space-6) 0 0;
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .meet-section h2 {
+    margin: 0 0 var(--space-1);
+    font-size: var(--text-lg);
+  }
+
+  .meet-section__lede {
+    margin: 0 0 var(--space-4);
+    color: var(--color-muted);
+  }
+
   /* Same tab pattern as Profile / Settings */
   .tabs {
     display: flex;
@@ -60,6 +108,19 @@ const { active } = Astro.props;
     padding: var(--space-2) var(--space-3);
     border-bottom: 2px solid transparent;
     margin-bottom: -1px;
+  }
+
+  .tabs__badge {
+    display: inline-block;
+    min-width: 1.1rem;
+    padding: 0 0.3rem;
+    margin-left: 0.25rem;
+    border-radius: 999px;
+    background: var(--color-hot);
+    color: var(--color-ink);
+    font-size: 0.7rem;
+    line-height: 1.1rem;
+    text-align: center;
   }
 
   .tabs__tab.is-active {

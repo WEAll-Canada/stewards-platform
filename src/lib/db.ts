@@ -1,6 +1,29 @@
 // The only place SQL queries live. Pages and API routes call these functions.
 import { env } from "cloudflare:workers";
 import { CORE_RESOURCES } from "./commons";
+import type { TemplateRow } from "./meeting-notes";
+import {
+  MEETING_TYPE_LABELS,
+  buildMeetingNotesHtml,
+  circleTemplates,
+  fillAgendaSection,
+  notesVisibilityFor,
+  standardTemplate,
+  type MeetingType,
+  type NotesVisibility,
+} from "./meeting-notes";
+import { eventSubLabel, formatEventWhen } from "./events";
+import { agendaHref, sortByPriority } from "./agenda";
+import { cleanRichText, richTextToPlain } from "./rich-text";
+import { defaultDashboardLayout, normalizeDashboardLayout, sameLayout, type PanelSetting } from "./dashboard-panels";
+import {
+  CENTRAL_CIRCLE_SLUG,
+  NAMED_ROLE_LABELS,
+  NAMED_ROLES,
+  type NamedRole,
+  sortRoles,
+  todayIso,
+} from "./circle-roles";
 import {
   CIRCLE_COLOR_TOKENS,
   type CircleColorToken,
@@ -462,11 +485,53 @@ export async function listAdminPeople(filters: {
   return people;
 }
 
+/** Named circle roles per person, for the People page: "Leader of Policy", etc. */
+export async function listNamedRolesByUser(): Promise<Map<number, { circle_name: string; role: NamedRole }[]>> {
+  const { results } = await env.DB.prepare(
+    `SELECT ra.user_id, ra.role, c.name AS circle_name
+     FROM circle_role_assignments ra JOIN circles c ON c.id = ra.circle_id
+     ORDER BY c.name COLLATE NOCASE`,
+  ).all<{ user_id: number; role: NamedRole; circle_name: string }>();
+  const map = new Map<number, { circle_name: string; role: NamedRole }[]>();
+  for (const r of results) {
+    const list = map.get(r.user_id) ?? [];
+    list.push({ circle_name: r.circle_name, role: r.role });
+    map.set(r.user_id, list);
+  }
+  return map;
+}
+
+/** One person's named circle roles, for their profile pop-up anywhere on the site (Roadmap 9.4). */
+export async function listNamedRolesForUser(userId: number): Promise<{ circle_name: string; role: NamedRole }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ra.role, c.name AS circle_name
+     FROM circle_role_assignments ra JOIN circles c ON c.id = ra.circle_id
+     WHERE ra.user_id = ?
+     ORDER BY c.name COLLATE NOCASE`,
+  )
+    .bind(userId)
+    .all<{ role: NamedRole; circle_name: string }>();
+  return results;
+}
+
+/** A steward's stored photo value and name (active stewards only), for /api/avatar/<id> (Roadmap 9.4). */
+export async function getStewardAvatar(userId: number): Promise<{ avatar_url: string; display_name: string } | null> {
+  return env.DB.prepare(
+    `SELECT COALESCE(p.avatar_url, '') AS avatar_url, COALESCE(NULLIF(p.display_name, ''), 'Steward') AS display_name
+     FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.id = ? AND u.status = 'active'`,
+  )
+    .bind(userId)
+    .first<{ avatar_url: string; display_name: string }>();
+}
+
 export async function updateAdminPerson(
   userId: number,
   input: {
     status?: StewardUser["status"];
     roles?: string[];
+    /** Turn only the Admin role on or off, keeping any older site roles as they are (Roadmap 2.7). */
+    isAdmin?: boolean;
     profile_type?: "steward" | "partner";
   },
   actorId: number,
@@ -515,12 +580,25 @@ export async function updateAdminPerson(
     }
   }
 
+  if (input.isAdmin !== undefined) {
+    if (userId === actorId && !input.isAdmin) {
+      return { ok: false, error: "You can’t remove your own admin role." };
+    }
+    await env.DB.prepare(
+      input.isAdmin
+        ? `INSERT OR IGNORE INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE name = 'admin'`
+        : `DELETE FROM user_roles WHERE user_id = ? AND role_id = (SELECT id FROM roles WHERE name = 'admin')`,
+    )
+      .bind(userId)
+      .run();
+  }
+
   await logActivity({
     actorId,
     action: "person.updated",
     subjectType: "user",
     subjectId: String(userId),
-    detail: `Updated ${target.display_name || target.email}${input.status ? ` · status ${input.status}` : ""}${input.roles ? ` · roles ${input.roles.join(", ")}` : ""}.`,
+    detail: `Updated ${target.display_name || target.email}${input.status ? ` · status ${input.status}` : ""}${input.roles ? ` · roles ${input.roles.join(", ")}` : ""}${input.isAdmin === undefined ? "" : input.isAdmin ? " · made admin" : " · admin removed"}.`,
   });
 
   return { ok: true };
@@ -578,6 +656,14 @@ export type DirectoryFilters = {
   region?: string;
   sector?: string;
   interest?: string;
+  /** name (A–Z, default), newest (joined most recently), region. "Shared interests" is sorted on the page. */
+  sort?: "name" | "newest" | "region";
+};
+
+const DIRECTORY_ORDER: Record<string, string> = {
+  name: "p.display_name COLLATE NOCASE ASC, u.id ASC",
+  newest: "u.created_at DESC, u.id DESC",
+  region: "CASE WHEN COALESCE(p.regions, '') = '' THEN 1 ELSE 0 END, p.regions COLLATE NOCASE ASC, p.display_name COLLATE NOCASE ASC",
 };
 
 export async function listDirectoryStewards(filters: DirectoryFilters = {}): Promise<DirectorySteward[]> {
@@ -618,7 +704,7 @@ export async function listDirectoryStewards(filters: DirectoryFilters = {}): Pro
      JOIN profiles p ON p.user_id = u.id
      JOIN preferences pref ON pref.user_id = u.id
      WHERE ${clauses.join(" AND ")}
-     ORDER BY u.created_at DESC, u.id DESC`,
+     ORDER BY ${DIRECTORY_ORDER[filters.sort ?? "name"] ?? DIRECTORY_ORDER.name}`,
   );
   const { results } = binds.length ? await stmt.bind(...binds).all<DirectorySteward>() : await stmt.all<DirectorySteward>();
   return results;
@@ -887,7 +973,33 @@ export interface CircleRow {
   member_count: number;
   membership: string | null;
   pending_request: number;
+  parent_circle_id: number | null;
+  /** "Created" date shown on the circle page (YYYY-MM-DD): an admin's date, else when it was added here. */
+  created_on: string;
+  /** True when an admin set the Created date by hand. */
+  created_set_by_admin: number;
 }
+
+/**
+ * Member count for a circle. Central Circle also counts every active Leader and Delegate
+ * of other circles (computed on read, so it never drifts; Roadmap 2.5).
+ */
+const CIRCLE_MEMBER_COUNT_SQL = `((SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) +
+     CASE WHEN c.slug = '${CENTRAL_CIRCLE_SLUG}' THEN (
+       SELECT COUNT(DISTINCT ra.user_id) FROM circle_role_assignments ra
+       JOIN users ru ON ru.id = ra.user_id
+       WHERE ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id AND ru.status = 'active'
+         AND ra.user_id NOT IN (SELECT cm3.user_id FROM circle_members cm3 WHERE cm3.circle_id = c.id)
+     ) ELSE 0 END)`;
+
+/**
+ * The viewer's membership ('lead' | 'member' | NULL). Needs `cm` joined for the viewer and
+ * one extra bind of the viewer's id. Leaders and Delegates elsewhere are members of Central Circle.
+ */
+const CIRCLE_MEMBERSHIP_SQL = `COALESCE(cm.role, CASE WHEN c.slug = '${CENTRAL_CIRCLE_SLUG}' AND EXISTS (
+       SELECT 1 FROM circle_role_assignments ra
+       WHERE ra.user_id = ? AND ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id
+     ) THEN 'member' END)`;
 
 export const CIRCLE_MODULES = ["members", "events", "resources", "decisions"] as const;
 export type CircleModule = (typeof CIRCLE_MODULES)[number];
@@ -902,6 +1014,34 @@ export async function listUsedCircleColorTokens(excludeCircleId?: number): Promi
   return results.map((r) => r.color_token);
 }
 
+/**
+ * The next upcoming event for each circle that's open to non-members
+ * (visible to all stewards or the public). One query; keyed by circle id.
+ */
+export async function listNextOpenEventByCircle(
+  now = new Date().toISOString(),
+): Promise<Map<number, { id: number; title: string; starts_at: string; ends_at: string | null }>> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, title, starts_at, ends_at, circle_id
+     FROM events
+     WHERE circle_id IS NOT NULL
+       AND visibility IN ('stewards', 'public')
+       AND status = 'approved'
+       AND paused_at IS NULL AND cancelled_at IS NULL
+       AND starts_at >= ?
+     ORDER BY starts_at ASC, id ASC`,
+  )
+    .bind(now.replace(/\.\d{3}Z$/, "Z"))
+    .all<{ id: number; title: string; starts_at: string; ends_at: string | null; circle_id: number }>();
+  const byCircle = new Map<number, { id: number; title: string; starts_at: string; ends_at: string | null }>();
+  for (const e of results) {
+    if (!byCircle.has(e.circle_id)) {
+      byCircle.set(e.circle_id, { id: e.id, title: e.title, starts_at: e.starts_at, ends_at: e.ends_at });
+    }
+  }
+  return byCircle;
+}
+
 export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.slug, c.name, c.color_token, c.status, c.description,
@@ -910,8 +1050,9 @@ export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
             COALESCE(c.how_to_join, '') AS how_to_join,
             COALESCE(c.setup_completed, 1) AS setup_completed,
             COALESCE(NULLIF(c.enabled_modules, ''), 'members|events|resources|decisions') AS enabled_modules,
-            (SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) AS member_count,
-            cm.role AS membership,
+            ${CIRCLE_MEMBER_COUNT_SQL} AS member_count,
+            ${CIRCLE_MEMBERSHIP_SQL} AS membership,
+            c.parent_circle_id,
             CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
      FROM circles c
      LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
@@ -919,7 +1060,7 @@ export async function listCirclesForUser(userId: number): Promise<CircleRow[]> {
        ON jr.circle_id = c.id AND jr.user_id = ? AND jr.status = 'pending'
      ORDER BY CASE c.status WHEN 'active' THEN 0 ELSE 1 END, c.name COLLATE NOCASE`,
   )
-    .bind(userId, userId)
+    .bind(userId, userId, userId)
     .all<CircleRow>();
   return results;
 }
@@ -1306,27 +1447,163 @@ export async function isThreadParticipant(threadId: number, userId: number): Pro
   return Boolean(row);
 }
 
-export async function addStewardMessage(threadId: number, fromUserId: number, body: string): Promise<void> {
+/**
+ * Add a message. The sender's copy counts as read; everyone else in the conversation gets one bell
+ * notice (Roadmap 9.5), unless they already have an unread one for this conversation.
+ * Returns the ids of the other people in the conversation (for optional emails).
+ */
+export async function addStewardMessage(
+  threadId: number,
+  fromUserId: number,
+  body: string,
+  fromName = "A steward",
+): Promise<number[]> {
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  await env.DB.prepare(
-    `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at) VALUES (?, ?, ?, ?)`,
+  const href = `/stewards/messages?thread=${threadId}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at) VALUES (?, ?, ?, ?)`,
+    ).bind(threadId, fromUserId, body, now),
+    env.DB.prepare(`UPDATE steward_threads SET last_message_at = ? WHERE id = ?`).bind(now, threadId),
+    env.DB.prepare(
+      `UPDATE steward_thread_participants SET last_read_at = ? WHERE thread_id = ? AND user_id = ?`,
+    ).bind(now, threadId, fromUserId),
+    env.DB.prepare(
+      `INSERT INTO notifications (user_id, kind, event_id, message, href)
+       SELECT tp.user_id, 'message', NULL, ?1, ?2
+       FROM steward_thread_participants tp
+       JOIN users u ON u.id = tp.user_id AND u.status = 'active'
+       WHERE tp.thread_id = ?3 AND tp.user_id <> ?4
+         AND NOT EXISTS (SELECT 1 FROM notifications n
+                         WHERE n.user_id = tp.user_id AND n.read_at IS NULL AND n.kind = 'message' AND n.href = ?2)`,
+    ).bind(`New message from ${fromName}.`.slice(0, 300), href, threadId, fromUserId),
+  ]);
+  const { results } = await env.DB.prepare(
+    `SELECT user_id FROM steward_thread_participants WHERE thread_id = ? AND user_id <> ?`,
   )
-    .bind(threadId, fromUserId, body, now)
+    .bind(threadId, fromUserId)
+    .all<{ user_id: number }>();
+  return results.map((r) => r.user_id);
+}
+
+/** Opening a conversation marks it read, and clears its bell notices. */
+export async function markStewardThreadRead(threadId: number, userId: number): Promise<void> {
+  const now = nowIso();
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE steward_thread_participants SET last_read_at = ? WHERE thread_id = ? AND user_id = ?`,
+    ).bind(now, threadId, userId),
+    env.DB.prepare(
+      `UPDATE notifications SET read_at = ? WHERE user_id = ? AND kind = 'message' AND href = ? AND read_at IS NULL`,
+    ).bind(now, userId, `/stewards/messages?thread=${threadId}`),
+  ]);
+}
+
+/** How many conversations have messages from others the person hasn't opened yet (badges, 9.5). */
+export async function countUnreadMessageThreads(userId: number): Promise<number> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM steward_thread_participants me
+       WHERE me.user_id = ?1 AND EXISTS (
+         SELECT 1 FROM steward_messages m
+         WHERE m.thread_id = me.thread_id AND m.from_user_id <> ?1
+           AND (me.last_read_at IS NULL OR m.created_at > me.last_read_at))`,
+    )
+      .bind(userId)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export type MessageableSteward = { id: number; name: string; avatar_url: string };
+
+/** Active stewards who accept messages, for the "New message" picker (Roadmap 9.3). No emails. */
+export async function listMessageableStewards(exceptUserId: number): Promise<MessageableSteward[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name, COALESCE(p.avatar_url, '') AS avatar_url
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     JOIN preferences pref ON pref.user_id = u.id AND pref.allow_messages = 1
+     WHERE u.status = 'active' AND u.id <> ? AND TRIM(COALESCE(p.display_name, '')) <> ''
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  )
+    .bind(exceptUserId)
+    .all<MessageableSteward>();
+  return results;
+}
+
+// Roadmap 9.5: optional email notifications (Q9.3: off unless the person turns them on).
+export type NotificationSettings = { email_messages: boolean; email_forum_replies: boolean; email_mentions: boolean };
+export type EmailNotifyKind = "messages" | "forum_replies" | "mentions";
+
+export async function getNotificationSettings(userId: number): Promise<NotificationSettings> {
+  const row = await env.DB.prepare(
+    `SELECT email_messages, email_forum_replies, email_mentions FROM notification_settings WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<{ email_messages: number; email_forum_replies: number; email_mentions: number }>();
+  return {
+    email_messages: !!row?.email_messages,
+    email_forum_replies: !!row?.email_forum_replies,
+    email_mentions: !!row?.email_mentions,
+  };
+}
+
+export async function saveNotificationSettings(userId: number, s: NotificationSettings): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO notification_settings (user_id, email_messages, email_forum_replies, email_mentions, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (user_id) DO UPDATE SET email_messages = ?2, email_forum_replies = ?3, email_mentions = ?4, updated_at = ?5`,
+  )
+    .bind(userId, s.email_messages ? 1 : 0, s.email_forum_replies ? 1 : 0, s.email_mentions ? 1 : 0, nowIso())
     .run();
-  await env.DB.prepare(`UPDATE steward_threads SET last_message_at = ? WHERE id = ?`).bind(now, threadId).run();
+}
+
+/** Of the given people, the active ones who asked for this kind of email. */
+export async function listEmailNotifyRecipients(
+  kind: EmailNotifyKind,
+  userIds: number[],
+): Promise<{ id: number; email: string }[]> {
+  const ids = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return [];
+  const column = { messages: "email_messages", forum_replies: "email_forum_replies", mentions: "email_mentions" }[kind];
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email FROM users u
+     JOIN notification_settings ns ON ns.user_id = u.id AND ns.${column} = 1
+     WHERE u.status = 'active' AND TRIM(COALESCE(u.email, '')) <> '' AND u.id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify(ids))
+    .all<{ id: number; email: string }>();
+  return results;
 }
 
 export async function listStewardThreads(userId: number): Promise<
-  { id: number; last_message_at: string; other_name: string; other_avatar: string; preview: string }[]
+  {
+    id: number;
+    last_message_at: string;
+    other_id: number | null;
+    other_name: string;
+    other_avatar: string;
+    preview: string;
+    /** Messages from others since the person last opened this conversation. */
+    unread: number;
+  }[]
 > {
   const { results } = await env.DB.prepare(
     `SELECT t.id, t.last_message_at,
+            (SELECT op.user_id FROM steward_thread_participants op
+             WHERE op.thread_id = t.id AND op.user_id != ?1 ORDER BY op.user_id ASC LIMIT 1) AS other_id,
+            (SELECT COUNT(*) FROM steward_messages um
+             WHERE um.thread_id = t.id AND um.from_user_id != ?1
+               AND (me.last_read_at IS NULL OR um.created_at > me.last_read_at)) AS unread,
             COALESCE((
               SELECT COALESCE(p.display_name, u.email)
               FROM steward_thread_participants op
               JOIN users u ON u.id = op.user_id
               LEFT JOIN profiles p ON p.user_id = op.user_id
-              WHERE op.thread_id = t.id AND op.user_id != ?
+              WHERE op.thread_id = t.id AND op.user_id != ?1
               ORDER BY op.user_id ASC
               LIMIT 1
             ), 'Steward') AS other_name,
@@ -1334,7 +1611,7 @@ export async function listStewardThreads(userId: number): Promise<
               SELECT COALESCE(p.avatar_url, '')
               FROM steward_thread_participants op
               LEFT JOIN profiles p ON p.user_id = op.user_id
-              WHERE op.thread_id = t.id AND op.user_id != ?
+              WHERE op.thread_id = t.id AND op.user_id != ?1
               ORDER BY op.user_id ASC
               LIMIT 1
             ), '') AS other_avatar,
@@ -1344,16 +1621,18 @@ export async function listStewardThreads(userId: number): Promise<
               ORDER BY m.created_at DESC, m.id DESC LIMIT 1
             ), '') AS preview
      FROM steward_threads t
-     JOIN steward_thread_participants me ON me.thread_id = t.id AND me.user_id = ?
+     JOIN steward_thread_participants me ON me.thread_id = t.id AND me.user_id = ?1
      ORDER BY t.last_message_at DESC`,
   )
-    .bind(userId, userId, userId)
+    .bind(userId)
     .all<{
       id: number;
       last_message_at: string;
+      other_id: number | null;
       other_name: string;
       other_avatar: string;
       preview: string;
+      unread: number;
     }>();
   return results;
 }
@@ -1421,6 +1700,33 @@ export type EmailThreadRow = {
   from_addr: string;
   last_admin_name: string;
 };
+
+/** Pulls the bare address out of "Name <a@b.c>" or "a@b.c", lower-cased. */
+export function extractEmailAddress(raw: string): string {
+  const match = /<([^>]+)>/.exec(raw ?? "");
+  return (match ? match[1] : raw ?? "").trim().toLowerCase();
+}
+
+export type KnownSteward = { id: number; display_name: string; avatar_url: string };
+
+/** Active stewards whose account email matches one of these addresses, keyed by address. */
+export async function findStewardsByEmails(addresses: string[]): Promise<Map<string, KnownSteward>> {
+  const emails = [...new Set(addresses.map(extractEmailAddress).filter(Boolean))].slice(0, 90);
+  const out = new Map<string, KnownSteward>();
+  if (emails.length === 0) return out;
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email, COALESCE(p.display_name, u.email) AS display_name, COALESCE(p.avatar_url, '') AS avatar_url
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND u.email IN (${emails.map(() => "?").join(", ")})`,
+  )
+    .bind(...emails)
+    .all<KnownSteward & { email: string }>();
+  for (const r of results) {
+    out.set(r.email.toLowerCase(), { id: r.id, display_name: r.display_name, avatar_url: r.avatar_url });
+  }
+  return out;
+}
 
 export async function listEmailThreads(filters: EmailThreadFilters = {}): Promise<EmailThreadRow[]> {
   const clauses: string[] = ["1=1"];
@@ -1583,61 +1889,44 @@ export type CampaignRecipient = {
 };
 
 export async function listActiveStewardEmails(): Promise<CampaignRecipient[]> {
-  return listSegmentRecipients({ kind: "all_opted_in" });
+  return listSegmentRecipients({ filters: [] });
 }
 
 export async function listSegmentRecipients(segment: {
-  kind: string;
-  value?: string;
+  filters: { kind: string; value: string }[];
 }): Promise<CampaignRecipient[]> {
-  const base = `
-    SELECT u.id, u.email, COALESCE(p.display_name, u.email) AS display_name
-    FROM users u
-    JOIN preferences pref ON pref.user_id = u.id
-    LEFT JOIN profiles p ON p.user_id = u.id
-    WHERE u.status = 'active' AND pref.email_updates = 1`;
-
-  if (segment.kind === "circle" && segment.value) {
-    const { results } = await env.DB.prepare(
-      `${base}
-       AND EXISTS (
-         SELECT 1 FROM circle_members cm
-         WHERE cm.user_id = u.id AND cm.circle_id = ?
-       )
-       ORDER BY display_name COLLATE NOCASE`,
-    )
-      .bind(Number(segment.value))
-      .all<CampaignRecipient>();
-    return results;
+  // Everyone eligible for newsletters, narrowed by each filter (all must match).
+  const clauses: string[] = [];
+  const binds: (string | number)[] = [];
+  for (const f of segment.filters ?? []) {
+    if (!f.value) continue;
+    if (f.kind === "circle") {
+      clauses.push(`AND EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = u.id AND cm.circle_id = ?)`);
+      binds.push(Number(f.value));
+    } else if (f.kind === "role" && f.value === "circle_lead") {
+      // "Circle leads" = anyone holding a named role (Leader, Delegate, Facilitator, Secretary).
+      clauses.push(`AND EXISTS (SELECT 1 FROM circle_role_assignments ra WHERE ra.user_id = u.id)`);
+    } else if (f.kind === "role") {
+      clauses.push(
+        `AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = ?)`,
+      );
+      binds.push(f.value);
+    } else if (f.kind === "interest") {
+      clauses.push(`AND ('|' || COALESCE(p.interests, '') || '|') LIKE ?`);
+      binds.push(`%|${f.value}|%`);
+    }
   }
-
-  if (segment.kind === "role" && segment.value) {
-    const { results } = await env.DB.prepare(
-      `${base}
-       AND EXISTS (
-         SELECT 1 FROM user_roles ur
-         JOIN roles r ON r.id = ur.role_id
-         WHERE ur.user_id = u.id AND r.name = ?
-       )
-       ORDER BY display_name COLLATE NOCASE`,
-    )
-      .bind(segment.value)
-      .all<CampaignRecipient>();
-    return results;
-  }
-
-  if (segment.kind === "interest" && segment.value) {
-    const { results } = await env.DB.prepare(
-      `${base}
-       AND ('|' || COALESCE(p.interests, '') || '|') LIKE ?
-       ORDER BY display_name COLLATE NOCASE`,
-    )
-      .bind(`%|${segment.value}|%`)
-      .all<CampaignRecipient>();
-    return results;
-  }
-
-  const { results } = await env.DB.prepare(`${base} ORDER BY display_name COLLATE NOCASE`).all<CampaignRecipient>();
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.email, COALESCE(p.display_name, u.email) AS display_name
+     FROM users u
+     JOIN preferences pref ON pref.user_id = u.id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND pref.email_updates = 1
+     ${clauses.join("\n     ")}
+     ORDER BY display_name COLLATE NOCASE`,
+  )
+    .bind(...binds)
+    .all<CampaignRecipient>();
   return results;
 }
 
@@ -2158,8 +2447,11 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
               COALESCE(c.how_to_join, '') AS how_to_join,
               COALESCE(c.setup_completed, 1) AS setup_completed,
               COALESCE(NULLIF(c.enabled_modules, ''), 'members|events|resources|decisions') AS enabled_modules,
-              (SELECT COUNT(*) FROM circle_members cm2 WHERE cm2.circle_id = c.id) AS member_count,
-              cm.role AS membership,
+              ${CIRCLE_MEMBER_COUNT_SQL} AS member_count,
+              ${CIRCLE_MEMBERSHIP_SQL} AS membership,
+              c.parent_circle_id,
+              COALESCE(c.founded_on, substr(c.created_at, 1, 10)) AS created_on,
+              CASE WHEN c.founded_on IS NULL THEN 0 ELSE 1 END AS created_set_by_admin,
               CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
        FROM circles c
        LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
@@ -2167,17 +2459,33 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
          ON jr.circle_id = c.id AND jr.user_id = ? AND jr.status = 'pending'
        WHERE c.slug = ?`,
     )
-      .bind(userId, userId, slug)
+      .bind(userId, userId, userId, slug)
       .first<CircleRow>()) ?? null
   );
 }
+
+/** Lower-case and collapse spaces so "Youth  Circle" and "youth circle" count as the same name. */
+export function normalizeCircleName(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** True if another circle already uses this name (ignoring case and extra spaces). */
+export async function circleNameTaken(name: string, exceptCircleId?: number): Promise<boolean> {
+  const wanted = normalizeCircleName(name);
+  if (!wanted) return false;
+  const { results } = await env.DB.prepare(`SELECT id, name FROM circles`).all<{ id: number; name: string }>();
+  return results.some((c) => c.id !== exceptCircleId && normalizeCircleName(c.name) === wanted);
+}
+
+const DUPLICATE_CIRCLE_NAME = "A circle with that name already exists. Please choose a different name.";
 
 export async function updateCircleDetails(
   circleId: number,
   input: {
     name: string;
     description: string;
-    welcomeNote: string;
+    /** Leave out to keep the current welcome note (it's edited as an element on the Edit page). */
+    welcomeNote?: string;
     resourcesBlurb: string;
     howToJoin?: string;
     enabledModules?: string[];
@@ -2186,8 +2494,9 @@ export async function updateCircleDetails(
     colorToken: string;
   },
 ): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
-  const name = input.name.trim();
+  const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Name is required." };
+  if (await circleNameTaken(name, circleId)) return { ok: false, error: DUPLICATE_CIRCLE_NAME };
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
   }
@@ -2212,7 +2521,7 @@ export async function updateCircleDetails(
 
   const result = await env.DB.prepare(
     `UPDATE circles
-     SET name = ?, description = ?, welcome_note = ?, resources_blurb = ?,
+     SET name = ?, description = ?, welcome_note = COALESCE(?, welcome_note), resources_blurb = ?,
          how_to_join = COALESCE(?, how_to_join),
          enabled_modules = COALESCE(?, enabled_modules),
          setup_completed = COALESCE(?, setup_completed),
@@ -2222,7 +2531,7 @@ export async function updateCircleDetails(
     .bind(
       name.slice(0, 120),
       input.description.trim().slice(0, 1000),
-      input.welcomeNote.trim().slice(0, 4000),
+      input.welcomeNote !== undefined ? input.welcomeNote.trim().slice(0, 4000) : null,
       input.resourcesBlurb.trim().slice(0, 1000),
       input.howToJoin !== undefined ? input.howToJoin.trim().slice(0, 4000) : null,
       modulesStr,
@@ -2243,9 +2552,22 @@ export async function createCircleByAdmin(input: {
   description: string;
   colorToken: string;
   leadUserIds: number[];
+  /** Parent circle (Roadmap 4.6). Leave out or null for Central Circle (the default, Q2.5). */
+  parentId?: number | null;
+  actorId?: number;
 }): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
-  const name = input.name.trim();
+  const name = input.name.trim().replace(/\s+/g, " ");
   if (!name) return { ok: false, error: "Circle name is required." };
+  if (await circleNameTaken(name)) return { ok: false, error: DUPLICATE_CIRCLE_NAME };
+  let parentId: number | null = null;
+  if (input.parentId) {
+    const parent = await env.DB.prepare(`SELECT id, slug FROM circles WHERE id = ?`)
+      .bind(input.parentId)
+      .first<{ id: number; slug: string }>();
+    if (!parent) return { ok: false, error: "Parent circle not found." };
+    // Central Circle is the default parent, stored as "no parent" (Q2.5).
+    parentId = parent.slug === CENTRAL_CIRCLE_SLUG ? null : parent.id;
+  }
   if (!(CIRCLE_COLOR_TOKENS as readonly string[]).includes(input.colorToken)) {
     return { ok: false, error: "Invalid circle colour." };
   }
@@ -2276,56 +2598,222 @@ export async function createCircleByAdmin(input: {
 
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const res = await env.DB.prepare(
-    `INSERT INTO circles (slug, name, color_token, status, description, setup_completed, enabled_modules, updated_at)
-     VALUES (?, ?, ?, 'active', ?, 0, 'members|events|resources|decisions', ?)`,
+    `INSERT INTO circles (slug, name, color_token, status, description, setup_completed, enabled_modules, parent_circle_id, updated_at)
+     VALUES (?, ?, ?, 'active', ?, 0, 'members|events|resources|decisions', ?, ?)`,
   )
-    .bind(slug, name.slice(0, 120), input.colorToken, input.description.trim().slice(0, 1000), now)
+    .bind(slug, name.slice(0, 120), input.colorToken, input.description.trim().slice(0, 1000), parentId, now)
     .run();
   const circleId = Number(res.meta.last_row_id);
 
+  // The first steward chosen becomes Leader (one Leader per circle, Q2.2); any others join as
+  // Members and can be given roles from the circle's Edit page.
+  let leaderAssigned = false;
   for (const uid of uniqueLeads) {
     const user = await getUserById(uid);
     if (!user || user.status !== "active") continue;
     await env.DB.prepare(
-      `INSERT INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'lead')
-       ON CONFLICT(circle_id, user_id) DO UPDATE SET role = 'lead'`,
+      `INSERT OR IGNORE INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'member')`,
     )
       .bind(circleId, uid)
       .run();
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
-       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
-    )
-      .bind(uid)
-      .run();
+    if (!leaderAssigned) {
+      await env.DB.prepare(
+        `INSERT INTO circle_role_assignments (circle_id, user_id, role, assigned_by)
+         VALUES (?, ?, 'leader', ?)`,
+      )
+        .bind(circleId, uid, input.actorId ?? null)
+        .run();
+      await syncCircleLeadFlag(circleId, uid);
+      leaderAssigned = true;
+    }
   }
 
   return { ok: true, id: circleId, slug, name };
 }
 
+/**
+ * What a circle still needs before its setup can be finished (Roadmap 4.5, Q4.2): a name, Aims,
+ * Domain, a Leader and a parent circle. The name is always there and the parent defaults to
+ * Central Circle, so in practice: Purpose/Aim & Domain written (approved or waiting, Q4.3) and a Leader.
+ * Returns plain labels for what's missing; empty means ready.
+ */
+export async function circleSetupMissing(circleId: number): Promise<string[]> {
+  const row = await env.DB.prepare(
+    `SELECT TRIM(c.name) <> '' AS has_name,
+            EXISTS (SELECT 1 FROM circle_aims_domain v
+                    WHERE v.circle_id = c.id AND v.status IN ('approved', 'pending')) AS has_aims_domain,
+            EXISTS (SELECT 1 FROM circle_role_assignments ra JOIN users u ON u.id = ra.user_id
+                    WHERE ra.circle_id = c.id AND ra.role = 'leader' AND u.status = 'active') AS has_leader
+     FROM circles c WHERE c.id = ?`,
+  )
+    .bind(circleId)
+    .first<{ has_name: number; has_aims_domain: number; has_leader: number }>();
+  if (!row) return ["the circle"];
+  const missing: string[] = [];
+  if (!row.has_name) missing.push("a name");
+  if (!row.has_aims_domain) missing.push("Purpose/Aim and Domain");
+  if (!row.has_leader) missing.push("a Leader");
+  return missing;
+}
+
+/** Mark a circle's setup finished, if nothing is missing. Permission is checked in the API route. */
+export async function finishCircleSetup(
+  circleId: number,
+): Promise<{ ok: true } | { ok: false; missing: string[] }> {
+  const missing = await circleSetupMissing(circleId);
+  if (missing.length) return { ok: false, missing };
+  await env.DB.prepare(`UPDATE circles SET setup_completed = 1, updated_at = ? WHERE id = ?`)
+    .bind(nowIso(), circleId)
+    .run();
+  return { ok: true };
+}
+
+/**
+ * Circles whose first Purpose/Aim & Domain are written but not approved yet (Q4.3): they show as
+ * "Waiting for approval" until the parent circle (or an admin) approves.
+ */
+export async function listCirclesWaitingForApproval(): Promise<Set<number>> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT DISTINCT v.circle_id FROM circle_aims_domain v
+       WHERE v.status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM circle_aims_domain a WHERE a.circle_id = v.circle_id AND a.status = 'approved')`,
+    ).all<{ circle_id: number }>();
+    return new Set(results.map((r) => r.circle_id));
+  } catch {
+    return new Set();
+  }
+}
+
+/** A circle's saved meeting notes templates (Roadmap 4.4, Q4.8–Q4.10), not removed. */
+export async function listMeetingTemplates(circleId: number): Promise<TemplateRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.kind, t.name, t.body_html, t.updated_at,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS updated_by_name
+       FROM meeting_notes_templates t
+       LEFT JOIN users u ON u.id = t.updated_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE t.circle_id = ? AND t.removed_at IS NULL
+       ORDER BY t.kind = 'custom', t.name COLLATE NOCASE, t.id`,
+    )
+      .bind(circleId)
+      .all<TemplateRow>();
+    return results;
+  } catch {
+    // Before migration 0032 runs.
+    return [];
+  }
+}
+
+/**
+ * Save a circle's template for one meeting type (Internal, External, Loose). An empty html means
+ * "use the standard text again". The html must already be cleaned (cleanRichText).
+ */
+export async function saveStandardMeetingTemplate(input: {
+  circleId: number;
+  kind: "internal" | "external" | "loose";
+  html: string;
+  actorId: number;
+}): Promise<void> {
+  const now = nowIso();
+  const updated = await env.DB.prepare(
+    `UPDATE meeting_notes_templates SET body_html = ?, updated_by = ?, updated_at = ?, removed_at = NULL
+     WHERE circle_id = ? AND kind = ?`,
+  )
+    .bind(input.html, input.actorId, now, input.circleId, input.kind)
+    .run();
+  if (!updated.meta.changes) {
+    await env.DB.prepare(
+      `INSERT INTO meeting_notes_templates (circle_id, kind, body_html, created_by, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(input.circleId, input.kind, input.html, input.actorId, input.actorId, now)
+      .run();
+  }
+}
+
+/** True if the circle already has a template with this name (custom ones, and the three type names). */
+async function meetingTemplateNameTaken(circleId: number, name: string, exceptId?: number): Promise<boolean> {
+  const wanted = name.trim().replace(/\s+/g, " ").toLowerCase();
+  if (["internal meeting", "external meeting", "loose meeting"].includes(wanted)) return true;
+  const { results } = await env.DB.prepare(
+    `SELECT id, name FROM meeting_notes_templates WHERE circle_id = ? AND kind = 'custom' AND removed_at IS NULL`,
+  )
+    .bind(circleId)
+    .all<{ id: number; name: string }>();
+  return results.some((r) => r.id !== exceptId && r.name.trim().replace(/\s+/g, " ").toLowerCase() === wanted);
+}
+
+/** Add a custom template with the circle's own name (Q4.10). The html must already be cleaned. */
+export async function createCustomMeetingTemplate(input: {
+  circleId: number;
+  name: string;
+  html: string;
+  actorId: number;
+}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
+  const name = input.name.trim().replace(/\s+/g, " ").slice(0, 80);
+  if (!name) return { ok: false, error: "Please give the template a name." };
+  if (await meetingTemplateNameTaken(input.circleId, name)) {
+    return { ok: false, error: "This circle already has a template with that name." };
+  }
+  const row = await env.DB.prepare(
+    `INSERT INTO meeting_notes_templates (circle_id, kind, name, body_html, created_by, updated_by, updated_at)
+     VALUES (?, 'custom', ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.circleId, name, input.html, input.actorId, input.actorId, nowIso())
+    .first<{ id: number }>();
+  return { ok: true, id: row!.id };
+}
+
+/** Change a custom template's name and text. It must belong to the circle. */
+export async function updateCustomMeetingTemplate(input: {
+  id: number;
+  circleId: number;
+  name: string;
+  html: string;
+  actorId: number;
+}): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+  const name = input.name.trim().replace(/\s+/g, " ").slice(0, 80);
+  if (!name) return { ok: false, error: "Please give the template a name." };
+  if (await meetingTemplateNameTaken(input.circleId, name, input.id)) {
+    return { ok: false, error: "This circle already has a template with that name." };
+  }
+  const res = await env.DB.prepare(
+    `UPDATE meeting_notes_templates SET name = ?, body_html = ?, updated_by = ?, updated_at = ?
+     WHERE id = ? AND circle_id = ? AND kind = 'custom' AND removed_at IS NULL`,
+  )
+    .bind(name, input.html, input.actorId, nowIso(), input.id, input.circleId)
+    .run();
+  if (!res.meta.changes) return { ok: false, error: "That template no longer exists." };
+  return { ok: true, name };
+}
+
+/** Remove a custom template (the three standard ones can't be removed). Returns its name. */
+export async function removeCustomMeetingTemplate(id: number, circleId: number): Promise<string | null> {
+  const row = await env.DB.prepare(
+    `UPDATE meeting_notes_templates SET removed_at = ?
+     WHERE id = ? AND circle_id = ? AND kind = 'custom' AND removed_at IS NULL RETURNING name`,
+  )
+    .bind(nowIso(), id, circleId)
+    .first<{ name: string }>();
+  return row?.name ?? null;
+}
+
+/** Add an active steward to a circle as a Member (keeps any roles they already hold there). */
 export async function addCircleMemberDirect(
   circleId: number,
   targetUserId: number,
-  role: "member" | "lead" = "member",
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const user = await getUserById(targetUserId);
   if (!user || user.status !== "active") {
     return { ok: false, error: "Active steward not found." };
   }
   await env.DB.prepare(
-    `INSERT INTO circle_members (circle_id, user_id, role) VALUES (?, ?, ?)
-     ON CONFLICT(circle_id, user_id) DO UPDATE SET role = excluded.role`,
+    `INSERT OR IGNORE INTO circle_members (circle_id, user_id, role) VALUES (?, ?, 'member')`,
   )
-    .bind(circleId, targetUserId, role)
+    .bind(circleId, targetUserId)
     .run();
-  if (role === "lead") {
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
-       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
-    )
-      .bind(targetUserId)
-      .run();
-  }
   return { ok: true };
 }
 
@@ -2472,87 +2960,991 @@ export async function respondCircleInvitation(input: {
     .run();
 
   if (input.decision === "accepted") {
-    await addCircleMemberDirect(invite.circle_id, input.userId, invite.role);
+    await addCircleMemberDirect(invite.circle_id, input.userId);
   }
   return { ok: true, circleSlug: invite.circle_slug };
 }
 
-export async function setCircleMemberRole(
-  circleId: number,
-  targetUserId: number,
-  role: "member" | "lead",
-  actorId: number,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const membership = await env.DB.prepare(
-    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+/** Keep the old circle_members.role flag in step: 'lead' while someone holds any named role there. */
+async function syncCircleLeadFlag(circleId: number, userId: number): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE circle_members
+     SET role = CASE WHEN EXISTS (
+       SELECT 1 FROM circle_role_assignments ra WHERE ra.circle_id = ? AND ra.user_id = ?
+     ) THEN 'lead' ELSE 'member' END
+     WHERE circle_id = ? AND user_id = ?`,
   )
-    .bind(circleId, targetUserId)
-    .first<{ role: string }>();
-  if (!membership) return { ok: false, error: "That person is not in this circle." };
-
-  if (membership.role === "lead" && role === "member") {
-    const leads = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM circle_members WHERE circle_id = ? AND role = 'lead'`,
+    .bind(circleId, userId, circleId, userId)
+    .run();
+  const holdsAny = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE user_id = ? LIMIT 1`,
+  )
+    .bind(userId)
+    .first();
+  if (holdsAny) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+       SELECT ?, id FROM roles WHERE name = 'circle_lead'`,
     )
-      .bind(circleId)
-      .first<{ n: number }>();
-    if ((leads?.n ?? 0) <= 1) {
-      return { ok: false, error: "Keep at least one circle lead." };
-    }
-    if (targetUserId === actorId) {
-      // Allow self-demotion only when another lead remains (checked above).
-    }
+      .bind(userId)
+      .run();
+  }
+}
+
+/** Named roles a person holds in one circle, in standard order. */
+export async function getUserNamedRoles(circleId: number, userId: number): Promise<NamedRole[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT role FROM circle_role_assignments WHERE circle_id = ? AND user_id = ?`,
+  )
+    .bind(circleId, userId)
+    .all<{ role: NamedRole }>();
+  return sortRoles(results).map((r) => r.role);
+}
+
+/** True if the person holds any named role in any circle (used for email access and similar). */
+export async function userHoldsAnyNamedRole(userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE user_id = ? LIMIT 1`,
+  )
+    .bind(userId)
+    .first();
+  return !!row;
+}
+
+async function circleNameById(circleId: number): Promise<string> {
+  const row = await env.DB.prepare(`SELECT name FROM circles WHERE id = ?`)
+    .bind(circleId)
+    .first<{ name: string }>();
+  return row?.name ?? "circle";
+}
+
+async function personName(userId: number): Promise<string> {
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS name
+     FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = ?`,
+  )
+    .bind(userId)
+    .first<{ name: string }>();
+  return row?.name ?? "Someone";
+}
+
+/** Give a circle member a named role. Each role has one holder per circle (Q2.2, Q2.8; the database also refuses a second one, migration 0027). */
+export async function assignCircleRole(input: {
+  circleId: number;
+  userId: number;
+  role: NamedRole;
+  termEndsOn: string | null;
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const membership = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+  )
+    .bind(input.circleId, input.userId)
+    .first();
+  if (!membership) return { ok: false, error: "Add that person to the circle first." };
+
+  const holder = await env.DB.prepare(
+    `SELECT ra.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS name
+     FROM circle_role_assignments ra
+     JOIN users u ON u.id = ra.user_id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE ra.circle_id = ? AND ra.role = ?
+     LIMIT 1`,
+  )
+    .bind(input.circleId, input.role)
+    .first<{ user_id: number; name: string }>();
+  const label = NAMED_ROLE_LABELS[input.role];
+  if (holder?.user_id === input.userId) {
+    return { ok: false, error: `${holder.name} is already the ${label}.` };
+  }
+  if (holder) {
+    return {
+      ok: false,
+      error: `${holder.name} is already the ${label}. Take that role away from them first.`,
+    };
   }
 
   await env.DB.prepare(
-    `UPDATE circle_members SET role = ? WHERE circle_id = ? AND user_id = ?`,
+    `INSERT INTO circle_role_assignments (circle_id, user_id, role, term_ends_on, assigned_by)
+     VALUES (?, ?, ?, ?, ?)`,
   )
-    .bind(role, circleId, targetUserId)
+    .bind(input.circleId, input.userId, input.role, input.termEndsOn, input.actorId)
     .run();
+  await syncCircleLeadFlag(input.circleId, input.userId);
+
+  const [who, circleName] = await Promise.all([personName(input.userId), circleNameById(input.circleId)]);
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.role_assigned",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: `${who} is now ${label} of ${circleName}${input.termEndsOn ? ` (term ends ${input.termEndsOn})` : ""}.`,
+  });
+  return { ok: true };
+}
+
+/** Change (or clear) the term end date of a role someone holds. */
+export async function setCircleRoleTerm(input: {
+  circleId: number;
+  userId: number;
+  role: NamedRole;
+  termEndsOn: string | null;
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const res = await env.DB.prepare(
+    `UPDATE circle_role_assignments SET term_ends_on = ?
+     WHERE circle_id = ? AND user_id = ? AND role = ?`,
+  )
+    .bind(input.termEndsOn, input.circleId, input.userId, input.role)
+    .run();
+  if (!res.meta.changes) return { ok: false, error: "That person doesn't hold that role." };
+
+  const [who, circleName] = await Promise.all([personName(input.userId), circleNameById(input.circleId)]);
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.role_term_changed",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: `${who}'s term as ${NAMED_ROLE_LABELS[input.role]} of ${circleName} ${
+      input.termEndsOn ? `now ends ${input.termEndsOn}` : "no longer has an end date"
+    }.`,
+  });
+  return { ok: true };
+}
+
+/**
+ * Take a named role away. A circle keeps at least one named role unless an admin does this
+ * (so it's never left with nobody able to look after it).
+ */
+export async function removeCircleRole(input: {
+  circleId: number;
+  userId: number;
+  role: NamedRole;
+  actorId: number;
+  actorIsAdmin: boolean;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const held = await env.DB.prepare(
+    `SELECT id FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? AND role = ?`,
+  )
+    .bind(input.circleId, input.userId, input.role)
+    .first<{ id: number }>();
+  if (!held) return { ok: false, error: "That person doesn't hold that role." };
+
+  if (!input.actorIsAdmin) {
+    const count = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM circle_role_assignments WHERE circle_id = ?`,
+    )
+      .bind(input.circleId)
+      .first<{ n: number }>();
+    if ((count?.n ?? 0) <= 1) {
+      return { ok: false, error: "Give someone else a named role first, so the circle always has one." };
+    }
+  }
+
+  await env.DB.prepare(`DELETE FROM circle_role_assignments WHERE id = ?`).bind(held.id).run();
+  await syncCircleLeadFlag(input.circleId, input.userId);
+
+  const [who, circleName] = await Promise.all([personName(input.userId), circleNameById(input.circleId)]);
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.role_removed",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: `${who} is no longer ${NAMED_ROLE_LABELS[input.role]} of ${circleName}.`,
+  });
   return { ok: true };
 }
 
 export async function removeCircleMember(
   circleId: number,
   targetUserId: number,
+  actor: { id: number; isAdmin: boolean },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const membership = await env.DB.prepare(
-    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+    `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
   )
     .bind(circleId, targetUserId)
-    .first<{ role: string }>();
+    .first();
   if (!membership) return { ok: false, error: "That person is not in this circle." };
 
-  if (membership.role === "lead") {
-    const leads = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM circle_members WHERE circle_id = ? AND role = 'lead'`,
+  if (!actor.isAdmin) {
+    const others = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM circle_role_assignments WHERE circle_id = ? AND user_id <> ?`,
     )
-      .bind(circleId)
+      .bind(circleId, targetUserId)
       .first<{ n: number }>();
-    if ((leads?.n ?? 0) <= 1) {
-      return { ok: false, error: "Promote another lead before removing the last lead." };
+    const mine = await getUserNamedRoles(circleId, targetUserId);
+    if (mine.length > 0 && (others?.n ?? 0) === 0) {
+      return { ok: false, error: "Give someone else a named role before removing the last one." };
     }
   }
 
-  await env.DB.prepare(`DELETE FROM circle_members WHERE circle_id = ? AND user_id = ?`)
-    .bind(circleId, targetUserId)
-    .run();
+  const [who, circleName] = await Promise.all([personName(targetUserId), circleNameById(circleId)]);
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM circle_role_assignments WHERE circle_id = ? AND user_id = ?`).bind(
+      circleId,
+      targetUserId,
+    ),
+    env.DB.prepare(`DELETE FROM circle_members WHERE circle_id = ? AND user_id = ?`).bind(circleId, targetUserId),
+  ]);
+  await logActivity({
+    actorId: actor.id,
+    action: "circle.member_removed",
+    subjectType: "circle",
+    subjectId: String(circleId),
+    detail: `${who} was removed from ${circleName}.`,
+  });
   return { ok: true };
 }
 
-export async function listCircleMembers(
-  circleId: number,
-): Promise<{ user_id: number; display_name: string; role: string }[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT cm.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name, cm.role
+export type CircleMemberWithRoles = {
+  user_id: number;
+  display_name: string;
+  avatar_url: string;
+  /** Kept for older pages: 'lead' if they hold any named role here. */
+  role: "member" | "lead";
+  roles: { role: NamedRole; term_ends_on: string | null }[];
+  /** Central Circle only: the Leader/Delegate roles elsewhere that make them a member. */
+  via: { circle_name: string; circle_slug: string; role: NamedRole }[];
+  /** False for Central Circle members who are only there automatically (via another circle). */
+  direct: boolean;
+};
+
+/**
+ * Members of a circle with their named roles. For Central Circle this also includes every
+ * active Leader and Delegate of other circles, marked "via <circle> · <role>" (Roadmap 2.5).
+ */
+export async function listCircleMembers(circleId: number): Promise<CircleMemberWithRoles[]> {
+  const circle = await env.DB.prepare(`SELECT slug FROM circles WHERE id = ?`)
+    .bind(circleId)
+    .first<{ slug: string }>();
+  const isCentral = circle?.slug === CENTRAL_CIRCLE_SLUG;
+
+  const { results: direct } = await env.DB.prepare(
+    `SELECT cm.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name,
+            COALESCE(p.avatar_url, '') AS avatar_url, cm.role
      FROM circle_members cm
      JOIN users u ON u.id = cm.user_id
      LEFT JOIN profiles p ON p.user_id = u.id
-     WHERE cm.circle_id = ?
-     ORDER BY CASE cm.role WHEN 'lead' THEN 0 ELSE 1 END, display_name COLLATE NOCASE`,
+     WHERE cm.circle_id = ?`,
   )
     .bind(circleId)
-    .all<{ user_id: number; display_name: string; role: string }>();
+    .all<{ user_id: number; display_name: string; avatar_url: string; role: "member" | "lead" }>();
+
+  const { results: roleRows } = await env.DB.prepare(
+    `SELECT user_id, role, term_ends_on FROM circle_role_assignments WHERE circle_id = ?`,
+  )
+    .bind(circleId)
+    .all<{ user_id: number; role: NamedRole; term_ends_on: string | null }>();
+
+  const byUser = new Map<number, CircleMemberWithRoles>();
+  for (const m of direct) byUser.set(m.user_id, { ...m, roles: [], via: [], direct: true });
+  for (const r of roleRows) {
+    byUser.get(r.user_id)?.roles.push({ role: r.role, term_ends_on: r.term_ends_on });
+  }
+
+  if (isCentral) {
+    const { results: viaRows } = await env.DB.prepare(
+      `SELECT ra.user_id, ra.role, c.name AS circle_name, c.slug AS circle_slug,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name,
+              COALESCE(p.avatar_url, '') AS avatar_url
+       FROM circle_role_assignments ra
+       JOIN circles c ON c.id = ra.circle_id
+       JOIN users u ON u.id = ra.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE ra.role IN ('leader', 'delegate') AND ra.circle_id <> ? AND u.status = 'active'
+       ORDER BY c.name COLLATE NOCASE`,
+    )
+      .bind(circleId)
+      .all<{
+        user_id: number;
+        role: NamedRole;
+        circle_name: string;
+        circle_slug: string;
+        display_name: string;
+        avatar_url: string;
+      }>();
+    for (const v of viaRows) {
+      let m = byUser.get(v.user_id);
+      if (!m) {
+        m = {
+          user_id: v.user_id,
+          display_name: v.display_name,
+          avatar_url: v.avatar_url,
+          role: "member",
+          roles: [],
+          via: [],
+          direct: false,
+        };
+        byUser.set(v.user_id, m);
+      }
+      m.via.push({ circle_name: v.circle_name, circle_slug: v.circle_slug, role: v.role });
+    }
+  }
+
+  const members = [...byUser.values()];
+  for (const m of members) m.roles = sortRoles(m.roles);
+  const rank = (m: CircleMemberWithRoles) =>
+    m.roles.length ? NAMED_ROLES.indexOf(m.roles[0].role) : NAMED_ROLES.length;
+  members.sort(
+    (a, b) => rank(a) - rank(b) || a.display_name.localeCompare(b.display_name, undefined, { sensitivity: "base" }),
+  );
+  return members;
+}
+
+/** What the profile pop-up shows about a steward (Roadmap 3.1). */
+export type ProfileCard = {
+  user_id: number;
+  display_name: string;
+  avatar_url: string;
+  regions: string;
+  interests: string;
+  about: string;
+  /** False when the steward turned off messages in their preferences. */
+  can_message: boolean;
+};
+
+/**
+ * Profile pop-up details for the given stewards (active only). Stewards whose profile is
+ * set to private show only their name and photo.
+ */
+export async function listProfileCards(userIds: number[]): Promise<Map<number, ProfileCard>> {
+  const ids = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0))];
+  const out = new Map<number, ProfileCard>();
+  if (ids.length === 0) return out;
+  const { results } = await env.DB.prepare(
+    `SELECT u.id AS user_id,
+            COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name,
+            COALESCE(p.avatar_url, '') AS avatar_url,
+            CASE WHEN COALESCE(p.visibility, 'stewards') = 'private' THEN '' ELSE COALESCE(p.regions, '') END AS regions,
+            CASE WHEN COALESCE(p.visibility, 'stewards') = 'private' THEN '' ELSE COALESCE(p.interests, '') END AS interests,
+            CASE WHEN COALESCE(p.visibility, 'stewards') = 'private' THEN ''
+                 ELSE COALESCE(NULLIF(p.about, ''), p.bio, '') END AS about,
+            COALESCE(pref.allow_messages, 0) AS can_message
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     LEFT JOIN preferences pref ON pref.user_id = u.id
+     WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify(ids))
+    .all<Omit<ProfileCard, "can_message"> & { can_message: number }>();
+  for (const r of results) out.set(r.user_id, { ...r, can_message: !!r.can_message });
+  return out;
+}
+
+export type CircleCardMember = {
+  user_id: number;
+  roles: NamedRole[];
+  /** Central Circle only: "via <circle> · <role>" for automatic members. */
+  via: { circle_name: string; role: NamedRole }[];
+};
+
+/**
+ * Members of every circle for the Circles list cards (Roadmap 3.1), named roles first.
+ * Central Circle also lists every Leader and Delegate of other circles (Roadmap 2.5).
+ * Three queries in total, whatever the number of circles.
+ */
+export async function listCircleCardMembers(): Promise<Map<number, CircleCardMember[]>> {
+  const [{ results: direct }, { results: roleRows }, central] = await Promise.all([
+    env.DB.prepare(
+      `SELECT cm.circle_id, cm.user_id,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+       FROM circle_members cm
+       JOIN users u ON u.id = cm.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.status = 'active'`,
+    ).all<{ circle_id: number; user_id: number; display_name: string }>(),
+    env.DB.prepare(
+      `SELECT ra.circle_id, ra.user_id, ra.role, c.name AS circle_name,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+       FROM circle_role_assignments ra
+       JOIN circles c ON c.id = ra.circle_id
+       JOIN users u ON u.id = ra.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.status = 'active'`,
+    ).all<{ circle_id: number; user_id: number; role: NamedRole; circle_name: string; display_name: string }>(),
+    env.DB.prepare(`SELECT id FROM circles WHERE slug = ?`).bind(CENTRAL_CIRCLE_SLUG).first<{ id: number }>(),
+  ]);
+
+  type Entry = CircleCardMember & { name: string };
+  const byCircle = new Map<number, Map<number, Entry>>();
+  const entry = (circleId: number, userId: number, name: string): Entry => {
+    let members = byCircle.get(circleId);
+    if (!members) byCircle.set(circleId, (members = new Map()));
+    let e = members.get(userId);
+    if (!e) members.set(userId, (e = { user_id: userId, roles: [], via: [], name }));
+    return e;
+  };
+  for (const m of direct) entry(m.circle_id, m.user_id, m.display_name);
+  for (const r of roleRows) {
+    byCircle.get(r.circle_id)?.get(r.user_id)?.roles.push(r.role);
+    if (central && r.circle_id !== central.id && (r.role === "leader" || r.role === "delegate")) {
+      entry(central.id, r.user_id, r.display_name).via.push({ circle_name: r.circle_name, role: r.role });
+    }
+  }
+
+  const out = new Map<number, CircleCardMember[]>();
+  const rank = (e: Entry) => {
+    const ranks = e.roles.map((r) => NAMED_ROLES.indexOf(r));
+    return ranks.length ? Math.min(...ranks) : e.via.length ? NAMED_ROLES.length : NAMED_ROLES.length + 1;
+  };
+  for (const [circleId, members] of byCircle) {
+    const list = [...members.values()];
+    for (const e of list) e.roles = sortRoles(e.roles.map((role) => ({ role }))).map((r) => r.role);
+    list.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    out.set(circleId, list.map(({ name: _name, ...rest }) => rest));
+  }
+  return out;
+}
+
+export type EndedTermRow = {
+  circle_id: number;
+  circle_slug: string;
+  circle_name: string;
+  user_id: number;
+  display_name: string;
+  role: NamedRole;
+  term_ends_on: string;
+};
+
+/**
+ * Named roles whose term end date has passed (Q2.4: shown as a reminder; the role stays).
+ * Admins see every circle; everyone else sees circles where they hold a named role.
+ */
+export async function listEndedRoleTerms(viewer: { id: number; isAdmin: boolean }): Promise<EndedTermRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ra.circle_id, c.slug AS circle_slug, c.name AS circle_name, ra.user_id,
+            COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name, ra.role, ra.term_ends_on
+     FROM circle_role_assignments ra
+     JOIN circles c ON c.id = ra.circle_id
+     JOIN users u ON u.id = ra.user_id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE ra.term_ends_on IS NOT NULL AND ra.term_ends_on < ?
+       AND (? = 1 OR ra.circle_id IN (SELECT circle_id FROM circle_role_assignments WHERE user_id = ?))
+     ORDER BY ra.term_ends_on ASC, c.name COLLATE NOCASE`,
+  )
+    .bind(todayIso(), viewer.isAdmin ? 1 : 0, viewer.id)
+    .all<EndedTermRow>();
+  return results;
+}
+
+export type CircleFamily = {
+  parent: { id: number; slug: string; name: string } | null;
+  /** True when no parent is set and the circle counts as under Central Circle by default. */
+  parentIsDefault: boolean;
+  children: { id: number; slug: string; name: string; color_token: string; status: string }[];
+};
+
+/** Parent and sub-circles. Circles without a parent count as under Central Circle (Q2.5). */
+export async function getCircleFamily(circleId: number): Promise<CircleFamily> {
+  const circle = await env.DB.prepare(`SELECT id, slug, parent_circle_id FROM circles WHERE id = ?`)
+    .bind(circleId)
+    .first<{ id: number; slug: string; parent_circle_id: number | null }>();
+  if (!circle) return { parent: null, parentIsDefault: false, children: [] };
+  const isCentral = circle.slug === CENTRAL_CIRCLE_SLUG;
+
+  let parent: CircleFamily["parent"] = null;
+  let parentIsDefault = false;
+  if (circle.parent_circle_id) {
+    parent =
+      (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+        .bind(circle.parent_circle_id)
+        .first<{ id: number; slug: string; name: string }>()) ?? null;
+  }
+  if (!parent && !isCentral) {
+    parent =
+      (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE slug = ?`)
+        .bind(CENTRAL_CIRCLE_SLUG)
+        .first<{ id: number; slug: string; name: string }>()) ?? null;
+    parentIsDefault = !!parent;
+  }
+
+  const { results: children } = await env.DB.prepare(
+    `SELECT id, slug, name, color_token, status FROM circles
+     WHERE id <> ? AND (parent_circle_id = ? OR (? = 1 AND parent_circle_id IS NULL))
+     ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, name COLLATE NOCASE`,
+  )
+    .bind(circleId, circleId, isCentral ? 1 : 0)
+    .all<CircleFamily["children"][number]>();
+  return { parent, parentIsDefault, children };
+}
+
+// ---------------------------------------------------------------------------
+// Purpose/Aim & Domain (Roadmap 3.4; decisions Q3.1, Q3.2, Q3.5, Q3.6, Q3.7)
+// ---------------------------------------------------------------------------
+
+export type AimsDomainVersion = {
+  id: number;
+  circle_id: number;
+  aims_html: string;
+  domain_html: string;
+  status: "pending" | "approved" | "declined" | "superseded";
+  proposed_by: number | null;
+  proposed_by_name: string;
+  proposed_at: string;
+  reviewed_by: number | null;
+  reviewed_by_name: string;
+  reviewed_at: string | null;
+  review_note: string;
+};
+
+export type AimsDomainState = {
+  /** The version shown to everyone (newest approved), or null if none yet. */
+  approved: AimsDomainVersion | null;
+  /** A proposed change waiting for approval. */
+  pending: AimsDomainVersion | null;
+  /** The newest declined proposal, when it is newer than the approved version. */
+  declined: AimsDomainVersion | null;
+};
+
+const AIMS_DOMAIN_SELECT = `
+  SELECT v.id, v.circle_id, v.aims_html, v.domain_html, v.status, v.proposed_by,
+         COALESCE(NULLIF(pp.display_name, ''), pu.email, '') AS proposed_by_name,
+         v.proposed_at, v.reviewed_by,
+         COALESCE(NULLIF(rp.display_name, ''), ru.email, '') AS reviewed_by_name,
+         v.reviewed_at, v.review_note
+  FROM circle_aims_domain v
+  LEFT JOIN users pu ON pu.id = v.proposed_by
+  LEFT JOIN profiles pp ON pp.user_id = v.proposed_by
+  LEFT JOIN users ru ON ru.id = v.reviewed_by
+  LEFT JOIN profiles rp ON rp.user_id = v.reviewed_by`;
+
+export async function getAimsDomain(circleId: number): Promise<AimsDomainState> {
+  try {
+    const latest = async (status: string) =>
+      (await env.DB.prepare(
+        `${AIMS_DOMAIN_SELECT}
+         WHERE v.circle_id = ? AND v.status = ?
+         ORDER BY COALESCE(v.reviewed_at, v.proposed_at) DESC, v.id DESC LIMIT 1`,
+      )
+        .bind(circleId, status)
+        .first<AimsDomainVersion>()) ?? null;
+    const [approved, pending, declined] = await Promise.all([
+      latest("approved"),
+      latest("pending"),
+      latest("declined"),
+    ]);
+    return {
+      approved,
+      pending,
+      declined: declined && (!approved || declined.id > approved.id) && !pending ? declined : null,
+    };
+  } catch {
+    // Before migration 0028 runs.
+    return { approved: null, pending: null, declined: null };
+  }
+}
+
+/**
+ * The circle whose named roles approve this circle's Purpose/Aim & Domain (Q3.1, Q3.2):
+ * its parent; Central Circle for circles without one; Central Circle itself for Central Circle.
+ */
+async function aimsDomainApproverCircleId(circleId: number): Promise<number | null> {
+  const row = await env.DB.prepare(
+    `SELECT c.slug, c.parent_circle_id, (SELECT id FROM circles WHERE slug = ?) AS central_id
+     FROM circles c WHERE c.id = ?`,
+  )
+    .bind(CENTRAL_CIRCLE_SLUG, circleId)
+    .first<{ slug: string; parent_circle_id: number | null; central_id: number | null }>();
+  if (!row) return null;
+  if (row.slug === CENTRAL_CIRCLE_SLUG) return circleId;
+  return row.parent_circle_id ?? row.central_id;
+}
+
+/** True if this person may approve the circle's Purpose/Aim & Domain: an admin, or a named role of the approving circle. */
+export async function canApproveAimsDomain(
+  circleId: number,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<boolean> {
+  if (viewer.isAdmin) return true;
+  const approverCircle = await aimsDomainApproverCircleId(circleId);
+  if (!approverCircle) return false;
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+  )
+    .bind(approverCircle, viewer.id)
+    .first();
+  return !!row;
+}
+
+/** Name of the circle that approves, for the "waiting for … to approve" note. */
+export async function aimsDomainApproverCircle(
+  circleId: number,
+): Promise<{ id: number; slug: string; name: string } | null> {
+  const id = await aimsDomainApproverCircleId(circleId);
+  if (!id) return null;
+  return (
+    (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+      .bind(id)
+      .first<{ id: number; slug: string; name: string }>()) ?? null
+  );
+}
+
+/**
+ * Save a proposed change. If the person could approve it themselves (Q3.6) it goes live straight
+ * away; otherwise it waits, replacing any older waiting proposal. Permission to propose (circle
+ * member or admin) is checked in the API route. Text must already be cleaned.
+ */
+export async function proposeAimsDomain(input: {
+  circleId: number;
+  aimsHtml: string;
+  domainHtml: string;
+  actor: { id: number; isAdmin: boolean };
+}): Promise<{ id: number; status: "approved" | "pending" }> {
+  const autoApprove = await canApproveAimsDomain(input.circleId, input.actor);
+  const now = nowIso();
+  const status = autoApprove ? "approved" : "pending";
+  await env.DB.prepare(
+    `UPDATE circle_aims_domain SET status = 'superseded' WHERE circle_id = ? AND status = 'pending'`,
+  )
+    .bind(input.circleId)
+    .run();
+  const row = await env.DB.prepare(
+    `INSERT INTO circle_aims_domain
+       (circle_id, aims_html, domain_html, status, proposed_by, proposed_at, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.aimsHtml,
+      input.domainHtml,
+      status,
+      input.actor.id,
+      now,
+      autoApprove ? input.actor.id : null,
+      autoApprove ? now : null,
+    )
+    .first<{ id: number }>();
+  const name = await circleNameById(input.circleId);
+  await logActivity({
+    actorId: input.actor.id,
+    action: autoApprove ? "circle.aims_domain_updated" : "circle.aims_domain_proposed",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: autoApprove
+      ? `Updated the Purpose/Aim & Domain of ${name}.`
+      : `Proposed a change to the Purpose/Aim & Domain of ${name} (waiting for approval).`,
+  });
+  return { id: row?.id ?? 0, status };
+}
+
+/** Approve or decline a waiting change. Permission is checked in the API route. */
+export async function reviewAimsDomain(input: {
+  versionId: number;
+  decision: "approved" | "declined";
+  note: string;
+  actorId: number;
+}): Promise<{ ok: true; circleId: number } | { ok: false; error: string }> {
+  const version = await env.DB.prepare(
+    `SELECT id, circle_id, status FROM circle_aims_domain WHERE id = ?`,
+  )
+    .bind(input.versionId)
+    .first<{ id: number; circle_id: number; status: string }>();
+  if (!version) return { ok: false, error: "That proposed change no longer exists." };
+  if (version.status !== "pending") {
+    return { ok: false, error: "That change has already been dealt with, or a newer one replaced it." };
+  }
+  await env.DB.prepare(
+    `UPDATE circle_aims_domain SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
+     WHERE id = ? AND status = 'pending'`,
+  )
+    .bind(input.decision, input.actorId, nowIso(), input.note.slice(0, 1000), input.versionId)
+    .run();
+  const name = await circleNameById(version.circle_id);
+  await logActivity({
+    actorId: input.actorId,
+    action: input.decision === "approved" ? "circle.aims_domain_approved" : "circle.aims_domain_declined",
+    subjectType: "circle",
+    subjectId: String(version.circle_id),
+    detail:
+      input.decision === "approved"
+        ? `Approved the proposed Purpose/Aim & Domain of ${name}.`
+        : `Declined the proposed Purpose/Aim & Domain of ${name}${input.note ? `: ${input.note}` : "."}`,
+  });
+  return { ok: true, circleId: version.circle_id };
+}
+
+/** The circle id a version belongs to (for permission checks). */
+export async function aimsDomainVersionCircle(versionId: number): Promise<number | null> {
+  const row = await env.DB.prepare(`SELECT circle_id FROM circle_aims_domain WHERE id = ?`)
+    .bind(versionId)
+    .first<{ circle_id: number }>();
+  return row?.circle_id ?? null;
+}
+
+export type PendingAimsDomainRow = {
+  id: number;
+  circle_id: number;
+  circle_slug: string;
+  circle_name: string;
+  proposed_by_name: string;
+  proposed_at: string;
+};
+
+/**
+ * Waiting Purpose/Aim & Domain changes this person can approve (Q3.7: Dashboard and Admin overview).
+ * Admins see all of them.
+ */
+export async function listPendingAimsDomainFor(viewer: {
+  id: number;
+  isAdmin: boolean;
+}): Promise<PendingAimsDomainRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT v.id, c.id AS circle_id, c.slug AS circle_slug, c.name AS circle_name,
+              COALESCE(NULLIF(p.display_name, ''), u.email, '') AS proposed_by_name, v.proposed_at
+       FROM circle_aims_domain v
+       JOIN circles c ON c.id = v.circle_id
+       LEFT JOIN users u ON u.id = v.proposed_by
+       LEFT JOIN profiles p ON p.user_id = v.proposed_by
+       WHERE v.status = 'pending'
+         AND (? = 1 OR EXISTS (
+           SELECT 1 FROM circle_role_assignments ra
+           WHERE ra.user_id = ?
+             AND ra.circle_id = CASE
+               WHEN c.slug = ? THEN c.id
+               ELSE COALESCE(c.parent_circle_id, (SELECT id FROM circles WHERE slug = ?))
+             END
+         ))
+       ORDER BY v.proposed_at ASC`,
+    )
+      .bind(viewer.isAdmin ? 1 : 0, viewer.id, CENTRAL_CIRCLE_SLUG, CENTRAL_CIRCLE_SLUG)
+      .all<PendingAimsDomainRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Optional circle elements (Roadmap Phase 4; Q4.1, Q4.5, Q4.6). The list of elements is in
+// src/lib/circle-elements.ts; callers check the key and permissions (named roles or admins).
+
+export type CircleElementRow = {
+  element_key: string;
+  body_html: string;
+  value_date: string | null;
+  updated_at: string;
+  updated_by_name: string | null;
+  position: number | null;
+  beside_previous: number;
+};
+
+/**
+ * The optional elements a circle has added (not removed), plus saved positions of its standard
+ * clusters (Q4.7), keyed by element key.
+ */
+export async function listCircleElements(circleId: number): Promise<Map<string, CircleElementRow>> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT e.element_key, e.body_html, e.value_date, e.updated_at, e.position, e.beside_previous,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS updated_by_name
+       FROM circle_elements e
+       LEFT JOIN users u ON u.id = e.updated_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE e.circle_id = ? AND e.removed_at IS NULL`,
+    )
+      .bind(circleId)
+      .all<CircleElementRow>();
+    return new Map(results.map((r) => [r.element_key, r]));
+  } catch {
+    // Before migration 0029: no optional elements yet.
+    return new Map();
+  }
+}
+
+/**
+ * Add an optional element (or bring back one that was removed, with its old text). If the circle
+ * has chosen an order, it goes at the end of the page; it can then be moved.
+ */
+export async function addCircleElement(circleId: number, key: string, actorId: number): Promise<void> {
+  const now = nowIso();
+  const last = await env.DB.prepare(
+    `SELECT MAX(position) AS pos FROM circle_elements WHERE circle_id = ? AND removed_at IS NULL`,
+  )
+    .bind(circleId)
+    .first<{ pos: number | null }>();
+  const position = last?.pos != null ? last.pos + 1 : null;
+  await env.DB.prepare(
+    `INSERT INTO circle_elements (circle_id, element_key, added_at, updated_by, updated_at, position)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (circle_id, element_key) DO UPDATE SET
+       removed_at = NULL, added_at = excluded.added_at, position = excluded.position, beside_previous = 0`,
+  )
+    .bind(circleId, key, now, actorId, now, position)
+    .run();
+}
+
+/**
+ * Save the order of a circle page's sections (Q4.7). `items` is every section in page order;
+ * callers check the keys. Standard clusters get a row the first time.
+ */
+export async function saveCircleLayout(
+  circleId: number,
+  items: { key: string; beside: boolean }[],
+  actorId: number,
+): Promise<void> {
+  const now = nowIso();
+  await env.DB.batch(
+    items.map((item, index) =>
+      env.DB.prepare(
+        `INSERT INTO circle_elements (circle_id, element_key, position, beside_previous, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (circle_id, element_key) DO UPDATE SET
+           position = excluded.position, beside_previous = excluded.beside_previous`,
+      ).bind(circleId, item.key, index + 1, item.beside ? 1 : 0, actorId, now),
+    ),
+  );
+}
+
+/** Remove an optional element from the circle page. Its text is kept in case it's added again. */
+export async function removeCircleElement(circleId: number, key: string): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `UPDATE circle_elements SET removed_at = ? WHERE circle_id = ? AND element_key = ? AND removed_at IS NULL`,
+  )
+    .bind(nowIso(), circleId, key)
+    .run();
+  return !!res.meta.changes;
+}
+
+/**
+ * Save an optional element's content (adds it if it wasn't added yet). `bodyHtml` must already be
+ * cleaned. The Welcome statement's text is saved in circles.welcome_note.
+ */
+export async function saveCircleElement(input: {
+  circleId: number;
+  key: string;
+  bodyHtml?: string;
+  valueDate?: string | null;
+  welcomeText?: string;
+  actorId: number;
+}): Promise<void> {
+  const now = nowIso();
+  const statements = [
+    env.DB.prepare(
+      `INSERT INTO circle_elements (circle_id, element_key, body_html, value_date, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (circle_id, element_key) DO UPDATE SET
+         body_html = excluded.body_html, value_date = excluded.value_date,
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at, removed_at = NULL`,
+    ).bind(input.circleId, input.key, input.bodyHtml ?? "", input.valueDate ?? null, input.actorId, now),
+  ];
+  if (input.welcomeText !== undefined) {
+    statements.push(
+      env.DB.prepare(`UPDATE circles SET welcome_note = ?, updated_at = ? WHERE id = ?`).bind(
+        input.welcomeText.trim().slice(0, 4000),
+        now,
+        input.circleId,
+      ),
+    );
+  }
+  await env.DB.batch(statements);
+}
+
+/** Set (or clear) a circle's parent. Admins only (checked in the API route). Refuses loops. */
+/**
+ * Set a circle's "Created" date by hand (admins only; checked in the API route), for circles that
+ * existed before this site went live. null goes back to the date it was added to the site.
+ */
+export async function setCircleCreatedDate(input: {
+  circleId: number;
+  circleName: string;
+  date: string | null;
+  actorId: number;
+}): Promise<void> {
+  await env.DB.prepare(`UPDATE circles SET founded_on = ?, updated_at = ? WHERE id = ?`)
+    .bind(input.date, nowIso(), input.circleId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.created_date_set",
+    subjectType: "circle",
+    subjectId: String(input.circleId),
+    detail: input.date
+      ? `Set the Created date of ${input.circleName} to ${input.date}.`
+      : `Reset the Created date of ${input.circleName} to when it was added to the site.`,
+  });
+}
+
+export async function setCircleParent(input: {
+  circleId: number;
+  parentId: number | null;
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const circle = await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+    .bind(input.circleId)
+    .first<{ id: number; slug: string; name: string }>();
+  if (!circle) return { ok: false, error: "Circle not found." };
+
+  let parentName = "Central Circle (default)";
+  if (input.parentId !== null) {
+    if (circle.slug === CENTRAL_CIRCLE_SLUG) return { ok: false, error: "Central Circle has no parent." };
+    if (input.parentId === circle.id) return { ok: false, error: "A circle can't be its own parent." };
+    const parent = await env.DB.prepare(`SELECT id, name, parent_circle_id FROM circles WHERE id = ?`)
+      .bind(input.parentId)
+      .first<{ id: number; name: string; parent_circle_id: number | null }>();
+    if (!parent) return { ok: false, error: "Parent circle not found." };
+    // Walk up from the new parent; if we reach this circle, it would make a loop.
+    let cursor: number | null = parent.parent_circle_id;
+    for (let i = 0; cursor !== null && i < 50; i++) {
+      if (cursor === circle.id) {
+        return { ok: false, error: `${parent.name} is already inside ${circle.name}, so it can't be its parent.` };
+      }
+      const up: { parent_circle_id: number | null } | null = await env.DB.prepare(
+        `SELECT parent_circle_id FROM circles WHERE id = ?`,
+      )
+        .bind(cursor)
+        .first<{ parent_circle_id: number | null }>();
+      cursor = up?.parent_circle_id ?? null;
+    }
+    parentName = parent.name;
+  }
+
+  await env.DB.prepare(`UPDATE circles SET parent_circle_id = ? WHERE id = ?`)
+    .bind(input.parentId, circle.id)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.parent_changed",
+    subjectType: "circle",
+    subjectId: String(circle.id),
+    detail: `${circle.name} is now part of ${parentName}.`,
+  });
+  return { ok: true };
+}
+
+/** Mark a circle active or dormant (admin Circles area). */
+export async function setCircleStatus(input: {
+  circleId: number;
+  status: "active" | "dormant";
+  actorId: number;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const circle = await env.DB.prepare(`SELECT id, name, status FROM circles WHERE id = ?`)
+    .bind(input.circleId)
+    .first<{ id: number; name: string; status: string }>();
+  if (!circle) return { ok: false, error: "Circle not found." };
+  if (circle.status === input.status) return { ok: true };
+  await env.DB.prepare(`UPDATE circles SET status = ?, updated_at = ? WHERE id = ?`)
+    .bind(input.status, new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), circle.id)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "circle.status_changed",
+    subjectType: "circle",
+    subjectId: String(circle.id),
+    detail: `${circle.name} is now ${input.status === "active" ? "active" : "inactive (dormant)"}.`,
+  });
+  return { ok: true };
+}
+
+/** All circles, for parent pickers. */
+export async function listAllCirclesSimple(): Promise<
+  { id: number; slug: string; name: string; status: string; parent_circle_id: number | null }[]
+> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, slug, name, status, parent_circle_id FROM circles
+     ORDER BY CASE slug WHEN 'central' THEN 0 ELSE 1 END, name COLLATE NOCASE`,
+  ).all<{ id: number; slug: string; name: string; status: string; parent_circle_id: number | null }>();
   return results;
 }
 
@@ -2561,49 +3953,127 @@ export type CircleDecisionRow = {
   title: string;
   detail: string;
   decided_at: string;
+  /** Who logged it (Roadmap 9.4: photo + profile pop-up). */
+  created_by: number | null;
   created_by_name: string;
+  /** Phase 8a (8.2); null/defaults before migration 0042. */
+  revisit: string;
+  revisit_on: string | null;
+  revisit_queued_at: string | null;
+  meeting_note_id: number | null;
+  meeting_note_title: string | null;
+  meeting_note_date: string | null;
+  agenda_item_id: number | null;
+  /** The Agenda item made when the revisit date arrived (8.4), if any. */
+  revisit_agenda_id: number | null;
 };
 
+const DECISION_SELECT = `
+  SELECT cd.id, cd.title, cd.detail, cd.decided_at, cd.created_by,
+         COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
+         cd.revisit, cd.revisit_on, cd.revisit_queued_at, cd.meeting_note_id,
+         mn.title AS meeting_note_title, mn.meeting_date AS meeting_note_date, cd.agenda_item_id,
+         (SELECT MAX(ai.id) FROM agenda_items ai WHERE ai.revisit_of_decision_id = cd.id) AS revisit_agenda_id
+  FROM circle_decisions cd
+  JOIN users u ON u.id = cd.created_by
+  LEFT JOIN profiles p ON p.user_id = u.id
+  LEFT JOIN meeting_notes mn ON mn.id = cd.meeting_note_id`;
+
 export async function listCircleDecisions(circleId: number): Promise<CircleDecisionRow[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT cd.id, cd.title, cd.detail, cd.decided_at,
-            COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name
-     FROM circle_decisions cd
-     JOIN users u ON u.id = cd.created_by
-     LEFT JOIN profiles p ON p.user_id = u.id
-     WHERE cd.circle_id = ?
-     ORDER BY cd.decided_at DESC, cd.id DESC`,
-  )
-    .bind(circleId)
-    .all<CircleDecisionRow>();
-  return results;
+  try {
+    const { results } = await env.DB.prepare(
+      `${DECISION_SELECT} WHERE cd.circle_id = ? ORDER BY cd.decided_at DESC, cd.id DESC`,
+    )
+      .bind(circleId)
+      .all<CircleDecisionRow>();
+    return results;
+  } catch {
+    // Before migration 0042: the plain log.
+    const { results } = await env.DB.prepare(
+      `SELECT cd.id, cd.title, cd.detail, cd.decided_at, cd.created_by,
+              COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
+              'na' AS revisit, NULL AS revisit_on, NULL AS revisit_queued_at, NULL AS meeting_note_id,
+              NULL AS meeting_note_title, NULL AS meeting_note_date, NULL AS agenda_item_id, NULL AS revisit_agenda_id
+       FROM circle_decisions cd
+       JOIN users u ON u.id = cd.created_by
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE cd.circle_id = ?
+       ORDER BY cd.decided_at DESC, cd.id DESC`,
+    )
+      .bind(circleId)
+      .all<CircleDecisionRow>();
+    return results;
+  }
 }
 
+/** Decisions made in one meeting (shown on its notes, 8.3). */
+export async function listDecisionsForMeetingNote(noteId: number): Promise<CircleDecisionRow[]> {
+  try {
+    const { results } = await env.DB.prepare(`${DECISION_SELECT} WHERE cd.meeting_note_id = ? ORDER BY cd.id`)
+      .bind(noteId)
+      .all<CircleDecisionRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Add a Decision log entry (8.2, 8.3). With agendaItemId, that Agenda item (which must be in the
+ * same circle and still open or suggested) is marked decided and the two point to each other.
+ * Permission is checked in the API route. revisitOn is worked out by the caller (lib/agenda.ts).
+ */
 export async function addCircleDecision(input: {
   circleId: number;
   title: string;
   detail: string;
   decidedAt: string;
   createdBy: number;
+  revisit?: string;
+  revisitOn?: string | null;
+  meetingNoteId?: number | null;
+  agendaItemId?: number | null;
 }): Promise<number> {
   const row = await env.DB.prepare(
-    `INSERT INTO circle_decisions (circle_id, title, detail, decided_at, created_by)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO circle_decisions
+       (circle_id, title, detail, decided_at, created_by, revisit, revisit_on, meeting_note_id, agenda_item_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
-    .bind(input.circleId, input.title, input.detail, input.decidedAt, input.createdBy)
+    .bind(
+      input.circleId,
+      input.title,
+      input.detail,
+      input.decidedAt,
+      input.createdBy,
+      input.revisit ?? "na",
+      input.revisitOn ?? null,
+      input.meetingNoteId ?? null,
+      input.agendaItemId ?? null,
+    )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not add decision");
+  if (input.agendaItemId) {
+    await env.DB.prepare(
+      `UPDATE agenda_items SET status = 'decided', decision_id = ?1, updated_at = ?2,
+              reviewed_by = COALESCE(reviewed_by, ?3), reviewed_at = COALESCE(reviewed_at, ?2)
+       WHERE id = ?4 AND circle_id = ?5`,
+    )
+      .bind(row.id, nowIso(), input.createdBy, input.agendaItemId, input.circleId)
+      .run();
+  }
+  await logActivity({
+    actorId: input.createdBy,
+    action: "decision.add",
+    subjectType: "circle_decision",
+    subjectId: String(row.id),
+    detail: input.title,
+  });
   return row.id;
 }
 
 export async function userIsCircleMember(circleId: number, userId: number): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
-  )
-    .bind(circleId, userId)
-    .first<{ ok: number }>();
-  return !!row;
+  return (await getCircleRole(circleId, userId)) !== null;
 }
 
 export type EventRow = {
@@ -2614,38 +4084,70 @@ export type EventRow = {
   ends_at: string | null;
   location: string;
   visibility: string;
+  event_type: string;
+  sub_label: string;
+  status: string;
+  circle_id: number | null;
+  created_by: number;
+  series_id: number | null;
+  repeat_rule: string;
+  repeat_until: string | null;
+  pod_id: number | null;
+  pod_name: string | null;
   circle_name: string | null;
   circle_color_token: string | null;
+  /** Paused (Q5.11): on hold; no RSVPs, reminders or calendar feed. */
+  paused_at: string | null;
+  /** Cancelled (Q5.11): shown as "Cancelled" for a week, then deleted. */
+  cancelled_at: string | null;
+  /** 1 if the viewer may edit, pause or cancel it (Q5.9). */
+  can_manage: number;
+  /** The meeting notes made from this event (Phase 7), if any. */
+  notes_id: number | null;
   rsvp: string | null;
   going_count: number;
   interested_count: number;
   maybe_count: number;
   going_names: string[];
+  /** Roadmap 9.4: the same people with ids, for photos beside their names. */
+  going_people: { id: number; name: string }[];
 };
 
-export async function listEventsForUser(userId: number): Promise<EventRow[]> {
+export async function listEventsForUser(userId: number, isAdmin = false): Promise<EventRow[]> {
+  await purgeCancelledEvents();
+  // Meetings that just started get their notes now, so the list can link to them (Phase 7).
+  await ensureDueMeetingNotes();
   const { results } = await env.DB.prepare(
     `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
+            e.event_type, e.sub_label, e.status, e.circle_id, e.created_by,
+            e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
             c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
+            e.paused_at, e.cancelled_at,
+            (SELECT mn.id FROM meeting_notes mn WHERE mn.event_id = e.id) AS notes_id,
+            (?3 = 1 OR e.created_by = ?1
+              OR e.circle_id IN (SELECT circle_id FROM circle_role_assignments WHERE user_id = ?1)
+              OR e.pod_id IN (SELECT id FROM pods WHERE created_by = ?1)) AS can_manage,
             (SELECT COUNT(*) FROM event_rsvps g WHERE g.event_id = e.id AND g.status = 'going') AS going_count,
             (SELECT COUNT(*) FROM event_rsvps i WHERE i.event_id = e.id AND i.status = 'interested') AS interested_count,
             (SELECT COUNT(*) FROM event_rsvps m WHERE m.event_id = e.id AND m.status = 'maybe') AS maybe_count
      FROM events e
      LEFT JOIN circles c ON c.id = e.circle_id
-     LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.user_id = ?
-     WHERE e.visibility IN ('public', 'stewards')
+     LEFT JOIN pods pd ON pd.id = e.pod_id
+     LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.user_id = ?1
+     WHERE e.status = 'approved'
+       AND (e.visibility IN ('public', 'stewards')
         OR (e.visibility = 'circle' AND e.circle_id IN (
-              SELECT circle_id FROM circle_members WHERE user_id = ?
-            ))
+              SELECT circle_id FROM circle_members WHERE user_id = ?2
+            )))
      ORDER BY e.starts_at ASC`,
   )
-    .bind(userId, userId)
+    .bind(userId, userId, isAdmin ? 1 : 0)
     .all<Omit<EventRow, "going_names"> & { going_count: number; interested_count: number; maybe_count: number }>();
 
   const events: EventRow[] = [];
   for (const row of results) {
     const { results: names } = await env.DB.prepare(
-      `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+      `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
        FROM event_rsvps r
        JOIN users u ON u.id = r.user_id
        LEFT JOIN profiles p ON p.user_id = u.id
@@ -2654,15 +4156,46 @@ export async function listEventsForUser(userId: number): Promise<EventRow[]> {
        LIMIT 12`,
     )
       .bind(row.id)
-      .all<{ display_name: string }>();
+      .all<{ id: number; display_name: string }>();
     events.push({
       ...row,
       going_names: names.map((n) => n.display_name),
+      going_people: names.map((n) => ({ id: n.id, name: n.display_name })),
     });
   }
   return events;
 }
 
+/**
+ * Who may approve an event (Q5.2): site admins, or a named role (Leader, Delegate, Facilitator,
+ * Secretary) of the event's circle. A pod meeting can also be approved by the pod's starter
+ * (Q5.7). Events with neither are approved by admins only.
+ */
+export async function canApproveEvent(
+  circleId: number | null,
+  viewer: { id: number; isAdmin: boolean },
+  podId: number | null = null,
+): Promise<boolean> {
+  if (viewer.isAdmin) return true;
+  if (podId) {
+    const pod = await env.DB.prepare(`SELECT 1 AS ok FROM pods WHERE id = ? AND created_by = ?`)
+      .bind(podId, viewer.id)
+      .first();
+    if (pod) return true;
+  }
+  if (!circleId) return false;
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM circle_role_assignments WHERE circle_id = ? AND user_id = ? LIMIT 1`,
+  )
+    .bind(circleId, viewer.id)
+    .first();
+  return !!row;
+}
+
+/**
+ * Add an event (5.3). Anyone who could approve it themselves gets it approved straight away;
+ * everyone else's waits for approval. Permission to attach a circle is checked in the API route.
+ */
 export async function createEvent(input: {
   title: string;
   description: string;
@@ -2670,12 +4203,22 @@ export async function createEvent(input: {
   endsAt: string | null;
   location: string;
   visibility: "public" | "stewards" | "circle";
+  eventType: "internal" | "external" | "loose";
+  subLabel: string;
   circleId: number | null;
-  createdBy: number;
-}): Promise<number> {
+  /** The pod this loose meeting belongs to (5.4). */
+  podId?: number | null;
+  actor: { id: number; isAdmin: boolean };
+  /** Repeating events (5.5): later meetings of the series, after the first one. */
+  repeat?: { rule: "weekly" | "biweekly" | "monthly"; until: string; later: { startsAt: string; endsAt: string | null }[] };
+}): Promise<{ id: number; status: "approved" | "pending"; count: number }> {
+  const podId = input.podId ?? null;
+  const approved = await canApproveEvent(input.circleId, input.actor, podId);
+  const status = approved ? "approved" : "pending";
   const row = await env.DB.prepare(
-    `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                         event_type, sub_label, status, reviewed_by, reviewed_at, pod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
     .bind(
@@ -2686,11 +4229,193 @@ export async function createEvent(input: {
       input.location,
       input.visibility,
       input.circleId,
-      input.createdBy,
+      input.actor.id,
+      input.eventType,
+      input.subLabel,
+      status,
+      approved ? input.actor.id : null,
+      approved ? nowIso() : null,
+      podId,
     )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not create event");
-  return row.id;
+  let count = 1;
+  if (input.repeat) {
+    const { rule, until, later } = input.repeat;
+    const statements = [
+      env.DB.prepare(`UPDATE events SET series_id = ?, repeat_rule = ?, repeat_until = ? WHERE id = ?`).bind(
+        row.id,
+        rule,
+        until,
+        row.id,
+      ),
+      ...later.map((o) =>
+        env.DB.prepare(
+          `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
+                               event_type, sub_label, status, reviewed_by, reviewed_at, series_id, repeat_rule, repeat_until, pod_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          input.title,
+          input.description,
+          o.startsAt,
+          o.endsAt,
+          input.location,
+          input.visibility,
+          input.circleId,
+          input.actor.id,
+          input.eventType,
+          input.subLabel,
+          status,
+          approved ? input.actor.id : null,
+          approved ? nowIso() : null,
+          row.id,
+          rule,
+          until,
+          podId,
+        ),
+      ),
+    ];
+    await env.DB.batch(statements);
+    count += later.length;
+  }
+  await logActivity({
+    actorId: input.actor.id,
+    action: approved ? "event_created" : "event_submitted",
+    subjectType: "event",
+    subjectId: String(row.id),
+    detail: count > 1 ? `${input.title} (repeats, ${count} meetings)` : input.title,
+  });
+  return { id: row.id, status, count };
+}
+
+export type EventReviewRow = {
+  id: number;
+  title: string;
+  description: string;
+  starts_at: string;
+  ends_at: string | null;
+  location: string;
+  visibility: string;
+  event_type: string;
+  sub_label: string;
+  status: string;
+  circle_id: number | null;
+  circle_name: string | null;
+  created_by: number;
+  created_by_name: string;
+  created_at: string;
+  series_id: number | null;
+  repeat_rule: string;
+  repeat_until: string | null;
+  pod_id: number | null;
+  pod_name: string | null;
+  paused_at: string | null;
+  cancelled_at: string | null;
+  /** Meetings in this series that share this status (1 for a one-off event). */
+  series_count: number;
+};
+
+const EVENT_REVIEW_SELECT = `
+  SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
+         e.event_type, e.sub_label, e.status, e.circle_id, c.name AS circle_name,
+         e.created_by, COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name, e.created_at,
+         e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
+         e.paused_at, e.cancelled_at,
+         CASE WHEN e.series_id IS NULL THEN 1 ELSE
+           (SELECT COUNT(*) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status) END AS series_count
+  FROM events e
+  LEFT JOIN circles c ON c.id = e.circle_id
+  LEFT JOIN pods pd ON pd.id = e.pod_id
+  LEFT JOIN users u ON u.id = e.created_by
+  LEFT JOIN profiles p ON p.user_id = e.created_by`;
+
+export async function getEventById(id: number): Promise<EventReviewRow | null> {
+  return (
+    (await env.DB.prepare(`${EVENT_REVIEW_SELECT} WHERE e.id = ?`).bind(id).first<EventReviewRow>()) ?? null
+  );
+}
+
+/** True if this person may see (and RSVP to) the event: approved and in their audience. */
+export async function userCanSeeEvent(eventId: number, userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM events e
+     WHERE e.id = ? AND e.status = 'approved' AND e.paused_at IS NULL AND e.cancelled_at IS NULL
+       AND (e.visibility IN ('public', 'stewards')
+         OR (e.visibility = 'circle' AND e.circle_id IN (
+               SELECT circle_id FROM circle_members WHERE user_id = ?)))`,
+  )
+    .bind(eventId, userId)
+    .first();
+  return !!row;
+}
+
+/** Waiting events this person can approve (admins: all of them). */
+export async function listEventApprovalQueue(viewer: {
+  id: number;
+  isAdmin: boolean;
+}): Promise<EventReviewRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${EVENT_REVIEW_SELECT}
+       WHERE e.status = 'pending'
+         AND (?1 = 1 OR e.circle_id IN (
+           SELECT circle_id FROM circle_role_assignments WHERE user_id = ?2)
+           OR e.pod_id IN (SELECT id FROM pods WHERE created_by = ?2))
+         AND (e.series_id IS NULL OR e.id = (
+           SELECT MIN(s.id) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status))
+       ORDER BY e.starts_at ASC`,
+    )
+      .bind(viewer.isAdmin ? 1 : 0, viewer.id)
+      .all<EventReviewRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** This person's own events that are waiting or were declined (not yet past). */
+export async function listMySubmittedEvents(userId: number): Promise<EventReviewRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${EVENT_REVIEW_SELECT}
+       WHERE e.created_by = ? AND e.status IN ('pending', 'declined')
+         AND COALESCE(e.ends_at, e.starts_at) >= ?
+         AND (e.series_id IS NULL OR e.id = (
+           SELECT MIN(s.id) FROM events s WHERE s.series_id = e.series_id AND s.status = e.status))
+       ORDER BY e.starts_at ASC`,
+    )
+      .bind(userId, nowIso())
+      .all<EventReviewRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** Approve or decline a waiting event. Permission is checked in the API route. */
+export async function reviewEvent(input: {
+  eventId: number;
+  decision: "approved" | "declined";
+  reviewerId: number;
+}): Promise<boolean> {
+  // A repeating event is approved or declined as a whole series (all its waiting meetings).
+  const res = await env.DB.prepare(
+    `UPDATE events SET status = ?, reviewed_by = ?, reviewed_at = ?
+     WHERE status = 'pending'
+       AND (id = ?4 OR series_id = (SELECT series_id FROM events WHERE id = ?4 AND series_id IS NOT NULL))`,
+  )
+    .bind(input.decision, input.reviewerId, nowIso(), input.eventId)
+    .run();
+  const changed = (res.meta?.changes ?? 0) > 0;
+  if (changed) {
+    await logActivity({
+      actorId: input.reviewerId,
+      action: input.decision === "approved" ? "event_approved" : "event_declined",
+      subjectType: "event",
+      subjectId: String(input.eventId),
+    });
+  }
+  return changed;
 }
 
 export async function upsertRsvp(
@@ -2705,6 +4430,547 @@ export async function upsertRsvp(
   )
     .bind(eventId, userId, status)
     .run();
+}
+
+// ---------------------------------------------------------------------------
+// Roadmap Phase 5c: editing, pausing and cancelling events (5.5 "this one or all", Q5.9–Q5.11),
+// on-site reminders and notices (5.10, Q5.6, Q5.12) and the private calendar feed (5.7).
+
+/** Cancelled events stay on the list for this long, then are deleted (Q5.11). */
+export const CANCELLED_KEEP_DAYS = 7;
+
+/** Delete events cancelled more than a week ago (their RSVPs and notices go with them). */
+export async function purgeCancelledEvents(): Promise<void> {
+  try {
+    const cutoff = new Date(Date.now() - CANCELLED_KEEP_DAYS * 86400000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    await env.DB.prepare(`DELETE FROM events WHERE cancelled_at IS NOT NULL AND cancelled_at < ?`).bind(cutoff).run();
+  } catch {
+    // Before the 5c migration is applied there's nothing to purge.
+  }
+}
+
+/** Who may edit, pause or cancel an event (Q5.9): its creator, or anyone who could approve it. */
+export async function canManageEvent(
+  event: Pick<EventReviewRow, "created_by" | "circle_id" | "pod_id">,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<boolean> {
+  if (event.created_by === viewer.id) return true;
+  return canApproveEvent(event.circle_id, viewer, event.pod_id);
+}
+
+export type EventScope = "one" | "all";
+
+/**
+ * The meetings an action applies to: just this one, or ("all") this one plus every meeting of
+ * its series that hasn't ended yet. Past meetings are never changed.
+ */
+async function eventTargets(event: Pick<EventReviewRow, "id" | "series_id">, scope: EventScope): Promise<EventReviewRow[]> {
+  if (scope === "one" || !event.series_id) {
+    const one = await getEventById(event.id);
+    return one ? [one] : [];
+  }
+  const { results } = await env.DB.prepare(
+    `${EVENT_REVIEW_SELECT}
+     WHERE e.series_id = ?1 AND (e.id = ?2 OR COALESCE(e.ends_at, e.starts_at) >= ?3)
+     ORDER BY e.starts_at ASC`,
+  )
+    .bind(event.series_id, event.id, nowIso())
+    .all<EventReviewRow>();
+  return results;
+}
+
+/** People who RSVP'd (going, interested or maybe) to any of these events, minus one person. */
+async function eventAttendeeIds(eventIds: number[], exceptUserId: number): Promise<number[]> {
+  if (eventIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT user_id FROM event_rsvps
+     WHERE event_id IN (SELECT value FROM json_each(?1)) AND status != 'cancelled' AND user_id != ?2`,
+  )
+    .bind(JSON.stringify(eventIds), exceptUserId)
+    .all<{ user_id: number }>();
+  return results.map((r) => r.user_id);
+}
+
+async function addNotifications(
+  userIds: number[],
+  n: { kind: string; eventId: number | null; message: string; href: string },
+): Promise<void> {
+  if (userIds.length === 0) return;
+  await env.DB.batch(
+    userIds.map((uid) =>
+      env.DB.prepare(
+        `INSERT INTO notifications (user_id, kind, event_id, message, href) VALUES (?, ?, ?, ?, ?)`,
+      ).bind(uid, n.kind, n.eventId, n.message.slice(0, 300), n.href),
+    ),
+  );
+}
+
+function shortWhen(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+/**
+ * Edit an event (Q5.9, Q5.10). "all" applies to this and every later meeting of its series:
+ * text fields are copied, and the times move by the same amount as this meeting's did.
+ * Permission is checked in the API route. If the circle changes to one the editor can't approve
+ * for, the meetings go back to waiting for approval.
+ */
+export async function updateEvent(input: {
+  event: EventReviewRow;
+  scope: EventScope;
+  title: string;
+  description: string;
+  startsAt: string;
+  endsAt: string | null;
+  location: string;
+  visibility: "public" | "stewards" | "circle";
+  eventType: "internal" | "external" | "loose";
+  subLabel: string;
+  circleId: number | null;
+  actor: { id: number; isAdmin: boolean };
+}): Promise<{ count: number; status: string }> {
+  const { event } = input;
+  const targets = await eventTargets(event, input.scope);
+  const shift = Date.parse(input.startsAt) - Date.parse(event.starts_at);
+  const length = input.endsAt ? Date.parse(input.endsAt) - Date.parse(input.startsAt) : null;
+  const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const backToWaiting =
+    input.circleId !== event.circle_id && !(await canApproveEvent(input.circleId, input.actor, event.pod_id));
+  const statusOf = (t: EventReviewRow) => (backToWaiting && t.status === "approved" ? "pending" : t.status);
+  const now = nowIso();
+  await env.DB.batch(
+    targets.map((t) => {
+      const start = t.id === event.id ? Date.parse(input.startsAt) : Date.parse(t.starts_at) + shift;
+      return env.DB.prepare(
+        `UPDATE events SET title = ?, description = ?, starts_at = ?, ends_at = ?, location = ?, visibility = ?,
+                           event_type = ?, sub_label = ?, circle_id = ?, status = ?, updated_at = ?
+         WHERE id = ?`,
+      ).bind(
+        input.title,
+        input.description,
+        iso(start),
+        length === null ? null : iso(start + length),
+        input.location,
+        input.visibility,
+        input.eventType,
+        input.subLabel,
+        input.circleId,
+        statusOf(t),
+        now,
+        t.id,
+      );
+    }),
+  );
+  // Tell people who RSVP'd when the time or place changed (Q5.12).
+  const moved = shift !== 0 || (input.endsAt ?? "") !== (event.ends_at ?? "") || input.location !== event.location;
+  if (moved && event.status === "approved") {
+    const who = await eventAttendeeIds(targets.map((t) => t.id), input.actor.id);
+    const many = targets.length > 1 ? " (all upcoming meetings)" : "";
+    await addNotifications(who, {
+      kind: "event_changed",
+      eventId: event.id,
+      message: `${input.title}${many} changed: now ${shortWhen(input.startsAt)}${input.location ? ` · ${input.location}` : ""}.`,
+      href: `/stewards/events#event-${event.id}`,
+    });
+  }
+  await logActivity({
+    actorId: input.actor.id,
+    action: "event_edited",
+    subjectType: "event",
+    subjectId: String(event.id),
+    detail: targets.length > 1 ? `${input.title} (${targets.length} meetings)` : input.title,
+  });
+  return { count: targets.length, status: backToWaiting && event.status === "approved" ? "pending" : event.status };
+}
+
+/**
+ * Pause / resume or cancel / restore an event (Q5.11), this one or all upcoming in its series.
+ * Permission is checked in the API route. People who RSVP'd get a notice when it's paused or cancelled.
+ */
+export async function setEventState(input: {
+  event: EventReviewRow;
+  scope: EventScope;
+  action: "pause" | "resume" | "cancel" | "restore";
+  actor: { id: number; isAdmin: boolean };
+}): Promise<number> {
+  const targets = await eventTargets(input.event, input.scope);
+  const ids = targets.map((t) => t.id);
+  if (ids.length === 0) return 0;
+  const now = nowIso();
+  const column = input.action === "pause" || input.action === "resume" ? "paused_at" : "cancelled_at";
+  const value = input.action === "pause" || input.action === "cancel" ? now : null;
+  await env.DB.prepare(
+    `UPDATE events SET ${column} = ?1, updated_at = ?2 WHERE id IN (SELECT value FROM json_each(?3))`,
+  )
+    .bind(value, now, JSON.stringify(ids))
+    .run();
+
+  if ((input.action === "pause" || input.action === "cancel") && input.event.status === "approved") {
+    const who = await eventAttendeeIds(ids, input.actor.id);
+    const many = ids.length > 1 ? " (all upcoming meetings)" : "";
+    const what = input.action === "pause" ? "is paused for now" : "was cancelled";
+    await addNotifications(who, {
+      kind: input.action === "pause" ? "event_paused" : "event_cancelled",
+      eventId: input.event.id,
+      message: `${input.event.title}${many} ${what} (was ${shortWhen(input.event.starts_at)}).`,
+      href: `/stewards/events#event-${input.event.id}`,
+    });
+  }
+  await logActivity({
+    actorId: input.actor.id,
+    action: `event_${input.action === "pause" ? "paused" : input.action === "resume" ? "resumed" : input.action === "cancel" ? "cancelled" : "restored"}`,
+    subjectType: "event",
+    subjectId: String(input.event.id),
+    detail: ids.length > 1 ? `${input.event.title} (${ids.length} meetings)` : input.event.title,
+  });
+  return ids.length;
+}
+
+export type NotificationRow = {
+  id: number;
+  kind: string;
+  event_id: number | null;
+  message: string;
+  href: string;
+  created_at: string;
+  read_at: string | null;
+};
+
+/**
+ * Add any reminders that are now due for this person (Q5.6): 1 day and 1 hour before events they
+ * RSVP'd "going" to, and a follow-up in the 3 days after one ends. Each is added once (dedupe_key).
+ */
+export async function syncEventReminders(userId: number, now = new Date()): Promise<void> {
+  const at = (ms: number) => new Date(now.getTime() + ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const nowS = at(0);
+  const in1h = at(3600000);
+  const in24h = at(86400000);
+  const ago3d = at(-3 * 86400000);
+  const going = `FROM event_rsvps r JOIN events e ON e.id = r.event_id
+                 LEFT JOIN circles c ON c.id = e.circle_id
+                 WHERE r.user_id = ?1 AND r.status = 'going' AND e.status = 'approved'
+                   AND e.paused_at IS NULL AND e.cancelled_at IS NULL`;
+  const when = `substr(e.starts_at, 1, 10) || ' ' || substr(e.starts_at, 12, 5) || ' UTC'`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+       SELECT ?1, 'reminder_day', e.id, 'Tomorrow: ' || e.title || ' · ' || ${when}, '/stewards/events#event-' || e.id,
+              'reminder_day:' || e.id
+       ${going} AND e.starts_at > ?3 AND e.starts_at <= ?4`,
+    ).bind(userId, nowS, in1h, in24h),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+       SELECT ?1, 'reminder_hour', e.id, 'Starting within the hour: ' || e.title || ' · ' || ${when},
+              '/stewards/events#event-' || e.id, 'reminder_hour:' || e.id
+       ${going} AND e.starts_at > ?2 AND e.starts_at <= ?3`,
+    ).bind(userId, nowS, in1h),
+    // Follow-up after the meeting, linking to its notes (Q5.6, Phase 7) when it has some.
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+       SELECT ?1, 'follow_up', e.id,
+              'How did ' || e.title || ' go? ' || CASE
+                WHEN EXISTS (SELECT 1 FROM meeting_notes mn WHERE mn.event_id = e.id) THEN 'Read or add to its meeting notes.'
+                WHEN c.slug IS NOT NULL THEN 'Find its notes on the ' || c.name || ' page.'
+                ELSE 'See what''s coming next.' END,
+              COALESCE((SELECT '/stewards/meetings/' || mn.id FROM meeting_notes mn WHERE mn.event_id = e.id),
+                CASE WHEN c.slug IS NOT NULL THEN '/stewards/circles/' || c.slug ELSE '/stewards/events' END),
+              'follow_up:' || e.id
+       ${going} AND COALESCE(e.ends_at, e.starts_at) <= ?2 AND COALESCE(e.ends_at, e.starts_at) > ?5`,
+    ).bind(userId, nowS, in1h, in24h, ago3d),
+  ]);
+}
+
+/** Recent notifications for the bell and the Dashboard (adds any reminders now due first). */
+export async function getNotificationSummary(
+  userId: number,
+  limit = 8,
+): Promise<{ unread: number; items: NotificationRow[] }> {
+  try {
+    // Notes first, so a follow-up added now can link to them (Phase 7).
+    await ensureDueMeetingNotes();
+    await ensureDueRevisits();
+    await syncEventReminders(userId);
+    const { results } = await env.DB.prepare(
+      `SELECT id, kind, event_id, message, href, created_at, read_at
+       FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+    )
+      .bind(userId, limit)
+      .all<NotificationRow>();
+    const unread =
+      (
+        await env.DB.prepare(`SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL`)
+          .bind(userId)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    return { unread, items: results };
+  } catch {
+    return { unread: 0, items: [] };
+  }
+}
+
+/** Mark one notification (or, with no id, all of them) as read for this person. */
+export async function markNotificationsRead(userId: number, id: number | null): Promise<void> {
+  if (id === null) {
+    await env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL`)
+      .bind(nowIso(), userId)
+      .run();
+    return;
+  }
+  await env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL`)
+    .bind(nowIso(), id, userId)
+    .run();
+}
+
+function newFeedToken(): string {
+  return `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+}
+
+/** This person's private calendar feed token (5.7), made the first time it's asked for. */
+export async function getOrCreateCalendarToken(userId: number): Promise<string> {
+  await env.DB.prepare(`INSERT OR IGNORE INTO calendar_feed_tokens (user_id, token) VALUES (?, ?)`)
+    .bind(userId, newFeedToken())
+    .run();
+  const row = await env.DB.prepare(`SELECT token FROM calendar_feed_tokens WHERE user_id = ?`)
+    .bind(userId)
+    .first<{ token: string }>();
+  if (!row) throw new Error("Could not make a calendar link");
+  return row.token;
+}
+
+/** Replace the token, so the old feed link stops working. */
+export async function resetCalendarToken(userId: number): Promise<string> {
+  const token = newFeedToken();
+  await env.DB.prepare(
+    `INSERT INTO calendar_feed_tokens (user_id, token, created_at) VALUES (?1, ?2, ?3)
+     ON CONFLICT(user_id) DO UPDATE SET token = ?2, created_at = ?3`,
+  )
+    .bind(userId, token, nowIso())
+    .run();
+  await logActivity({ actorId: userId, action: "calendar_link_reset", subjectType: "user", subjectId: String(userId) });
+  return token;
+}
+
+/** The active steward a feed token belongs to, if any. */
+export async function getUserIdByCalendarToken(token: string): Promise<number | null> {
+  if (!/^[a-f0-9]{64}$/.test(token)) return null;
+  const row = await env.DB.prepare(
+    `SELECT u.id FROM calendar_feed_tokens t JOIN users u ON u.id = t.user_id
+     WHERE t.token = ? AND u.status = 'active'`,
+  )
+    .bind(token)
+    .first<{ id: number }>();
+  return row?.id ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Roadmap 5.4 (Q5.3, Q5.4, Q5.7): pods, temporary pop-up groups for loose meetings.
+
+export type PodRow = {
+  id: number;
+  name: string;
+  description: string;
+  created_by: number;
+  created_by_name: string;
+  status: "pending" | "approved" | "declined";
+  ends_on: string | null;
+  circle_id: number | null;
+  circle_slug: string | null;
+  circle_name: string | null;
+  created_at: string;
+  member_count: number;
+  is_member: number;
+};
+
+const POD_SELECT = `
+  SELECT pd.id, pd.name, pd.description, pd.created_by,
+         COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name,
+         pd.status, pd.ends_on, pd.circle_id, c.slug AS circle_slug, c.name AS circle_name, pd.created_at,
+         (SELECT COUNT(*) FROM pod_members m WHERE m.pod_id = pd.id) AS member_count,
+         EXISTS (SELECT 1 FROM pod_members m WHERE m.pod_id = pd.id AND m.user_id = ?1) AS is_member
+  FROM pods pd
+  LEFT JOIN users u ON u.id = pd.created_by
+  LEFT JOIN profiles p ON p.user_id = pd.created_by
+  LEFT JOIN circles c ON c.id = pd.circle_id`;
+
+/** A pod is closed once its end date has passed or it became a circle (kept for reference). */
+export function podIsClosed(pod: Pick<PodRow, "ends_on" | "circle_id">, today = nowIso().slice(0, 10)): boolean {
+  return Boolean(pod.circle_id) || (pod.ends_on !== null && pod.ends_on < today);
+}
+
+/**
+ * Pods this person can see: every approved pod, plus their own waiting or declined ones.
+ * Admins also see every waiting pod (they approve them). Open pods first, newest first.
+ */
+export async function listPodsForUser(viewer: { id: number; isAdmin: boolean }): Promise<PodRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${POD_SELECT}
+       WHERE pd.status = 'approved'
+          OR pd.created_by = ?1
+          OR (?2 = 1 AND pd.status = 'pending')
+       ORDER BY CASE pd.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, pd.id DESC`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0)
+      .all<PodRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function getPodById(podId: number, viewerId = 0): Promise<PodRow | null> {
+  return (await env.DB.prepare(`${POD_SELECT} WHERE pd.id = ?2`).bind(viewerId, podId).first<PodRow>()) ?? null;
+}
+
+/** Members of each pod (names for the pod cards), keyed by pod id. */
+export async function listPodMembers(
+  podIds: number[],
+): Promise<Map<number, { user_id: number; display_name: string }[]>> {
+  const out = new Map<number, { user_id: number; display_name: string }[]>();
+  if (podIds.length === 0) return out;
+  const { results } = await env.DB.prepare(
+    `SELECT m.pod_id, m.user_id, COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+     FROM pod_members m
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN profiles p ON p.user_id = m.user_id
+     WHERE m.pod_id IN (${podIds.map(() => "?").join(",")})
+     ORDER BY m.joined_at ASC`,
+  )
+    .bind(...podIds)
+    .all<{ pod_id: number; user_id: number; display_name: string }>();
+  for (const r of results) {
+    const list = out.get(r.pod_id) ?? [];
+    list.push({ user_id: r.user_id, display_name: r.display_name });
+    out.set(r.pod_id, list);
+  }
+  return out;
+}
+
+export async function isPodMember(podId: number, userId: number): Promise<boolean> {
+  return !!(await env.DB.prepare(`SELECT 1 AS ok FROM pod_members WHERE pod_id = ? AND user_id = ?`)
+    .bind(podId, userId)
+    .first());
+}
+
+/** Start a pod (anyone). Admins' pods are approved straight away; the starter joins it. */
+export async function createPod(input: {
+  name: string;
+  description: string;
+  endsOn: string | null;
+  actor: { id: number; isAdmin: boolean };
+}): Promise<{ id: number; status: "approved" | "pending" }> {
+  const status = input.actor.isAdmin ? "approved" : "pending";
+  const row = await env.DB.prepare(
+    `INSERT INTO pods (name, description, created_by, status, ends_on, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.name,
+      input.description,
+      input.actor.id,
+      status,
+      input.endsOn,
+      input.actor.isAdmin ? input.actor.id : null,
+      input.actor.isAdmin ? nowIso() : null,
+    )
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not start pod");
+  await env.DB.prepare(`INSERT OR IGNORE INTO pod_members (pod_id, user_id) VALUES (?, ?)`)
+    .bind(row.id, input.actor.id)
+    .run();
+  await logActivity({
+    actorId: input.actor.id,
+    action: input.actor.isAdmin ? "pod_created" : "pod_submitted",
+    subjectType: "pod",
+    subjectId: String(row.id),
+    detail: input.name,
+  });
+  return { id: row.id, status };
+}
+
+/** Approve or decline a waiting pod (admins only; checked in the API route). */
+export async function reviewPod(input: {
+  podId: number;
+  decision: "approved" | "declined";
+  reviewerId: number;
+}): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `UPDATE pods SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'`,
+  )
+    .bind(input.decision, input.reviewerId, nowIso(), input.podId)
+    .run();
+  const changed = (res.meta?.changes ?? 0) > 0;
+  if (changed) {
+    await logActivity({
+      actorId: input.reviewerId,
+      action: input.decision === "approved" ? "pod_approved" : "pod_declined",
+      subjectType: "pod",
+      subjectId: String(input.podId),
+    });
+  }
+  return changed;
+}
+
+export async function joinPod(podId: number, userId: number): Promise<void> {
+  await env.DB.prepare(`INSERT OR IGNORE INTO pod_members (pod_id, user_id) VALUES (?, ?)`)
+    .bind(podId, userId)
+    .run();
+}
+
+export async function leavePod(podId: number, userId: number): Promise<void> {
+  await env.DB.prepare(`DELETE FROM pod_members WHERE pod_id = ? AND user_id = ?`).bind(podId, userId).run();
+}
+
+/** Waiting pods (admins approve them). */
+export async function countPendingPods(): Promise<number> {
+  try {
+    const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM pods WHERE status = 'pending'`).first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Turn an approved pod into a circle (Q5.4, admins only). The chosen Leader leads it, the other
+ * pod members join as Members, and the circle goes through the normal setup steps. The pod is
+ * then closed and points at the new circle.
+ */
+export async function convertPodToCircle(input: {
+  podId: number;
+  name: string;
+  description: string;
+  colorToken: string;
+  parentId: number | null;
+  leaderId: number;
+  actorId: number;
+}): Promise<{ ok: true; id: number; slug: string; name: string } | { ok: false; error: string }> {
+  const pod = await getPodById(input.podId);
+  if (!pod || pod.status !== "approved") return { ok: false, error: "Pod not found." };
+  if (pod.circle_id) return { ok: false, error: "This pod has already become a circle." };
+  const members = (await listPodMembers([pod.id])).get(pod.id) ?? [];
+  if (!members.some((m) => m.user_id === input.leaderId)) {
+    return { ok: false, error: "Choose a Leader from the pod's members." };
+  }
+  const created = await createCircleByAdmin({
+    name: input.name,
+    description: input.description,
+    colorToken: input.colorToken,
+    // The first id becomes Leader; the rest join as Members.
+    leadUserIds: [input.leaderId, ...members.map((m) => m.user_id).filter((id) => id !== input.leaderId)],
+    parentId: input.parentId,
+    actorId: input.actorId,
+  });
+  if (!created.ok) return created;
+  await env.DB.prepare(`UPDATE pods SET circle_id = ? WHERE id = ?`).bind(created.id, pod.id).run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "pod_became_circle",
+    subjectType: "pod",
+    subjectId: String(pod.id),
+    detail: `Pod “${pod.name}” became the circle “${created.name}”.`,
+  });
+  return created;
 }
 
 export async function listFaqs(): Promise<{ id: number; question: string; answer: string }[]> {
@@ -2736,6 +5002,214 @@ export async function upsertFaq(input: {
   )
     .bind(input.question, input.answer, input.answer.trim() ? 100 : 40, input.userId, now)
     .run();
+}
+
+export async function getFaq(id: number): Promise<{ id: number; question: string; answer: string } | null> {
+  return (
+    (await env.DB.prepare(`SELECT id, question, answer FROM faqs WHERE id = ?`)
+      .bind(id)
+      .first<{ id: number; question: string; answer: string }>()) ?? null
+  );
+}
+
+// Roadmap 14.2 (Q14.1): suggested FAQ answers, approved by admins.
+export type FaqSuggestionRow = {
+  id: number;
+  faq_id: number;
+  question: string;
+  current_answer: string;
+  answer: string;
+  note: string;
+  suggested_by: number;
+  suggested_by_name: string;
+  status: "pending" | "approved" | "declined";
+  created_at: string;
+};
+
+const FAQ_SUGGESTION_SELECT = `
+  SELECT s.id, s.faq_id, f.question, f.answer AS current_answer, s.answer, s.note, s.suggested_by,
+         COALESCE(NULLIF(p.display_name, ''), u.email, 'A steward') AS suggested_by_name,
+         s.status, s.created_at
+  FROM faq_suggestions s
+  JOIN faqs f ON f.id = s.faq_id
+  LEFT JOIN users u ON u.id = s.suggested_by
+  LEFT JOIN profiles p ON p.user_id = s.suggested_by`;
+
+/** Waiting suggestions: every one for admins, otherwise only the viewer's own. Oldest first. */
+export async function listPendingFaqSuggestions(viewer: { id: number; isAdmin: boolean }): Promise<FaqSuggestionRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${FAQ_SUGGESTION_SELECT}
+       WHERE s.status = 'pending' AND (?1 = 1 OR s.suggested_by = ?2)
+       ORDER BY s.id ASC`,
+    )
+      .bind(viewer.isAdmin ? 1 : 0, viewer.id)
+      .all<FaqSuggestionRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function countPendingFaqSuggestions(): Promise<number> {
+  try {
+    const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM faq_suggestions WHERE status = 'pending'`).first<{ n: number }>();
+    return row?.n ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function createFaqSuggestion(input: {
+  faqId: number;
+  answer: string;
+  note: string;
+  userId: number;
+}): Promise<number> {
+  // One waiting suggestion per person per question: a new one replaces their earlier one.
+  await env.DB.prepare(
+    `DELETE FROM faq_suggestions WHERE faq_id = ? AND suggested_by = ? AND status = 'pending'`,
+  )
+    .bind(input.faqId, input.userId)
+    .run();
+  const row = await env.DB.prepare(
+    `INSERT INTO faq_suggestions (faq_id, answer, note, suggested_by, created_at)
+     VALUES (?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.faqId, input.answer, input.note, input.userId, nowIso())
+    .first<{ id: number }>();
+  return row?.id ?? 0;
+}
+
+export async function getFaqSuggestion(id: number): Promise<FaqSuggestionRow | null> {
+  return (await env.DB.prepare(`${FAQ_SUGGESTION_SELECT} WHERE s.id = ?`).bind(id).first<FaqSuggestionRow>()) ?? null;
+}
+
+/**
+ * An admin approves (the suggested answer replaces the old one) or declines a waiting suggestion.
+ * The person who suggested it gets a bell notice. Returns false if it was already reviewed.
+ */
+export async function reviewFaqSuggestion(input: {
+  id: number;
+  decision: "approve" | "decline";
+  adminId: number;
+}): Promise<boolean> {
+  const s = await getFaqSuggestion(input.id);
+  if (!s || s.status !== "pending") return false;
+  const now = nowIso();
+  const status = input.decision === "approve" ? "approved" : "declined";
+  const stmts = [
+    env.DB.prepare(
+      `UPDATE faq_suggestions SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'`,
+    ).bind(status, input.adminId, now, s.id),
+  ];
+  if (input.decision === "approve") {
+    stmts.push(
+      env.DB.prepare(`UPDATE faqs SET answer = ?, updated_by = ?, updated_at = ? WHERE id = ?`).bind(
+        s.answer,
+        s.suggested_by,
+        now,
+        s.faq_id,
+      ),
+    );
+  }
+  if (s.suggested_by !== input.adminId) {
+    const message = (
+      input.decision === "approve"
+        ? `Your suggested FAQ answer was approved: “${s.question}”`
+        : `Your suggested FAQ answer wasn’t used this time: “${s.question}”`
+    ).slice(0, 300);
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO notifications (user_id, kind, event_id, message, href) VALUES (?, 'faq', NULL, ?, ?)`,
+      ).bind(s.suggested_by, message, `/stewards/faq#faq-${s.faq_id}`),
+    );
+  }
+  await env.DB.batch(stmts);
+  await logActivity({
+    actorId: input.adminId,
+    action: input.decision === "approve" ? "faq.suggestion_approved" : "faq.suggestion_declined",
+    subjectType: "faq",
+    subjectId: String(s.faq_id),
+    detail: `${input.decision === "approve" ? "Approved" : "Declined"} ${s.suggested_by_name}’s suggested answer for “${s.question}”.`,
+  });
+  return true;
+}
+
+// Roadmap 14.1 (Q14.3): the Dashboard's "Getting started" checklist.
+export type OnboardingFacts = {
+  /** Steps recorded in onboarding_steps (settings, circles, guide, hidden). */
+  steps: Set<string>;
+  hasPhoto: boolean;
+  hasBio: boolean;
+  hasInterests: boolean;
+  inPod: boolean;
+  inCircle: boolean;
+};
+
+export async function getOnboardingFacts(userId: number): Promise<OnboardingFacts> {
+  const [stepsRes, row] = await Promise.all([
+    env.DB.prepare(`SELECT step FROM onboarding_steps WHERE user_id = ?`)
+      .bind(userId)
+      .all<{ step: string }>()
+      .catch(() => ({ results: [] as { step: string }[] })),
+    env.DB.prepare(
+      `SELECT COALESCE(p.avatar_url, '') AS avatar_url,
+              trim(COALESCE(p.bio, '') || COALESCE(p.about, '')) <> '' AS has_bio,
+              trim(COALESCE(p.interests, '')) <> '' AS has_interests,
+              EXISTS (SELECT 1 FROM pod_members m WHERE m.user_id = ?1) AS in_pod,
+              EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = ?1) AS in_circle
+       FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.id = ?1`,
+    )
+      .bind(userId)
+      .first<{ avatar_url: string; has_bio: number; has_interests: number; in_pod: number; in_circle: number }>(),
+  ]);
+  return {
+    steps: new Set(stepsRes.results.map((r) => r.step)),
+    hasPhoto: Boolean(row?.avatar_url),
+    hasBio: Boolean(row?.has_bio),
+    hasInterests: Boolean(row?.has_interests),
+    inPod: Boolean(row?.in_pod),
+    inCircle: Boolean(row?.in_circle),
+  };
+}
+
+/** Record that a steward did a checklist step (visiting a page). Safe to call on every visit. */
+export async function markOnboardingStep(userId: number, step: string): Promise<void> {
+  try {
+    await env.DB.prepare(`INSERT OR IGNORE INTO onboarding_steps (user_id, step, done_at) VALUES (?, ?, ?)`)
+      .bind(userId, step.slice(0, 40), nowIso())
+      .run();
+  } catch {
+    // The checklist must never break the page it's recorded on.
+  }
+}
+
+export async function clearOnboardingStep(userId: number, step: string): Promise<void> {
+  await env.DB.prepare(`DELETE FROM onboarding_steps WHERE user_id = ? AND step = ?`).bind(userId, step).run();
+}
+
+// Roadmap 14.3 (Q14.4): people a steward might like to meet. Active stewards in the directory who
+// accept messages (people, not partner organizations), not the viewer and not people they're
+// already connected with (either way).
+export async function listBuddyCandidates(userId: number): Promise<MatchCandidateRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name, p.bio, p.location, p.partner_org, p.regions, p.sector,
+            p.interests, p.interest_other, p.about, p.avatar_url
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     JOIN preferences pref ON pref.user_id = u.id
+     WHERE u.status = 'active' AND pref.allow_directory = 1 AND pref.allow_messages = 1
+       AND p.visibility != 'private' AND u.id <> ?1
+       AND COALESCE(p.profile_type, 'steward') = 'steward'
+       AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.from_user_id = ?1 AND c.to_user_id = u.id)
+       AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.to_user_id = ?1 AND c.from_user_id = u.id)
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  )
+    .bind(userId)
+    .all<MatchCandidateRow>();
+  return results;
 }
 
 /** Record a steward page view (skip admin routes — Festival excludes admin traffic). */
@@ -3377,14 +5851,8 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
   let unreadMessageCount = 0;
 
   for (const t of allThreads.slice(0, 8)) {
-    const last = await env.DB.prepare(
-      `SELECT from_user_id FROM steward_messages
-       WHERE thread_id = ?
-       ORDER BY created_at DESC, id DESC LIMIT 1`,
-    )
-      .bind(t.id)
-      .first<{ from_user_id: number }>();
-    const unread = !!last && last.from_user_id !== userId;
+    // Unread = messages from the other person since this steward last opened it (Roadmap 9.5).
+    const unread = t.unread > 0;
     if (unread) unreadMessageCount += 1;
     activity.push({
       kind: "message",
@@ -3525,7 +5993,8 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
     /* network_updates may not exist yet */
   }
 
-  const capped = sortDashboardActivity(activity).slice(0, 15);
+  // Each dashboard panel (Roadmap 10.1) takes its own kinds from this list, so keep them all.
+  const capped = sortDashboardActivity(activity).slice(0, 40);
 
   let pendingApplications = 0;
   let pendingCircleJoins = 0;
@@ -3576,39 +6045,84 @@ export type CommonsResourceRow = {
   file_name: string | null;
   file_type: string | null;
   file_size: number | null;
+  /** Roadmap Phase 6: folders, privacy and pinning. */
+  parent_id: number | null;
+  is_folder: number;
+  visibility: "circle" | "stewards" | "public";
+  pinned_at: string | null;
+  /** Roadmap 6.6: how many comments the item has. */
+  comment_count: number;
+  /**
+   * Roadmap 9.2 (Q9.5): how many forums/threads the item is connected to, and the first of them
+   * (for the card's Discussion link).
+   */
+  forum_link_count: number;
+  forum_id: number | null;
+  forum_title: string | null;
+  forum_visibility: "circle" | "stewards" | null;
+  forum_thread_id: number | null;
+  forum_thread_title: string | null;
+  circle_name: string;
+  circle_slug: string;
+  circle_color: string;
 };
+
+/** Connections to forums that aren't archived (and threads that aren't hidden), as "lk" (Q9.5). */
+const LIVE_LINKS = `commons_resource_forums lk
+  JOIN forums fo ON fo.id = lk.forum_id
+  LEFT JOIN forum_threads ft ON ft.id = lk.thread_id
+  WHERE fo.archived_at IS NULL AND (lk.thread_id IS NULL OR ft.hidden_at IS NULL)`;
 
 const COMMONS_SELECT = `SELECT r.id, r.circle_id, r.title, r.kind, r.url, r.summary, r.body, r.tags,
          r.core_key, r.status, r.update_of_id, t.title AS update_of_title, r.source,
          r.created_by, COALESCE(NULLIF(p.display_name, ''), u.email) AS created_by_name,
          r.created_at, r.updated_at,
-         f.file_name, f.content_type AS file_type, f.size_bytes AS file_size
+         f.file_name, f.content_type AS file_type, f.size_bytes AS file_size,
+         r.parent_id, r.is_folder, r.visibility, r.pinned_at,
+         (SELECT COUNT(*) FROM commons_comments cc WHERE cc.resource_id = r.id) AS comment_count,
+         (SELECT COUNT(*) FROM ${LIVE_LINKS} AND lk.resource_id = r.id) AS forum_link_count,
+         (SELECT lk.forum_id FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_id,
+         (SELECT fo.title FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_title,
+         (SELECT fo.visibility FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_visibility,
+         (SELECT lk.thread_id FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_thread_id,
+         (SELECT ft.title FROM ${LIVE_LINKS} AND lk.resource_id = r.id ORDER BY lk.id LIMIT 1) AS forum_thread_title,
+         rc.name AS circle_name, rc.slug AS circle_slug, rc.color_token AS circle_color
   FROM commons_resources r
+  JOIN circles rc ON rc.id = r.circle_id
   LEFT JOIN commons_files f ON f.resource_id = r.id
   LEFT JOIN commons_resources t ON t.id = r.update_of_id
   LEFT JOIN users u ON u.id = r.created_by
   LEFT JOIN profiles p ON p.user_id = u.id`;
 
-/** Circles whose Commons the user can open: their own circles; admins see every active circle. */
+/**
+ * Circles whose Commons the user can open: their own circles; admins see every active circle.
+ * Every steward also gets Central Circle's tab (Q6.6): outside Central they see only its shared
+ * items and those other circles share with all stewards (role is NULL for them).
+ */
 export async function listCommonsCircles(userId: number, isAdmin: boolean): Promise<CommonsCircle[]> {
   const { results } = await env.DB.prepare(
-    `SELECT c.id, c.slug, c.name, c.color_token, cm.role AS role
-     FROM circles c
-     LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
-     WHERE cm.user_id IS NOT NULL OR (? = 1 AND c.status = 'active')
-     ORDER BY CASE c.slug WHEN 'central' THEN 0 ELSE 1 END, c.name COLLATE NOCASE`,
+    `SELECT * FROM (
+       SELECT c.id, c.slug, c.name, c.color_token, c.status, ${CIRCLE_MEMBERSHIP_SQL} AS role
+       FROM circles c
+       LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
+     ) x
+     WHERE x.role IS NOT NULL OR (? = 1 AND x.status = 'active') OR x.slug = '${CENTRAL_CIRCLE_SLUG}'
+     ORDER BY CASE x.slug WHEN 'central' THEN 0 ELSE 1 END, x.name COLLATE NOCASE`,
   )
-    .bind(userId, isAdmin ? 1 : 0)
-    .all<CommonsCircle>();
-  return results;
+    .bind(userId, userId, isAdmin ? 1 : 0)
+    .all<CommonsCircle & { status: string }>();
+  return results.map(({ status: _status, ...c }) => c);
 }
 
 export async function getCircleRole(circleId: number, userId: number): Promise<"member" | "lead" | null> {
   const row = await env.DB.prepare(
-    `SELECT role FROM circle_members WHERE circle_id = ? AND user_id = ?`,
+    `SELECT ${CIRCLE_MEMBERSHIP_SQL} AS role
+     FROM circles c
+     LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
+     WHERE c.id = ?`,
   )
-    .bind(circleId, userId)
-    .first<{ role: "member" | "lead" }>();
+    .bind(userId, userId, circleId)
+    .first<{ role: "member" | "lead" | null }>();
   return row?.role ?? null;
 }
 
@@ -3617,9 +6131,9 @@ export async function ensureCoreResources(circleId: number): Promise<void> {
   await env.DB.batch(
     CORE_RESOURCES.map((core) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary)
-         VALUES (?, ?, 'document', ?, 'system', ?)`,
-      ).bind(circleId, core.title, core.key, core.summary),
+        `INSERT OR IGNORE INTO commons_resources (circle_id, title, kind, core_key, source, summary, is_folder)
+         VALUES (?, ?, 'document', ?, 'system', ?, ?)`,
+      ).bind(circleId, core.title, core.key, core.summary, core.folder ? 1 : 0),
     ),
   );
 }
@@ -3627,22 +6141,72 @@ export async function ensureCoreResources(circleId: number): Promise<void> {
 /**
  * Resources for one circle: everything approved, plus pending items —
  * all of them for reviewers, only the viewer's own for everyone else.
+ * Viewers outside the circle (memberView false) see only its approved items shared with all
+ * stewards or the public, never its folders (Roadmap 6.2).
  */
 export async function listCommonsResources(
   circleId: number,
   viewerId: number,
   canReview: boolean,
+  memberView = true,
 ): Promise<CommonsResourceRow[]> {
   const { results } = await env.DB.prepare(
     `${COMMONS_SELECT}
      WHERE r.circle_id = ?
+       AND (? = 1 OR (r.status = 'approved' AND r.visibility IN ('stewards', 'public') AND r.is_folder = 0))
        AND (r.status = 'approved' OR (r.status = 'pending' AND (? = 1 OR r.created_by = ?)))
      ORDER BY CASE WHEN r.core_key IS NULL THEN 1 ELSE 0 END,
               r.id ASC`,
   )
-    .bind(circleId, canReview ? 1 : 0, viewerId)
+    .bind(circleId, memberView ? 1 : 0, canReview ? 1 : 0, viewerId)
     .all<CommonsResourceRow>();
   return results;
+}
+
+/**
+ * Approved items other circles share with all stewards (or the public), shown in Central
+ * Circle's tab with the owning circle's tag (Roadmap 6.2). Folders aren't shared.
+ */
+export async function listSharedCommonsResources(exceptCircleId: number): Promise<CommonsResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT}
+     WHERE r.visibility IN ('stewards', 'public') AND r.status = 'approved'
+       AND r.is_folder = 0 AND r.circle_id <> ? AND rc.status = 'active'
+     ORDER BY r.created_at DESC
+     LIMIT 300`,
+  )
+    .bind(exceptCircleId)
+    .all<CommonsResourceRow>();
+  return results;
+}
+
+/**
+ * Public resources, newest first: the hook for the public website (Q6.3), served as JSON at
+ * /api/commons/public.
+ */
+export async function listPublicCommonsResources(): Promise<CommonsResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT}
+     WHERE r.visibility = 'public' AND r.status = 'approved' AND r.is_folder = 0 AND rc.status = 'active'
+     ORDER BY r.created_at DESC
+     LIMIT 500`,
+  ).all<CommonsResourceRow>();
+  return results;
+}
+
+/** How many items sit directly inside a folder (any status). */
+export async function countCommonsChildren(folderId: number): Promise<number> {
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM commons_resources WHERE parent_id = ?`)
+    .bind(folderId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Pin an item to the top of its folder, or unpin it (userId null). */
+export async function setCommonsPinned(id: number, userId: number | null): Promise<void> {
+  await env.DB.prepare(`UPDATE commons_resources SET pinned_at = ?, pinned_by = ? WHERE id = ?`)
+    .bind(userId ? nowIso() : null, userId, id)
+    .run();
 }
 
 export async function getCommonsResource(id: number): Promise<CommonsResourceRow | null> {
@@ -3669,11 +6233,15 @@ export async function addCommonsResource(input: {
   updateOfId?: number | null;
   source?: "member" | "meeting_notes";
   createdBy: number;
+  parentId?: number | null;
+  isFolder?: boolean;
+  visibility?: "circle" | "stewards" | "public";
 }): Promise<number> {
   const row = await env.DB.prepare(
     `INSERT INTO commons_resources
-       (circle_id, title, kind, url, summary, body, tags, status, update_of_id, source, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (circle_id, title, kind, url, summary, body, tags, status, update_of_id, source, created_by,
+        parent_id, is_folder, visibility)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
     .bind(
@@ -3688,6 +6256,9 @@ export async function addCommonsResource(input: {
       input.updateOfId ?? null,
       input.source ?? "member",
       input.createdBy,
+      input.parentId ?? null,
+      input.isFolder ? 1 : 0,
+      input.isFolder ? "circle" : (input.visibility ?? "circle"),
     )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not add resource");
@@ -3696,14 +6267,23 @@ export async function addCommonsResource(input: {
 
 export async function updateCommonsResource(
   id: number,
-  input: { title: string; url: string; summary: string; body: string; tags: string },
+  input: {
+    title: string;
+    url: string;
+    summary: string;
+    body: string;
+    tags: string;
+    parentId: number | null;
+    visibility: "circle" | "stewards" | "public";
+  },
 ): Promise<void> {
   await env.DB.prepare(
     `UPDATE commons_resources
-     SET title = ?, url = ?, summary = ?, body = ?, tags = ?, updated_at = ?
+     SET title = ?, url = ?, summary = ?, body = ?, tags = ?, parent_id = ?,
+         visibility = CASE WHEN is_folder = 1 THEN 'circle' ELSE ? END, updated_at = ?
      WHERE id = ?`,
   )
-    .bind(input.title, input.url, input.summary, input.body, input.tags, nowIso(), id)
+    .bind(input.title, input.url, input.summary, input.body, input.tags, input.parentId, input.visibility, nowIso(), id)
     .run();
 }
 
@@ -3845,4 +6425,1745 @@ export async function getCommonsFile(resourceId: number): Promise<
     offset += part.length;
   }
   return { fileName: meta.file_name, contentType: meta.content_type, bytes: out };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 6b (6.6): comments on Commons resources, with @mentions (Q6.7–Q6.10).
+// Who may comment or delete is checked in the API route (src/pages/api/commons/comments.ts).
+
+export type CommonsCommentRow = {
+  id: number;
+  resource_id: number;
+  user_id: number | null;
+  author_name: string;
+  author_avatar: string;
+  body: string;
+  created_at: string;
+  /** JSON list of { id, name } for the stewards this comment mentions. */
+  mentions: string;
+};
+
+export type MentionableSteward = { id: number; name: string };
+
+/** Every active steward, for the @mention picker (any steward can be mentioned, Q6.8). No emails. */
+export async function listMentionableStewards(): Promise<MentionableSteward[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND TRIM(COALESCE(p.display_name, '')) <> ''
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  ).all<MentionableSteward>();
+  return results;
+}
+
+/** A resource's comments, oldest first, with the names of the stewards each one mentions. */
+export async function listCommonsComments(resourceId: number): Promise<CommonsCommentRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.resource_id, c.user_id,
+            COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS author_name,
+            COALESCE(p.avatar_url, '') AS author_avatar,
+            c.body, c.created_at,
+            COALESCE((SELECT json_group_array(json_object('id', m.user_id, 'name', mp.display_name))
+                      FROM commons_comment_mentions m
+                      JOIN profiles mp ON mp.user_id = m.user_id
+                      WHERE m.comment_id = c.id), '[]') AS mentions
+     FROM commons_comments c
+     LEFT JOIN profiles p ON p.user_id = c.user_id
+     WHERE c.resource_id = ?
+     ORDER BY c.created_at ASC, c.id ASC
+     LIMIT 500`,
+  )
+    .bind(resourceId)
+    .all<CommonsCommentRow>();
+  return results;
+}
+
+export async function getCommonsComment(id: number): Promise<{ id: number; resource_id: number; user_id: number | null } | null> {
+  return env.DB.prepare(`SELECT id, resource_id, user_id FROM commons_comments WHERE id = ?`)
+    .bind(id)
+    .first<{ id: number; resource_id: number; user_id: number | null }>();
+}
+
+/**
+ * Active stewards among these ids, with their display name, whether they're a site admin and their
+ * membership of one circle ("member", "lead" or null). Used to keep only real @mentions and to
+ * decide whether a mentioned person can open the resource.
+ */
+export async function getMentionTargets(
+  ids: number[],
+  circleId: number,
+): Promise<{ id: number; name: string; is_admin: number; role: "member" | "lead" | null }[]> {
+  if (ids.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name,
+            EXISTS (SELECT 1 FROM user_roles ur JOIN roles ro ON ro.id = ur.role_id
+                    WHERE ur.user_id = u.id AND ro.name = 'admin') AS is_admin,
+            (SELECT ${CIRCLE_MEMBERSHIP_SQL.replace("ra.user_id = ?", "ra.user_id = u.id")}
+             FROM circles c LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = u.id
+             WHERE c.id = ?1) AS role
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?2))`,
+  )
+    .bind(circleId, JSON.stringify(ids))
+    .all<{ id: number; name: string; is_admin: number; role: "member" | "lead" | null }>();
+  return results;
+}
+
+/**
+ * Add a comment, record who it mentions and send each mentioned steward a notice (not the author).
+ * A mentioned steward who can't open the resource gets a notice that says so, without its title (Q6.8).
+ */
+export async function addCommonsComment(input: {
+  resource: Pick<CommonsResourceRow, "id" | "title" | "circle_id" | "circle_name" | "circle_slug">;
+  author: { id: number; name: string };
+  body: string;
+  mentions: { id: number; canSee: boolean }[];
+}): Promise<number> {
+  const row = await env.DB.prepare(
+    `INSERT INTO commons_comments (resource_id, user_id, body) VALUES (?, ?, ?) RETURNING id`,
+  )
+    .bind(input.resource.id, input.author.id, input.body)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Insert returned no row");
+  const others = input.mentions.filter((m) => m.id !== input.author.id);
+  if (input.mentions.length) {
+    await env.DB.batch(
+      input.mentions.map((m) =>
+        env.DB.prepare(`INSERT OR IGNORE INTO commons_comment_mentions (comment_id, user_id) VALUES (?, ?)`).bind(row.id, m.id),
+      ),
+    );
+  }
+  const r = input.resource;
+  const seeing = others.filter((m) => m.canSee).map((m) => m.id);
+  const blind = others.filter((m) => !m.canSee).map((m) => m.id);
+  await addNotifications(seeing, {
+    kind: "mention",
+    eventId: null,
+    message: `${input.author.name} mentioned you in a comment on “${r.title}” (${r.circle_name}).`,
+    href: `/stewards/commons/${r.id}#comment-${row.id}`,
+  });
+  await addNotifications(blind, {
+    kind: "mention",
+    eventId: null,
+    message: `${input.author.name} mentioned you in a comment on a ${r.circle_name} resource you can't open. Ask a ${r.circle_name} member if you need to see it.`,
+    href: `/stewards/circles/${r.circle_slug}`,
+  });
+  await logActivity({
+    actorId: input.author.id,
+    action: "commons.commented",
+    subjectType: "commons_resource",
+    subjectId: String(r.id),
+    detail: r.title.slice(0, 200),
+  });
+  return row.id;
+}
+
+export async function deleteCommonsComment(input: { id: number; resourceId: number; title: string; actorId: number }): Promise<void> {
+  await env.DB.prepare(`DELETE FROM commons_comments WHERE id = ?`).bind(input.id).run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "commons.comment_deleted",
+    subjectType: "commons_resource",
+    subjectId: String(input.resourceId),
+    detail: input.title.slice(0, 200),
+  });
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 7: meeting notes made from events (Q7.1–Q7.4, Q4.8).
+
+/** Notes are made for meetings that started at most this long ago (older events are left alone). */
+const NOTES_LOOKBACK_MS = 14 * 86400000;
+
+/** Pick the circle's template for a meeting type (or the standard text, for pods). */
+async function notesTemplateFor(circleId: number | null, type: MeetingType): Promise<string> {
+  if (!circleId) return standardTemplate(type);
+  const templates = circleTemplates(await listMeetingTemplates(circleId));
+  const html = templates.find((t) => t.kind === type)?.html ?? standardTemplate(type);
+  // The circle's current Agenda goes in the notes' Agenda section (Q7.2, Phase 8).
+  return fillAgendaSection(html, sortByPriority(await openAgendaTitles(circleId)).map((a) => a.title));
+}
+
+async function goingNames(eventId: number): Promise<string[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS display_name
+     FROM event_rsvps r JOIN users u ON u.id = r.user_id LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE r.event_id = ? AND r.status = 'going'
+     ORDER BY display_name COLLATE NOCASE LIMIT 60`,
+  )
+    .bind(eventId)
+    .all<{ display_name: string }>();
+  return results.map((r) => r.display_name);
+}
+
+/**
+ * Make notes for every circle or pod meeting that has started (Q7.1 / Q4.8: on the day, when the
+ * meeting starts) and doesn't have notes yet. Safe to call on any page load: each event gets one
+ * set of notes at most (unique index). Paused, cancelled and unapproved events get none.
+ */
+export async function ensureDueMeetingNotes(now = new Date()): Promise<number> {
+  try {
+    const nowS = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const since = new Date(now.getTime() - NOTES_LOOKBACK_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const { results } = await env.DB.prepare(
+      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.location, e.visibility, e.event_type, e.sub_label,
+              e.circle_id, e.pod_id
+       FROM events e
+       WHERE e.starts_at <= ?1 AND e.starts_at > ?2
+         AND e.status = 'approved' AND e.paused_at IS NULL AND e.cancelled_at IS NULL
+         AND (e.circle_id IS NOT NULL OR e.pod_id IS NOT NULL)
+         AND NOT EXISTS (SELECT 1 FROM meeting_notes mn WHERE mn.event_id = e.id)
+       ORDER BY e.starts_at ASC LIMIT 25`,
+    )
+      .bind(nowS, since)
+      .all<{
+        id: number; title: string; starts_at: string; ends_at: string | null; location: string;
+        visibility: string; event_type: MeetingType; sub_label: string; circle_id: number | null; pod_id: number | null;
+      }>();
+    let made = 0;
+    for (const e of results) {
+      // Pod meetings use the Loose template (Q7.4); circle meetings the circle's template for the type.
+      const type: MeetingType = e.circle_id ? e.event_type : "loose";
+      const html = buildMeetingNotesHtml(
+        {
+          title: e.title,
+          when: formatEventWhen(e),
+          typeLabel: MEETING_TYPE_LABELS[e.event_type] ?? "Meeting",
+          subLabel: eventSubLabel(e.sub_label),
+          location: e.location,
+          going: await goingNames(e.id),
+        },
+        await notesTemplateFor(e.circle_id, type),
+      );
+      const res = await env.DB.prepare(
+        `INSERT OR IGNORE INTO meeting_notes
+           (event_id, circle_id, pod_id, title, meeting_date, meeting_type, visibility, body_html, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          e.id,
+          e.circle_id,
+          e.circle_id ? null : e.pod_id,
+          e.title,
+          e.starts_at.slice(0, 10),
+          type,
+          notesVisibilityFor(e.visibility),
+          cleanRichText(html),
+          nowS,
+          nowS,
+        )
+        .run();
+      made += res.meta.changes ?? 0;
+    }
+    return made;
+  } catch {
+    // Never break a page because notes couldn't be made (e.g. before the migration runs).
+    return 0;
+  }
+}
+
+export type MeetingNoteRow = {
+  id: number;
+  event_id: number | null;
+  circle_id: number | null;
+  pod_id: number | null;
+  title: string;
+  meeting_date: string;
+  meeting_type: MeetingType;
+  /** While the event exists, its audience decides (7.3); otherwise the stored copy. */
+  visibility: NotesVisibility;
+  body_html: string;
+  updated_at: string;
+  updated_by: number | null;
+  updated_by_name: string | null;
+  created_by: number | null;
+  circle_name: string | null;
+  circle_slug: string | null;
+  pod_name: string | null;
+  pod_created_by: number | null;
+  event_starts_at: string | null;
+  event_ends_at: string | null;
+};
+
+const NOTES_SELECT = `
+  SELECT mn.id, mn.event_id, mn.circle_id, mn.pod_id, mn.title, mn.meeting_date, mn.meeting_type,
+         CASE WHEN e.id IS NULL THEN mn.visibility WHEN e.visibility = 'circle' THEN 'circle' ELSE 'stewards' END
+           AS visibility,
+         mn.body_html, mn.updated_at, mn.updated_by, mn.created_by,
+         CASE WHEN mn.updated_by IS NULL THEN NULL ELSE COALESCE(NULLIF(up.display_name, ''), uu.email) END
+           AS updated_by_name,
+         c.name AS circle_name, c.slug AS circle_slug, pd.name AS pod_name, pd.created_by AS pod_created_by,
+         e.starts_at AS event_starts_at, e.ends_at AS event_ends_at
+  FROM meeting_notes mn
+  LEFT JOIN events e ON e.id = mn.event_id
+  LEFT JOIN circles c ON c.id = mn.circle_id
+  LEFT JOIN pods pd ON pd.id = mn.pod_id
+  LEFT JOIN users uu ON uu.id = mn.updated_by
+  LEFT JOIN profiles up ON up.user_id = mn.updated_by`;
+
+export async function getMeetingNote(id: number): Promise<MeetingNoteRow | null> {
+  try {
+    return (await env.DB.prepare(`${NOTES_SELECT} WHERE mn.id = ?`).bind(id).first<MeetingNoteRow>()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** A circle's notes, newest meeting first (7.5). */
+export async function listCircleMeetingNotes(circleId: number): Promise<MeetingNoteRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${NOTES_SELECT} WHERE mn.circle_id = ? ORDER BY mn.meeting_date DESC, mn.id DESC LIMIT 300`,
+    )
+      .bind(circleId)
+      .all<MeetingNoteRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** Notes for each pod (Q7.4), newest first, keyed by pod id. */
+export async function listPodMeetingNotes(podIds: number[]): Promise<Map<number, MeetingNoteRow[]>> {
+  const out = new Map<number, MeetingNoteRow[]>();
+  if (podIds.length === 0) return out;
+  try {
+    const { results } = await env.DB.prepare(
+      `${NOTES_SELECT} WHERE mn.pod_id IN (${podIds.map(() => "?").join(",")})
+       ORDER BY mn.meeting_date DESC, mn.id DESC`,
+    )
+      .bind(...podIds)
+      .all<MeetingNoteRow>();
+    for (const r of results) out.set(r.pod_id!, [...(out.get(r.pod_id!) ?? []), r]);
+  } catch {
+    // Before the migration: no notes yet.
+  }
+  return out;
+}
+
+/** The notes made from each of these events, keyed by event id (links from events, 7.1). */
+export async function meetingNoteIdsForEvents(eventIds: number[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  if (eventIds.length === 0) return out;
+  try {
+    for (let i = 0; i < eventIds.length; i += 90) {
+      const chunk = eventIds.slice(i, i + 90);
+      const { results } = await env.DB.prepare(
+        `SELECT id, event_id FROM meeting_notes WHERE event_id IN (${chunk.map(() => "?").join(",")})`,
+      )
+        .bind(...chunk)
+        .all<{ id: number; event_id: number }>();
+      for (const r of results) out.set(r.event_id, r.id);
+    }
+  } catch {
+    // Before the migration: no notes yet.
+  }
+  return out;
+}
+
+/**
+ * Who may do what with a set of notes (Q7.3, Q7.4, 7.3):
+ * - edit: site admins, and members of the circle (any member; the Secretary leads as scribe), or
+ *   for pod notes the pod's members and starter;
+ * - see: everyone who can edit, plus every steward when the notes are for all stewards;
+ * - save as a template: the circle's named roles and admins (as for templates themselves).
+ */
+export async function meetingNoteAccess(
+  note: Pick<MeetingNoteRow, "circle_id" | "pod_id" | "pod_created_by" | "visibility">,
+  viewer: { id: number; isAdmin: boolean },
+): Promise<{ canView: boolean; canEdit: boolean; canSaveTemplate: boolean }> {
+  if (viewer.isAdmin) return { canView: true, canEdit: true, canSaveTemplate: !!note.circle_id };
+  let member = false;
+  let named = false;
+  if (note.circle_id) {
+    const role = await getCircleRole(note.circle_id, viewer.id);
+    member = role !== null;
+    named = role === "lead";
+  } else if (note.pod_id) {
+    member = note.pod_created_by === viewer.id || (await isPodMember(note.pod_id, viewer.id));
+  }
+  return { canView: member || note.visibility === "stewards", canEdit: member, canSaveTemplate: named };
+}
+
+/**
+ * Save edits to notes (7.4: saves automatically). If someone else saved since this person's copy
+ * was loaded (baseUpdatedAt differs), nothing is saved and the newer version is returned, so two
+ * people writing at once don't wipe each other's work. The html must already be cleaned.
+ */
+export async function saveMeetingNote(input: {
+  id: number;
+  html: string;
+  actorId: number;
+  baseUpdatedAt: string | null;
+}): Promise<
+  | { ok: true; updated_at: string }
+  | { ok: false; conflict: { body_html: string; updated_at: string; updated_by_name: string | null } }
+> {
+  const now = nowIso();
+  const res = await env.DB.prepare(
+    `UPDATE meeting_notes SET body_html = ?1, updated_by = ?2, updated_at = ?3
+     WHERE id = ?4 AND (?5 IS NULL OR updated_at = ?5 OR updated_by = ?2)`,
+  )
+    .bind(input.html, input.actorId, now, input.id, input.baseUpdatedAt)
+    .run();
+  if (res.meta.changes) return { ok: true, updated_at: now };
+  const latest = await getMeetingNote(input.id);
+  return {
+    ok: false,
+    conflict: {
+      body_html: latest?.body_html ?? "",
+      updated_at: latest?.updated_at ?? "",
+      updated_by_name: latest?.updated_by_name ?? null,
+    },
+  };
+}
+
+/**
+ * Notes for a meeting that wasn't scheduled as an event (7.5's +), from the circle's template for
+ * the chosen type (pods: the Loose template). Access is checked in the API route.
+ */
+export async function createUnscheduledMeetingNote(input: {
+  circleId: number | null;
+  podId: number | null;
+  title: string;
+  date: string;
+  type: MeetingType;
+  visibility: NotesVisibility;
+  actorId: number;
+}): Promise<number> {
+  const type: MeetingType = input.circleId ? input.type : "loose";
+  const html = buildMeetingNotesHtml(
+    { title: input.title, when: input.date, typeLabel: MEETING_TYPE_LABELS[type], going: [] },
+    await notesTemplateFor(input.circleId, type),
+  ).replace(/<li><strong>Going:<\/strong> No RSVPs yet<\/li>/, "<li><strong>Who came:</strong> </li>");
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO meeting_notes
+       (circle_id, pod_id, title, meeting_date, meeting_type, visibility, body_html, created_by, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.circleId ? null : input.podId,
+      input.title,
+      input.date,
+      type,
+      input.visibility,
+      cleanRichText(html),
+      input.actorId,
+      input.actorId,
+      now,
+      now,
+    )
+    .first<{ id: number }>();
+  const id = row!.id;
+  await logActivity({
+    actorId: input.actorId,
+    action: "meeting_notes.create",
+    subjectType: "meeting_notes",
+    subjectId: String(id),
+    detail: `${input.title} (${input.date})`,
+  });
+  return id;
+}
+
+/** Plain text of a circle's notes, for the "From meeting notes" scan (7.7). */
+export async function circleMeetingNotesText(circleId: number): Promise<string[]> {
+  return (await listCircleMeetingNotes(circleId)).map((n) => richTextToPlain(n.body_html));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 8a: Agenda (8.1) and revisit reminders (8.4). Decisions are above (circle_decisions).
+
+export type AgendaItemRow = {
+  id: number;
+  circle_id: number;
+  title: string;
+  details: string;
+  important: number;
+  urgent: number;
+  status: "suggested" | "open" | "decided" | "declined" | "closed";
+  source: "manual" | "notes" | "revisit";
+  meeting_note_id: number | null;
+  meeting_note_title: string | null;
+  meeting_note_date: string | null;
+  /** The circle whose Agenda this is (for links from another circle's notes, 8.6). */
+  circle_slug: string;
+  circle_name: string;
+  /** Set when another circle's meeting suggested this topic (8.6, Q8.7): shown "From <circle>". */
+  from_circle_id: number | null;
+  from_circle_name: string | null;
+  from_circle_slug: string | null;
+  revisit_of_decision_id: number | null;
+  decision_id: number | null;
+  submitted_by: number | null;
+  submitted_by_name: string | null;
+  reviewed_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+const AGENDA_SELECT = `
+  SELECT ai.id, ai.circle_id, ai.title, ai.details, ai.important, ai.urgent, ai.status, ai.source,
+         ai.meeting_note_id, mn.title AS meeting_note_title, mn.meeting_date AS meeting_note_date,
+         oc.slug AS circle_slug, oc.name AS circle_name,
+         ai.from_circle_id, fc.name AS from_circle_name, fc.slug AS from_circle_slug,
+         ai.revisit_of_decision_id, ai.decision_id, ai.submitted_by,
+         CASE WHEN ai.submitted_by IS NULL THEN NULL ELSE COALESCE(NULLIF(sp.display_name, ''), su.email) END AS submitted_by_name,
+         CASE WHEN ai.reviewed_by IS NULL THEN NULL ELSE COALESCE(NULLIF(rp.display_name, ''), ru.email) END AS reviewed_by_name,
+         ai.created_at, ai.updated_at
+  FROM agenda_items ai
+  JOIN circles oc ON oc.id = ai.circle_id
+  LEFT JOIN circles fc ON fc.id = ai.from_circle_id
+  LEFT JOIN meeting_notes mn ON mn.id = ai.meeting_note_id
+  LEFT JOIN users su ON su.id = ai.submitted_by
+  LEFT JOIN profiles sp ON sp.user_id = ai.submitted_by
+  LEFT JOIN users ru ON ru.id = ai.reviewed_by
+  LEFT JOIN profiles rp ON rp.user_id = ai.reviewed_by`;
+
+/** Every Agenda item of a circle (all statuses); pages decide what to show to whom. */
+export async function listAgendaItems(circleId: number): Promise<AgendaItemRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `${AGENDA_SELECT} WHERE ai.circle_id = ? ORDER BY ai.created_at ASC, ai.id ASC LIMIT 500`,
+    )
+      .bind(circleId)
+      .all<AgendaItemRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function getAgendaItem(id: number): Promise<AgendaItemRow | null> {
+  try {
+    return (await env.DB.prepare(`${AGENDA_SELECT} WHERE ai.id = ?`).bind(id).first<AgendaItemRow>()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Agenda items added from one meeting's notes (shown on the notes, 8.1). */
+export async function listAgendaItemsForMeetingNote(noteId: number): Promise<AgendaItemRow[]> {
+  try {
+    const { results } = await env.DB.prepare(`${AGENDA_SELECT} WHERE ai.meeting_note_id = ? ORDER BY ai.id`)
+      .bind(noteId)
+      .all<AgendaItemRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** User ids of a circle's named roles (Leader, Delegate, Facilitator, Secretary). */
+export async function circleNamedRoleUserIds(circleId: number): Promise<number[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT user_id FROM circle_role_assignments WHERE circle_id = ?`,
+  )
+    .bind(circleId)
+    .all<{ user_id: number }>();
+  return results.map((r) => r.user_id);
+}
+
+/**
+ * Add an Agenda item. status "open" for named roles and admins, "suggested" for plain members
+ * (Q8.1; decided in the API route). A suggestion sends the circle's named roles a notice.
+ */
+export async function addAgendaItem(input: {
+  circleId: number;
+  circleSlug: string;
+  title: string;
+  details: string;
+  important: boolean;
+  urgent: boolean;
+  status: "open" | "suggested";
+  source: "manual" | "notes";
+  meetingNoteId: number | null;
+  actorId: number;
+  actorName: string;
+  /** Another circle's meeting suggested this (8.6, Q8.7); it always arrives as a suggestion. */
+  fromCircle?: { id: number; name: string } | null;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO agenda_items
+       (circle_id, title, details, important, urgent, status, source, meeting_note_id, submitted_by,
+        reviewed_by, reviewed_at, created_at, updated_at, from_circle_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.title,
+      input.details,
+      input.important ? 1 : 0,
+      input.urgent ? 1 : 0,
+      input.status,
+      input.source,
+      input.meetingNoteId,
+      input.actorId,
+      input.status === "open" ? input.actorId : null,
+      input.status === "open" ? now : null,
+      now,
+      now,
+      input.fromCircle?.id ?? null,
+    )
+    .first<{ id: number }>();
+  const id = row!.id;
+  if (input.status === "suggested") {
+    const who = (await circleNamedRoleUserIds(input.circleId)).filter((u) => u !== input.actorId);
+    await addNotifications(who, {
+      kind: "agenda_suggested",
+      eventId: null,
+      message: input.fromCircle
+        ? `${input.fromCircle.name} suggests a topic for your agenda: ${input.title}`
+        : `${input.actorName} suggested an agenda item: ${input.title}`,
+      href: agendaHref(input.circleSlug, id),
+    });
+  }
+  await logActivity({
+    actorId: input.actorId,
+    action: input.status === "open" ? "agenda.add" : "agenda.suggest",
+    subjectType: "agenda_item",
+    subjectId: String(id),
+    detail: input.title,
+  });
+  return id;
+}
+
+/**
+ * Change an Agenda item (named roles and admins; checked in the API route):
+ * approve / decline a suggestion, close (take off the agenda), reopen, or edit its text and priority.
+ */
+export async function changeAgendaItem(input: {
+  item: AgendaItemRow;
+  action: "approve" | "decline" | "close" | "reopen" | "edit";
+  actorId: number;
+  circleSlug: string;
+  title?: string;
+  details?: string;
+  important?: boolean;
+  urgent?: boolean;
+}): Promise<void> {
+  const now = nowIso();
+  const it = input.item;
+  if (input.action === "edit") {
+    await env.DB.prepare(
+      `UPDATE agenda_items SET title = ?, details = ?, important = ?, urgent = ?, updated_at = ? WHERE id = ?`,
+    )
+      .bind(
+        input.title ?? it.title,
+        input.details ?? it.details,
+        (input.important ?? !!it.important) ? 1 : 0,
+        (input.urgent ?? !!it.urgent) ? 1 : 0,
+        now,
+        it.id,
+      )
+      .run();
+  } else {
+    const status =
+      input.action === "approve" || input.action === "reopen" ? "open" : input.action === "decline" ? "declined" : "closed";
+    await env.DB.prepare(
+      `UPDATE agenda_items SET status = ?1, updated_at = ?2,
+              reviewed_by = CASE WHEN ?3 THEN ?4 ELSE reviewed_by END,
+              reviewed_at = CASE WHEN ?3 THEN ?2 ELSE reviewed_at END
+       WHERE id = ?5`,
+    )
+      .bind(status, now, input.action === "approve" || input.action === "decline" ? 1 : 0, input.actorId, it.id)
+      .run();
+    if ((input.action === "approve" || input.action === "decline") && it.submitted_by && it.submitted_by !== input.actorId) {
+      await addNotifications([it.submitted_by], {
+        kind: input.action === "approve" ? "agenda_approved" : "agenda_declined",
+        eventId: null,
+        message:
+          input.action === "approve"
+            ? `Your agenda suggestion is now on the agenda: ${it.title}`
+            : `Your agenda suggestion wasn't added this time: ${it.title}`,
+        href: agendaHref(input.circleSlug, it.id),
+      });
+    }
+  }
+  await logActivity({
+    actorId: input.actorId,
+    action: `agenda.${input.action}`,
+    subjectType: "agenda_item",
+    subjectId: String(it.id),
+    detail: input.title ?? it.title,
+  });
+}
+
+/** Open Agenda items for new meeting notes (Q7.2), highest priority first. */
+export async function openAgendaTitles(circleId: number): Promise<{ title: string; important: number; urgent: number; created_at: string; id: number }[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT id, title, important, urgent, created_at FROM agenda_items
+       WHERE circle_id = ? AND status = 'open'
+       ORDER BY important DESC, urgent DESC, created_at ASC, id ASC LIMIT 40`,
+    )
+      .bind(circleId)
+      .all<{ id: number; title: string; important: number; urgent: number; created_at: string }>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Revisit reminders (8.4, Q8.2): when a decision's revisit date arrives, put it back on its
+ * circle's Agenda (once) and send the circle's named roles a notice. Safe on any page load.
+ */
+export async function ensureDueRevisits(now = new Date()): Promise<number> {
+  try {
+    const today = now.toISOString().slice(0, 10);
+    const { results } = await env.DB.prepare(
+      `SELECT cd.id, cd.circle_id, cd.title, cd.detail, cd.decided_at, c.slug AS circle_slug
+       FROM circle_decisions cd JOIN circles c ON c.id = cd.circle_id
+       WHERE cd.revisit_on IS NOT NULL AND cd.revisit_on <= ? AND cd.revisit_queued_at IS NULL
+       ORDER BY cd.revisit_on ASC LIMIT 25`,
+    )
+      .bind(today)
+      .all<{ id: number; circle_id: number; title: string; detail: string; decided_at: string; circle_slug: string }>();
+    let made = 0;
+    for (const d of results) {
+      const nowS = nowIso();
+      // Claim it first so two page loads at once can't both add it.
+      const claim = await env.DB.prepare(
+        `UPDATE circle_decisions SET revisit_queued_at = ? WHERE id = ? AND revisit_queued_at IS NULL`,
+      )
+        .bind(nowS, d.id)
+        .run();
+      if (!claim.meta.changes) continue;
+      const title = `Revisit: ${d.title}`.slice(0, 200);
+      const row = await env.DB.prepare(
+        `INSERT INTO agenda_items
+           (circle_id, title, details, important, urgent, status, source, revisit_of_decision_id, created_at, updated_at)
+         VALUES (?, ?, ?, 1, 0, 'open', 'revisit', ?, ?, ?) RETURNING id`,
+      )
+        .bind(d.circle_id, title, `Decided ${d.decided_at.slice(0, 10)}. Time to check it still works.`, d.id, nowS, nowS)
+        .first<{ id: number }>();
+      const who = await circleNamedRoleUserIds(d.circle_id);
+      if (who.length) {
+        await env.DB.batch(
+          who.map((uid) =>
+            env.DB.prepare(
+              `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
+               VALUES (?, 'decision_revisit', NULL, ?, ?, ?)`,
+            ).bind(uid, `Time to revisit a decision: ${d.title}`.slice(0, 300), agendaHref(d.circle_slug, row!.id), `revisit:${d.id}`),
+          ),
+        );
+      }
+      made++;
+    }
+    return made;
+  } catch {
+    // Never break a page (e.g. before migration 0042).
+    return 0;
+  }
+}
+
+/** A circle's id, slug and name (for links and notices). */
+export async function getCircleBasics(circleId: number): Promise<{ id: number; slug: string; name: string } | null> {
+  return (
+    (await env.DB.prepare(`SELECT id, slug, name FROM circles WHERE id = ?`)
+      .bind(circleId)
+      .first<{ id: number; slug: string; name: string }>()) ?? null
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 8b: polls in meeting notes (8.5; Q8.3, Q8.4, Q8.6, Q8.8).
+// Who may add, answer and see a poll is decided in src/lib/polls.ts and the API route.
+
+export type PollKind = "single" | "multiple" | "text";
+export type PollAudience = "members" | "roles" | "people" | "stewards";
+
+export type PollRow = {
+  id: number;
+  circle_id: number;
+  circle_slug: string;
+  circle_name: string;
+  meeting_note_id: number | null;
+  meeting_note_title: string | null;
+  question: string;
+  details: string;
+  kind: PollKind;
+  anonymous: number;
+  audience: PollAudience;
+  status: "open" | "closed";
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  closed_at: string | null;
+  recipient_count: number;
+  responder_count: number;
+};
+
+export type PollOptionResult = { id: number; label: string; count: number; names: string[] };
+export type PollResults = {
+  responders: number;
+  options: PollOptionResult[];
+  /** Free text answers; name is null when the poll is anonymous. */
+  texts: { answer: string; name: string | null }[];
+};
+
+const POLL_SELECT = `
+  SELECT p.id, p.circle_id, c.slug AS circle_slug, c.name AS circle_name,
+         p.meeting_note_id, mn.title AS meeting_note_title,
+         p.question, p.details, p.kind, p.anonymous, p.audience, p.status, p.created_by,
+         CASE WHEN p.created_by IS NULL THEN NULL ELSE COALESCE(NULLIF(cp.display_name, ''), cu.email) END AS created_by_name,
+         p.created_at, p.closed_at,
+         (SELECT COUNT(*) FROM poll_recipients pr WHERE pr.poll_id = p.id) AS recipient_count,
+         (SELECT COUNT(DISTINCT r.user_id) FROM poll_responses r WHERE r.poll_id = p.id) AS responder_count
+  FROM polls p
+  JOIN circles c ON c.id = p.circle_id
+  LEFT JOIN meeting_notes mn ON mn.id = p.meeting_note_id
+  LEFT JOIN users cu ON cu.id = p.created_by
+  LEFT JOIN profiles cp ON cp.user_id = p.created_by`;
+
+export async function getPoll(id: number): Promise<PollRow | null> {
+  try {
+    return (await env.DB.prepare(`${POLL_SELECT} WHERE p.id = ?`).bind(id).first<PollRow>()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Polls added in one meeting's notes, newest first. */
+export async function listPollsForMeetingNote(noteId: number): Promise<PollRow[]> {
+  try {
+    const { results } = await env.DB.prepare(`${POLL_SELECT} WHERE p.meeting_note_id = ? ORDER BY p.created_at DESC, p.id DESC`)
+      .bind(noteId)
+      .all<PollRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export async function listPollOptions(pollId: number): Promise<{ id: number; label: string }[]> {
+  const { results } = await env.DB.prepare(`SELECT id, label FROM poll_options WHERE poll_id = ? ORDER BY position, id`)
+    .bind(pollId)
+    .all<{ id: number; label: string }>();
+  return results;
+}
+
+export async function isPollRecipient(pollId: number, userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT 1 AS ok FROM poll_recipients WHERE poll_id = ? AND user_id = ?`)
+    .bind(pollId, userId)
+    .first();
+  return !!row;
+}
+
+/** This person's current answer, or null if they haven't answered. */
+export async function getMyPollAnswer(pollId: number, userId: number): Promise<{ optionIds: number[]; text: string } | null> {
+  const { results } = await env.DB.prepare(
+    `SELECT option_id, text_answer FROM poll_responses WHERE poll_id = ? AND user_id = ? ORDER BY id`,
+  )
+    .bind(pollId, userId)
+    .all<{ option_id: number | null; text_answer: string }>();
+  if (results.length === 0) return null;
+  return {
+    optionIds: results.map((r) => r.option_id).filter((v): v is number => v !== null),
+    text: results.find((r) => r.text_answer)?.text_answer ?? "",
+  };
+}
+
+/** Totals for each option and the free text answers. Names only for named polls (Q8.3). */
+export async function getPollResults(poll: Pick<PollRow, "id" | "anonymous">): Promise<PollResults> {
+  const named = !poll.anonymous;
+  const [opts, rows] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, label FROM poll_options WHERE poll_id = ? ORDER BY position, id`).bind(poll.id),
+    env.DB.prepare(
+      `SELECT r.user_id, r.option_id, r.text_answer, COALESCE(NULLIF(pf.display_name, ''), 'A steward') AS name
+       FROM poll_responses r LEFT JOIN profiles pf ON pf.user_id = r.user_id
+       WHERE r.poll_id = ?
+       ORDER BY ${named ? "r.id" : "r.text_answer COLLATE NOCASE"}`,
+    ).bind(poll.id),
+  ]);
+  const options = (opts.results as { id: number; label: string }[]).map((o) => ({ ...o, count: 0, names: [] as string[] }));
+  const byId = new Map(options.map((o) => [o.id, o]));
+  const people = new Set<number>();
+  const texts: PollResults["texts"] = [];
+  for (const r of rows.results as { user_id: number; option_id: number | null; text_answer: string; name: string }[]) {
+    people.add(r.user_id);
+    const o = r.option_id !== null ? byId.get(r.option_id) : undefined;
+    if (o) {
+      o.count += 1;
+      if (named) o.names.push(r.name);
+    }
+    if (r.text_answer) texts.push({ answer: r.text_answer, name: named ? r.name : null });
+  }
+  return { responders: people.size, options, texts };
+}
+
+/**
+ * Add a poll and send it (Q8.4): works out who's asked, then in one step adds a bell notice for
+ * each of them and, if the creator accepts messages, a message in each person's one-to-one
+ * conversation with the creator (for those who accept messages). Returns the poll id and the
+ * email addresses to send to (the API route sends the emails).
+ */
+export async function createPoll(input: {
+  circleId: number;
+  circleName: string;
+  meetingNoteId: number | null;
+  question: string;
+  details: string;
+  kind: PollKind;
+  anonymous: boolean;
+  audience: PollAudience;
+  peopleIds: number[];
+  options: string[];
+  actorId: number;
+  actorName: string;
+  /** Full link to the poll's page; "{id}" is replaced with the new poll's id. */
+  linkTemplate: string;
+}): Promise<{ id: number; recipients: number; emails: { email: string; name: string }[] }> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO polls (circle_id, meeting_note_id, question, details, kind, anonymous, audience, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      input.circleId,
+      input.meetingNoteId,
+      input.question,
+      input.details,
+      input.kind,
+      input.anonymous ? 1 : 0,
+      input.audience,
+      input.actorId,
+      now,
+    )
+    .first<{ id: number }>();
+  const id = row!.id;
+  const link = input.linkTemplate.replace("{id}", String(id));
+  const href = `/stewards/polls/${id}`;
+
+  const stmts: D1PreparedStatement[] = [];
+  if (input.kind !== "text") {
+    input.options.forEach((label, i) =>
+      stmts.push(env.DB.prepare(`INSERT INTO poll_options (poll_id, label, position) VALUES (?, ?, ?)`).bind(id, label, i)),
+    );
+  }
+  const activeUser = `JOIN users u ON u.id = x.user_id AND u.status = 'active'`;
+  if (input.audience === "members") {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT ?1, x.user_id FROM circle_members x ${activeUser} WHERE x.circle_id = ?2
+         UNION
+         SELECT ?1, x.user_id FROM circle_role_assignments x ${activeUser}
+         JOIN circles c ON c.id = ?2 AND c.slug = '${CENTRAL_CIRCLE_SLUG}'
+         WHERE x.role IN ('leader', 'delegate') AND x.circle_id <> c.id`,
+      ).bind(id, input.circleId),
+    );
+  } else if (input.audience === "roles") {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT DISTINCT ?1, x.user_id FROM circle_role_assignments x ${activeUser}`,
+      ).bind(id),
+    );
+  } else if (input.audience === "stewards") {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT ?1, u.id FROM users u LEFT JOIN profiles pf ON pf.user_id = u.id
+         WHERE u.status = 'active' AND COALESCE(pf.profile_type, '') <> 'partner'`,
+      ).bind(id),
+    );
+  } else {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO poll_recipients (poll_id, user_id)
+         SELECT ?1, u.id FROM users u WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?2))`,
+      ).bind(id, JSON.stringify(input.peopleIds.slice(0, 200))),
+    );
+  }
+
+  // Bell notice for everyone asked (except the creator).
+  const notice = `${input.actorName} asks for your input (${input.circleName}): ${input.question}`.slice(0, 300);
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO notifications (user_id, kind, event_id, message, href)
+       SELECT r.user_id, 'poll', NULL, ?, ? FROM poll_recipients r WHERE r.poll_id = ? AND r.user_id <> ?`,
+    ).bind(notice, href, id, input.actorId),
+  );
+
+  // On-site message in each one-to-one conversation with the creator (made if missing).
+  if (await userCanMessage(input.actorId)) {
+    const body = `${input.circleName} poll: ${input.question}\n\nPlease answer here: ${link}`.slice(0, 4000);
+    const pairKey = `min(?1, r.user_id) || ':' || max(?1, r.user_id)`;
+    const hasDm = `EXISTS (
+      SELECT 1 FROM steward_thread_participants a
+      JOIN steward_thread_participants b ON b.thread_id = a.thread_id AND b.user_id = r.user_id
+      WHERE a.user_id = ?1 AND (SELECT COUNT(*) FROM steward_thread_participants n WHERE n.thread_id = a.thread_id) = 2)`;
+    const accepts = `JOIN preferences pm ON pm.user_id = r.user_id AND pm.allow_messages = 1`;
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO steward_threads (dm_key, created_at, last_message_at)
+         SELECT ${pairKey}, ?3, ?3 FROM poll_recipients r ${accepts}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND NOT ${hasDm}`,
+      ).bind(input.actorId, id, now),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO steward_thread_participants (thread_id, user_id)
+         SELECT t.id, ?1 FROM poll_recipients r JOIN steward_threads t ON t.dm_key = ${pairKey}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND t.created_at = ?3`,
+      ).bind(input.actorId, id, now),
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO steward_thread_participants (thread_id, user_id)
+         SELECT t.id, r.user_id FROM poll_recipients r JOIN steward_threads t ON t.dm_key = ${pairKey}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND t.created_at = ?3`,
+      ).bind(input.actorId, id, now),
+      env.DB.prepare(
+        `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at)
+         SELECT (SELECT a.thread_id FROM steward_thread_participants a
+                 JOIN steward_thread_participants b ON b.thread_id = a.thread_id AND b.user_id = r.user_id
+                 WHERE a.user_id = ?1
+                   AND (SELECT COUNT(*) FROM steward_thread_participants n WHERE n.thread_id = a.thread_id) = 2
+                 ORDER BY a.thread_id LIMIT 1),
+                ?1, ?4, ?3
+         FROM poll_recipients r ${accepts}
+         WHERE r.poll_id = ?2 AND r.user_id <> ?1 AND ${hasDm}`,
+      ).bind(input.actorId, id, now, body),
+      env.DB.prepare(
+        `UPDATE steward_threads SET last_message_at = ?2
+         WHERE id IN (SELECT thread_id FROM steward_messages WHERE from_user_id = ?1 AND created_at = ?2 AND body = ?3)`,
+      ).bind(input.actorId, now, body),
+    );
+  }
+  await env.DB.batch(stmts);
+
+  const { results: emails } = await env.DB.prepare(
+    `SELECT u.email, COALESCE(NULLIF(pf.display_name, ''), u.email) AS name
+     FROM poll_recipients r JOIN users u ON u.id = r.user_id LEFT JOIN profiles pf ON pf.user_id = r.user_id
+     WHERE r.poll_id = ? AND r.user_id <> ? AND TRIM(COALESCE(u.email, '')) <> ''`,
+  )
+    .bind(id, input.actorId)
+    .all<{ email: string; name: string }>();
+  const count =
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM poll_recipients WHERE poll_id = ?`).bind(id).first<{ n: number }>())?.n ?? 0;
+  await logActivity({
+    actorId: input.actorId,
+    action: "poll.create",
+    subjectType: "poll",
+    subjectId: String(id),
+    detail: `${input.question} (${count} asked)`,
+  });
+  return { id, recipients: count, emails };
+}
+
+/** Save (or replace) this person's answer. Options must already be checked against the poll. */
+export async function savePollAnswer(input: { pollId: number; userId: number; optionIds: number[]; text: string }): Promise<void> {
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(`DELETE FROM poll_responses WHERE poll_id = ? AND user_id = ?`).bind(input.pollId, input.userId),
+  ];
+  if (input.optionIds.length > 0) {
+    for (const optionId of input.optionIds) {
+      stmts.push(
+        env.DB.prepare(`INSERT INTO poll_responses (poll_id, user_id, option_id, text_answer, created_at) VALUES (?, ?, ?, '', ?)`).bind(
+          input.pollId,
+          input.userId,
+          optionId,
+          now,
+        ),
+      );
+    }
+  } else {
+    stmts.push(
+      env.DB.prepare(`INSERT INTO poll_responses (poll_id, user_id, option_id, text_answer, created_at) VALUES (?, ?, NULL, ?, ?)`).bind(
+        input.pollId,
+        input.userId,
+        input.text,
+        now,
+      ),
+    );
+  }
+  await env.DB.batch(stmts);
+}
+
+/** Close a poll (no more answers) or open it again. */
+export async function setPollStatus(input: { pollId: number; status: "open" | "closed"; actorId: number; question: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE polls SET status = ?, closed_at = ?, closed_by = ? WHERE id = ?`)
+    .bind(
+      input.status,
+      input.status === "closed" ? nowIso() : null,
+      input.status === "closed" ? input.actorId : null,
+      input.pollId,
+    )
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.status === "closed" ? "poll.close" : "poll.reopen",
+    subjectType: "poll",
+    subjectId: String(input.pollId),
+    detail: input.question,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 9a: forums (9.1), resources connected to a board (9.2), outside chat links (9.6).
+// Who may view, post, moderate or manage is decided by forumAccess() in src/lib/forums.ts and
+// checked in the API route (src/pages/api/forums.ts).
+
+export type ForumRow = {
+  id: number;
+  circle_id: number | null;
+  circle_name: string | null;
+  circle_slug: string | null;
+  circle_color: string | null;
+  title: string;
+  description: string;
+  visibility: "circle" | "stewards";
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string;
+  archived_at: string | null;
+  thread_count: number;
+  post_count: number;
+  last_post_at: string | null;
+};
+
+const FORUM_SELECT = `SELECT f.id, f.circle_id, c.name AS circle_name, c.slug AS circle_slug, c.color_token AS circle_color,
+         f.title, f.description, f.visibility, f.created_by,
+         COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS created_by_name,
+         f.created_at, f.archived_at,
+         (SELECT COUNT(*) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL) AS thread_count,
+         (SELECT COUNT(*) FROM forum_posts fp JOIN forum_threads t ON t.id = fp.thread_id
+            WHERE t.forum_id = f.id AND t.hidden_at IS NULL AND fp.hidden_at IS NULL) AS post_count,
+         (SELECT MAX(t.last_post_at) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL) AS last_post_at
+  FROM forums f
+  LEFT JOIN circles c ON c.id = f.circle_id
+  LEFT JOIN profiles p ON p.user_id = f.created_by`;
+
+export async function getForum(id: number): Promise<ForumRow | null> {
+  return env.DB.prepare(`${FORUM_SELECT} WHERE f.id = ?`).bind(id).first<ForumRow>();
+}
+
+/**
+ * Forums this person can open (Q9.2): alliance-wide ones, all-steward ones, and circle-only ones
+ * of circles they belong to (admins: all). Each comes with the person's role in its circle.
+ */
+export async function listForumsForUser(
+  userId: number,
+  isAdmin: boolean,
+): Promise<(ForumRow & { my_role: "member" | "lead" | null })[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (
+       SELECT x.*, (SELECT ${CIRCLE_MEMBERSHIP_SQL.replace("ra.user_id = ?", "ra.user_id = ?1")} FROM circles c
+                    LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?1
+                    WHERE c.id = x.circle_id) AS my_role
+       FROM (${FORUM_SELECT}) x
+     ) y
+     WHERE ?2 = 1 OR y.visibility = 'stewards' OR y.my_role IS NOT NULL
+     ORDER BY y.archived_at IS NOT NULL, COALESCE(y.last_post_at, y.created_at) DESC
+     LIMIT 300`,
+  )
+    .bind(userId, isAdmin ? 1 : 0)
+    .all<ForumRow & { my_role: "member" | "lead" | null }>();
+  return results;
+}
+
+/** A circle's forums (newest activity first). Filter by visibility in the caller. */
+export async function listCircleForums(circleId: number): Promise<ForumRow[]> {
+  const { results } = await env.DB.prepare(
+    `${FORUM_SELECT} WHERE f.circle_id = ? ORDER BY f.archived_at IS NOT NULL, COALESCE(last_post_at, f.created_at) DESC`,
+  )
+    .bind(circleId)
+    .all<ForumRow>();
+  return results;
+}
+
+/** Boards a resource of this circle can be connected to (9.2): the circle's and alliance-wide ones. */
+export async function listForumsForResource(circleId: number): Promise<{ id: number; title: string; circle_name: string | null }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT f.id, f.title, c.name AS circle_name FROM forums f LEFT JOIN circles c ON c.id = f.circle_id
+     WHERE f.archived_at IS NULL AND (f.circle_id = ? OR f.circle_id IS NULL)
+     ORDER BY f.circle_id IS NULL, f.title COLLATE NOCASE`,
+  )
+    .bind(circleId)
+    .all<{ id: number; title: string; circle_name: string | null }>();
+  return results;
+}
+
+/**
+ * Make a forum. A circle's forum also adds the Forum section to that circle's page (9.1: the
+ * section shows once a forum is connected to the circle).
+ */
+export async function createForum(input: {
+  circleId: number | null;
+  title: string;
+  description: string;
+  visibility: "circle" | "stewards";
+  actorId: number;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO forums (circle_id, title, description, visibility, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.circleId, input.title, input.description, input.circleId === null ? "stewards" : input.visibility, input.actorId, now, now)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not create the forum");
+  if (input.circleId !== null) {
+    const has = await env.DB.prepare(
+      `SELECT 1 AS ok FROM circle_elements WHERE circle_id = ? AND element_key = 'forum' AND removed_at IS NULL`,
+    )
+      .bind(input.circleId)
+      .first();
+    if (!has) await addCircleElement(input.circleId, "forum", input.actorId);
+  }
+  await logActivity({ actorId: input.actorId, action: "forum.create", subjectType: "forum", subjectId: String(row.id), detail: input.title });
+  return row.id;
+}
+
+export async function updateForum(input: {
+  id: number;
+  title: string;
+  description: string;
+  visibility: "circle" | "stewards";
+  actorId: number;
+}): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE forums SET title = ?, description = ?,
+       visibility = CASE WHEN circle_id IS NULL THEN 'stewards' ELSE ? END, updated_at = ? WHERE id = ?`,
+  )
+    .bind(input.title, input.description, input.visibility, nowIso(), input.id)
+    .run();
+  await logActivity({ actorId: input.actorId, action: "forum.update", subjectType: "forum", subjectId: String(input.id), detail: input.title });
+}
+
+/** Archive (read-only, kept for reference) or bring back a forum. */
+export async function setForumArchived(input: { id: number; archived: boolean; actorId: number; title: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE forums SET archived_at = ?, updated_at = ? WHERE id = ?`)
+    .bind(input.archived ? nowIso() : null, nowIso(), input.id)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.archived ? "forum.archive" : "forum.unarchive",
+    subjectType: "forum",
+    subjectId: String(input.id),
+    detail: input.title,
+  });
+}
+
+export type ForumThreadRow = {
+  id: number;
+  forum_id: number;
+  title: string;
+  created_by: number | null;
+  created_by_name: string;
+  created_by_avatar: string;
+  created_at: string;
+  last_post_at: string;
+  hidden_at: string | null;
+  reply_count: number;
+  last_author_name: string | null;
+  preview: string;
+};
+
+const THREAD_SELECT = `SELECT t.id, t.forum_id, t.title, t.created_by,
+         COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS created_by_name,
+         COALESCE(p.avatar_url, '') AS created_by_avatar,
+         t.created_at, t.last_post_at, t.hidden_at,
+         (SELECT COUNT(*) - 1 FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS reply_count,
+         (SELECT COALESCE(NULLIF(lp.display_name, ''), 'Former steward') FROM forum_posts fp
+            LEFT JOIN profiles lp ON lp.user_id = fp.author_id
+            WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL ORDER BY fp.created_at DESC, fp.id DESC LIMIT 1) AS last_author_name,
+         COALESCE((SELECT fp.body_html FROM forum_posts fp WHERE fp.thread_id = t.id ORDER BY fp.created_at ASC, fp.id ASC LIMIT 1), '') AS preview
+  FROM forum_threads t
+  LEFT JOIN profiles p ON p.user_id = t.created_by`;
+
+/** A board's threads, latest activity first. Hidden ones only for moderators and their author. */
+export async function listForumThreads(
+  forumId: number,
+  viewer: { id: number; canModerate: boolean },
+): Promise<ForumThreadRow[]> {
+  const { results } = await env.DB.prepare(
+    `${THREAD_SELECT}
+     WHERE t.forum_id = ?1 AND (t.hidden_at IS NULL OR ?2 = 1 OR t.created_by = ?3)
+     ORDER BY t.last_post_at DESC, t.id DESC
+     LIMIT 300`,
+  )
+    .bind(forumId, viewer.canModerate ? 1 : 0, viewer.id)
+    .all<ForumThreadRow>();
+  return results.map((r) => ({ ...r, preview: richTextToPlain(r.preview).slice(0, 180), reply_count: Math.max(0, r.reply_count) }));
+}
+
+export async function getForumThread(id: number): Promise<ForumThreadRow | null> {
+  return env.DB.prepare(`${THREAD_SELECT} WHERE t.id = ?`).bind(id).first<ForumThreadRow>();
+}
+
+export type ForumPostRow = {
+  id: number;
+  thread_id: number;
+  author_id: number | null;
+  author_name: string;
+  author_avatar: string;
+  body_html: string;
+  created_at: string;
+  edited_at: string | null;
+  hidden_at: string | null;
+  hidden_by_name: string | null;
+};
+
+/** A thread's posts, oldest first (the first one is the opening message). */
+export async function listForumPosts(threadId: number): Promise<ForumPostRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT fp.id, fp.thread_id, fp.author_id,
+            COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS author_name,
+            COALESCE(p.avatar_url, '') AS author_avatar,
+            fp.body_html, fp.created_at, fp.edited_at, fp.hidden_at,
+            NULLIF(hp.display_name, '') AS hidden_by_name
+     FROM forum_posts fp
+     LEFT JOIN profiles p ON p.user_id = fp.author_id
+     LEFT JOIN profiles hp ON hp.user_id = fp.hidden_by
+     WHERE fp.thread_id = ?
+     ORDER BY fp.created_at ASC, fp.id ASC
+     LIMIT 1000`,
+  )
+    .bind(threadId)
+    .all<ForumPostRow>();
+  return results;
+}
+
+export async function getForumPost(
+  id: number,
+): Promise<{ id: number; thread_id: number; forum_id: number; author_id: number | null; is_first: number } | null> {
+  return env.DB.prepare(
+    `SELECT fp.id, fp.thread_id, t.forum_id, fp.author_id,
+            (fp.id = (SELECT MIN(x.id) FROM forum_posts x WHERE x.thread_id = fp.thread_id)) AS is_first
+     FROM forum_posts fp JOIN forum_threads t ON t.id = fp.thread_id WHERE fp.id = ?`,
+  )
+    .bind(id)
+    .first();
+}
+
+/** Start a thread with its opening message (html already cleaned). */
+export async function createForumThread(input: {
+  forumId: number;
+  title: string;
+  bodyHtml: string;
+  actorId: number;
+}): Promise<number> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO forum_threads (forum_id, title, created_by, created_at, last_post_at) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.forumId, input.title, input.actorId, now, now)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not start the thread");
+  await env.DB.prepare(`INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?)`)
+    .bind(row.id, input.actorId, input.bodyHtml, now)
+    .run();
+  await env.DB.prepare(`UPDATE forums SET updated_at = ? WHERE id = ?`).bind(now, input.forumId).run();
+  return row.id;
+}
+
+/**
+ * Reply to a thread (html already cleaned). Everyone who has posted in it (and its starter) gets a
+ * bell notice, except the person replying.
+ */
+export async function addForumReply(input: {
+  threadId: number;
+  threadTitle: string;
+  bodyHtml: string;
+  actorId: number;
+  actorName: string;
+}): Promise<{ id: number; notified: number[] }> {
+  const now = nowIso();
+  const row = await env.DB.prepare(
+    `INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.threadId, input.actorId, input.bodyHtml, now)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not save the reply");
+  await env.DB.prepare(`UPDATE forum_threads SET last_post_at = ? WHERE id = ?`).bind(now, input.threadId).run();
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT u.id FROM users u
+     WHERE u.status = 'active' AND u.id <> ?2 AND (
+       u.id IN (SELECT fp.author_id FROM forum_posts fp WHERE fp.thread_id = ?1)
+       OR u.id = (SELECT t.created_by FROM forum_threads t WHERE t.id = ?1))`,
+  )
+    .bind(input.threadId, input.actorId)
+    .all<{ id: number }>();
+  const notified = results.map((r) => r.id);
+  await addNotifications(
+    notified,
+    {
+      kind: "forum_reply",
+      eventId: null,
+      message: `${input.actorName} replied in “${input.threadTitle}”.`,
+      href: `/stewards/forums/thread/${input.threadId}#post-${row.id}`,
+    },
+  );
+  return { id: row.id, notified };
+}
+
+/** The author edits their own post (html already cleaned). */
+export async function editForumPost(input: { postId: number; bodyHtml: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_posts SET body_html = ?, edited_at = ? WHERE id = ?`)
+    .bind(input.bodyHtml, nowIso(), input.postId)
+    .run();
+}
+
+/** A moderator hides or unhides a post (Q9.1). */
+export async function setForumPostHidden(input: { postId: number; hidden: boolean; actorId: number }): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_posts SET hidden_at = ?, hidden_by = ? WHERE id = ?`)
+    .bind(input.hidden ? nowIso() : null, input.hidden ? input.actorId : null, input.postId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.hidden ? "forum.post.hide" : "forum.post.unhide",
+    subjectType: "forum_post",
+    subjectId: String(input.postId),
+  });
+}
+
+/** A moderator hides or unhides a whole thread (Q9.1). */
+export async function setForumThreadHidden(input: { threadId: number; hidden: boolean; actorId: number; title: string }): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_threads SET hidden_at = ?, hidden_by = ? WHERE id = ?`)
+    .bind(input.hidden ? nowIso() : null, input.hidden ? input.actorId : null, input.threadId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: input.hidden ? "forum.thread.hide" : "forum.thread.unhide",
+    subjectType: "forum_thread",
+    subjectId: String(input.threadId),
+    detail: input.title,
+  });
+}
+
+export type LinkedResourceRow = CommonsResourceRow & { link_thread_id: number | null; link_thread_title: string | null };
+
+/**
+ * Commons items connected to a board (every connection in it, threads included) or, with threadId,
+ * to one thread (Q9.5). Check each with canSeeResource before showing.
+ */
+export async function listLinkedResources(forumId: number, threadId: number | null): Promise<LinkedResourceRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT x.*, lk.thread_id AS link_thread_id, ft.title AS link_thread_title
+     FROM commons_resource_forums lk
+     JOIN (${COMMONS_SELECT} WHERE r.status = 'approved') x ON x.id = lk.resource_id
+     LEFT JOIN forum_threads ft ON ft.id = lk.thread_id
+     WHERE lk.forum_id = ?1 AND (?2 IS NULL OR lk.thread_id = ?2) AND (lk.thread_id IS NULL OR ft.hidden_at IS NULL)
+     ORDER BY x.title COLLATE NOCASE, lk.id LIMIT 200`,
+  )
+    .bind(forumId, threadId)
+    .all<LinkedResourceRow>();
+  return results;
+}
+
+export type ResourceForumLink = {
+  forum_id: number;
+  forum_title: string;
+  forum_circle_id: number | null;
+  forum_visibility: "circle" | "stewards";
+  forum_created_by: number | null;
+  thread_id: number | null;
+  thread_title: string | null;
+};
+
+/** Everywhere one Commons item is connected (Q9.5), skipping archived forums and hidden threads. */
+export async function listResourceForumLinks(resourceId: number): Promise<ResourceForumLink[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT lk.forum_id, fo.title AS forum_title, fo.circle_id AS forum_circle_id, fo.visibility AS forum_visibility,
+            fo.created_by AS forum_created_by, lk.thread_id, ft.title AS thread_title
+     FROM ${LIVE_LINKS} AND lk.resource_id = ?
+     ORDER BY fo.title COLLATE NOCASE, lk.thread_id IS NOT NULL, ft.title COLLATE NOCASE LIMIT 50`,
+  )
+    .bind(resourceId)
+    .all<ResourceForumLink>();
+  return results;
+}
+
+export async function countResourceForumLinks(resourceId: number): Promise<number> {
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM commons_resource_forums WHERE resource_id = ?`)
+    .bind(resourceId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Open threads of a board, for the "connect to a thread" pickers. */
+export async function listForumThreadTitles(forumIds: number[]): Promise<{ id: number; forum_id: number; title: string }[]> {
+  if (forumIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT id, forum_id, title FROM forum_threads
+     WHERE forum_id IN (SELECT value FROM json_each(?)) AND hidden_at IS NULL
+     ORDER BY last_post_at DESC LIMIT 300`,
+  )
+    .bind(JSON.stringify(forumIds))
+    .all<{ id: number; forum_id: number; title: string }>();
+  return results;
+}
+
+/**
+ * Approved, non-folder Commons items of these circles, for the "Connect a Commons item" picker on a
+ * forum or thread. Who may connect each one (its editors) is checked by the caller.
+ */
+export async function listConnectableResources(circleIds: number[]): Promise<CommonsResourceRow[]> {
+  if (circleIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `${COMMONS_SELECT} WHERE r.circle_id IN (SELECT value FROM json_each(?)) AND r.status = 'approved' AND r.is_folder = 0
+     ORDER BY rc.name COLLATE NOCASE, r.title COLLATE NOCASE LIMIT 500`,
+  )
+    .bind(JSON.stringify(circleIds))
+    .all<CommonsResourceRow>();
+  return results;
+}
+
+/** Connect a Commons item to a board or one of its threads (Q9.5: an item can have several). */
+export async function addResourceForumLink(input: {
+  resourceId: number;
+  forumId: number;
+  threadId: number | null;
+  actorId: number;
+  title: string;
+}): Promise<void> {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO commons_resource_forums (resource_id, forum_id, thread_id, created_by) VALUES (?, ?, ?, ?)`,
+  )
+    .bind(input.resourceId, input.forumId, input.threadId, input.actorId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "commons.forum.connect",
+    subjectType: "commons_resource",
+    subjectId: String(input.resourceId),
+    detail: `${input.title} → forum ${input.forumId}${input.threadId ? ` thread ${input.threadId}` : ""}`,
+  });
+}
+
+/** Remove one connection (the whole-forum one when threadId is null). */
+export async function removeResourceForumLink(input: {
+  resourceId: number;
+  forumId: number;
+  threadId: number | null;
+  actorId: number;
+  title: string;
+}): Promise<void> {
+  await env.DB.prepare(
+    `DELETE FROM commons_resource_forums WHERE resource_id = ? AND forum_id = ? AND COALESCE(thread_id, 0) = COALESCE(?, 0)`,
+  )
+    .bind(input.resourceId, input.forumId, input.threadId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "commons.forum.disconnect",
+    subjectType: "commons_resource",
+    subjectId: String(input.resourceId),
+    detail: `${input.title} ✕ forum ${input.forumId}${input.threadId ? ` thread ${input.threadId}` : ""}`,
+  });
+}
+
+export type ChatLinkRow = { id: number; circle_id: number | null; forum_id: number | null; label: string; url: string };
+
+/** Outside group chat links (9.6) for a circle or a forum. */
+export async function listChatLinks(owner: { circleId: number } | { forumId: number }): Promise<ChatLinkRow[]> {
+  const [col, id] = "circleId" in owner ? ["circle_id", owner.circleId] : ["forum_id", owner.forumId];
+  const { results } = await env.DB.prepare(
+    `SELECT id, circle_id, forum_id, label, url FROM chat_links WHERE ${col} = ? ORDER BY id LIMIT 20`,
+  )
+    .bind(id)
+    .all<ChatLinkRow>();
+  return results;
+}
+
+export async function getChatLink(id: number): Promise<ChatLinkRow | null> {
+  return env.DB.prepare(`SELECT id, circle_id, forum_id, label, url FROM chat_links WHERE id = ?`).bind(id).first<ChatLinkRow>();
+}
+
+export async function addChatLink(input: {
+  circleId: number | null;
+  forumId: number | null;
+  label: string;
+  url: string;
+  actorId: number;
+}): Promise<number> {
+  const row = await env.DB.prepare(
+    `INSERT INTO chat_links (circle_id, forum_id, label, url, created_by) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(input.circleId, input.forumId, input.label, input.url, input.actorId)
+    .first<{ id: number }>();
+  if (!row) throw new Error("Could not save the link");
+  await logActivity({
+    actorId: input.actorId,
+    action: "chat_link.add",
+    subjectType: input.circleId ? "circle" : "forum",
+    subjectId: String(input.circleId ?? input.forumId),
+    detail: `${input.label}: ${input.url}`,
+  });
+  return row.id;
+}
+
+export async function deleteChatLink(input: { id: number; actorId: number; label: string }): Promise<void> {
+  await env.DB.prepare(`DELETE FROM chat_links WHERE id = ?`).bind(input.id).run();
+  await logActivity({ actorId: input.actorId, action: "chat_link.remove", subjectType: "chat_link", subjectId: String(input.id), detail: input.label });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roadmap Phase 10: dashboard panels (10.1) and Assigned items (10.2).
+
+/** This person's saved panel layout (always complete; the default if nothing is saved). */
+export async function getDashboardLayout(userId: number): Promise<PanelSetting[]> {
+  try {
+    const row = await env.DB.prepare(`SELECT layout_json FROM dashboard_layouts WHERE user_id = ?`)
+      .bind(userId)
+      .first<{ layout_json: string }>();
+    return row ? normalizeDashboardLayout(row.layout_json) : defaultDashboardLayout();
+  } catch {
+    return defaultDashboardLayout();
+  }
+}
+
+/** Save a layout (cleaned first). Saving the default layout just forgets the saved one. */
+export async function saveDashboardLayout(userId: number, input: unknown): Promise<PanelSetting[]> {
+  const layout = normalizeDashboardLayout(input);
+  if (sameLayout(layout, defaultDashboardLayout())) {
+    await env.DB.prepare(`DELETE FROM dashboard_layouts WHERE user_id = ?`).bind(userId).run();
+    return layout;
+  }
+  await env.DB.prepare(
+    `INSERT INTO dashboard_layouts (user_id, layout_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET layout_json = excluded.layout_json, updated_at = excluded.updated_at`,
+  )
+    .bind(userId, JSON.stringify(layout), nowIso())
+    .run();
+  return layout;
+}
+
+export type WaitingPollRow = {
+  id: number;
+  question: string;
+  created_at: string;
+  circle_name: string;
+  circle_slug: string;
+};
+
+/** Open polls this person was asked and hasn't answered yet, newest first. */
+export async function listPollsWaitingFor(userId: number, limit = 20): Promise<WaitingPollRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT p.id, p.question, p.created_at, c.name AS circle_name, c.slug AS circle_slug
+       FROM poll_recipients pr
+       JOIN polls p ON p.id = pr.poll_id
+       JOIN circles c ON c.id = p.circle_id
+       WHERE pr.user_id = ?1 AND p.status = 'open'
+         AND NOT EXISTS (SELECT 1 FROM poll_responses r WHERE r.poll_id = p.id AND r.user_id = ?1)
+       ORDER BY p.created_at DESC, p.id DESC
+       LIMIT ?2`,
+    )
+      .bind(userId, limit)
+      .all<WaitingPollRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export type AgendaToApproveRow = {
+  id: number;
+  title: string;
+  created_at: string;
+  circle_name: string;
+  circle_slug: string;
+  from_circle_name: string | null;
+  submitted_by_name: string | null;
+};
+
+/**
+ * Suggested Agenda topics this person can approve (Q8.1, Q8.7): in circles where they hold a
+ * named role; admins see every circle's.
+ */
+export async function listAgendaSuggestionsToApprove(
+  viewer: { id: number; isAdmin: boolean },
+  limit = 20,
+): Promise<AgendaToApproveRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT ai.id, ai.title, ai.created_at, c.name AS circle_name, c.slug AS circle_slug,
+              fc.name AS from_circle_name,
+              CASE WHEN ai.submitted_by IS NULL THEN NULL ELSE COALESCE(NULLIF(sp.display_name, ''), 'A steward') END AS submitted_by_name
+       FROM agenda_items ai
+       JOIN circles c ON c.id = ai.circle_id
+       LEFT JOIN circles fc ON fc.id = ai.from_circle_id
+       LEFT JOIN profiles sp ON sp.user_id = ai.submitted_by
+       WHERE ai.status = 'suggested'
+         AND (?2 = 1 OR ai.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?1 AND role = 'lead'))
+       ORDER BY ai.created_at ASC, ai.id ASC
+       LIMIT ?3`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
+      .all<AgendaToApproveRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Commons items waiting for review that this person can approve (named roles of the item's
+ * circle, or admins), not counting their own. One row per circle with how many are waiting.
+ */
+export async function listCommonsReviewsFor(viewer: { id: number; isAdmin: boolean }): Promise<
+  { circle_name: string; circle_slug: string; waiting: number }[]
+> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT c.name AS circle_name, c.slug AS circle_slug, COUNT(*) AS waiting
+       FROM commons_resources r
+       JOIN circles c ON c.id = r.circle_id
+       WHERE r.status = 'pending' AND (r.created_by IS NULL OR r.created_by <> ?1)
+         AND (?2 = 1 OR r.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?1 AND role = 'lead'))
+       GROUP BY c.id
+       ORDER BY c.name COLLATE NOCASE`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0)
+      .all<{ circle_name: string; circle_slug: string; waiting: number }>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export type RecentForumThreadRow = {
+  id: number;
+  title: string;
+  last_post_at: string;
+  forum_id: number;
+  forum_title: string;
+  circle_name: string | null;
+  reply_count: number;
+};
+
+/** The latest threads in forums this person can open (Q9.2), newest activity first. */
+export async function listRecentForumThreadsFor(
+  viewer: { id: number; isAdmin: boolean },
+  limit = 6,
+): Promise<RecentForumThreadRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.title, t.last_post_at, f.id AS forum_id, f.title AS forum_title, c.name AS circle_name,
+              (SELECT COUNT(*) - 1 FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS reply_count
+       FROM forum_threads t
+       JOIN forums f ON f.id = t.forum_id
+       LEFT JOIN circles c ON c.id = f.circle_id
+       LEFT JOIN circle_members cm ON cm.circle_id = f.circle_id AND cm.user_id = ?1
+       WHERE t.hidden_at IS NULL
+         AND (?2 = 1 OR f.circle_id IS NULL OR f.visibility = 'stewards' OR cm.user_id IS NOT NULL
+              OR (c.slug = '${CENTRAL_CIRCLE_SLUG}' AND EXISTS (
+                    SELECT 1 FROM circle_role_assignments ra
+                    WHERE ra.user_id = ?1 AND ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id)))
+       ORDER BY t.last_post_at DESC, t.id DESC
+       LIMIT ?3`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
+      .all<RecentForumThreadRow>();
+    return results.map((r) => ({ ...r, reply_count: Math.max(0, r.reply_count) }));
+  } catch {
+    return [];
+  }
 }

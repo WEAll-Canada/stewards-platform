@@ -7,6 +7,8 @@ export type IcsEvent = {
   starts_at: string;
   ends_at: string | null;
   location: string;
+  /** Sent as STATUS:CANCELLED so subscribed calendars remove it (Q5.11). */
+  cancelled?: boolean;
 };
 
 function pad(n: number) {
@@ -54,6 +56,7 @@ export function buildIcsCalendar(events: IcsEvent[], calendarName = "WeAll Canad
       `SUMMARY:${escapeText(event.title)}`,
       `DESCRIPTION:${escapeText(event.description || "")}`,
       `LOCATION:${escapeText(event.location || "")}`,
+      `STATUS:${event.cancelled ? "CANCELLED" : "CONFIRMED"}`,
       "END:VEVENT",
     );
   }
