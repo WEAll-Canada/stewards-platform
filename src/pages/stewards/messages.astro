@@ -6,11 +6,15 @@ import Base from "../../layouts/Base.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser } from "../../lib/auth";
 import {
+  GROUP_MESSAGE_MAX_MEMBERS,
   getOrCreateDmThread,
   getUserById,
+  listFormerGroupThreads,
   listMessageableStewards,
   listStewardMessages,
+  listStewardThreadMembers,
   listStewardThreads,
+  listStewardsNotAcceptingMessages,
   markStewardThreadRead,
   userCanMessage,
 } from "../../lib/db";
@@ -29,9 +33,16 @@ if (Number.isFinite(withId) && withId > 0 && withId !== user.id) {
 }
 
 const threads = await listStewardThreads(user.id);
+// Group messages: groups the person left or was removed from stay readable up to that moment.
+const formerGroups = await listFormerGroupThreads(user.id);
 const selectedId = Number(Astro.url.searchParams.get("thread") || threads[0]?.id || 0);
 const selected = threads.find((t) => t.id === selectedId) ?? null;
-const messages = selected ? await listStewardMessages(selectedId, user.id) : [];
+const formerSelected = selected ? null : (formerGroups.find((g) => g.id === selectedId) ?? null);
+const messages = selected || formerSelected ? await listStewardMessages(selectedId, user.id) : [];
+const isGroup = !!selected?.is_group;
+const members = isGroup ? await listStewardThreadMembers(selectedId) : [];
+const maxMembers = GROUP_MESSAGE_MAX_MEMBERS;
+const groupFull = members.length >= maxMembers;
 // 9.5: opening a conversation marks it read (and clears its bell notice).
 if (selected) {
   await markStewardThreadRead(selected.id, user.id);
@@ -40,7 +51,7 @@ if (selected) {
 
 // 9.3: "New message" picker. Picking someone you already talk to opens that conversation.
 const canMessage = await userCanMessage(user.id);
-const threadWith = new Map(threads.filter((t) => t.other_id).map((t) => [t.other_id!, t.id]));
+const threadWith = new Map(threads.filter((t) => t.other_id && !t.is_group).map((t) => [t.other_id!, t.id]));
 const catalog = canMessage
   ? (await listMessageableStewards(user.id)).map((s) => ({
       id: s.id,
@@ -50,15 +61,22 @@ const catalog = canMessage
     }))
   : [];
 const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+// Group picker: people who turned messages off show greyed out, with the reason.
+const offCatalog = canMessage ? await listStewardsNotAcceptingMessages(user.id) : [];
+const offCatalogJson = JSON.stringify(offCatalog).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+const memberIdsJson = JSON.stringify(members.map((m) => m.id));
 ---
 <Base title="Connect · Messages" active="connect" user={user}>
   <h1>Connect</h1>
-  <p class="lede">Direct messages with other stewards.</p>
+  <p class="lede">Direct and group messages with other stewards.</p>
   <ConnectSubnav active="messages" />
 
   <div class="msg-toolbar">
     {canMessage ? (
-      <button class="btn btn--primary" type="button" data-new-message>+ New message</button>
+      <>
+        <button class="btn btn--primary" type="button" data-new-message>+ New message</button>
+        <button class="btn" type="button" data-new-group>+ New group</button>
+      </>
     ) : (
       <p class="note">
         Messaging is turned off in your <a href="/stewards/profile?tab=settings">Settings</a>. Turn on “Allow messages
@@ -81,6 +99,45 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
     <script type="application/json" data-nm-catalog set:html={catalogJson}></script>
   </dialog>
 
+  <dialog
+    class="popup popup--small new-message group-dialog"
+    data-group-dialog
+    data-max={maxMembers}
+    data-me={user.id}
+    aria-labelledby="group-dialog-title"
+  >
+    <h2 id="group-dialog-title" data-gd-title>New group</h2>
+    <form class="stack" data-gd-form>
+      <label data-gd-name-row>
+        Group name <span class="meta">(optional)</span>
+        <input type="text" name="name" maxlength="80" placeholder="e.g. Book club" autocomplete="off" />
+      </label>
+      <label>
+        People
+        <input type="search" data-gd-search placeholder="Search stewards by name…" autocomplete="off" />
+      </label>
+      <ul class="group-chips" data-gd-chips aria-label="Chosen people"></ul>
+      <p class="meta" data-gd-count aria-live="polite"></p>
+      <ul class="new-message__results" data-gd-results aria-label="Stewards"></ul>
+      <p class="note" data-gd-empty hidden>No steward by that name.</p>
+      <p class="meta">
+        A group can have up to {maxMembers} people, including you. People who have turned off messages in their
+        Settings can't be added.
+      </p>
+      <label data-gd-body-row>
+        First message <span class="meta">(optional)</span>
+        <textarea name="body" rows="3" maxlength="4000"></textarea>
+      </label>
+      <p role="status" data-gd-status></p>
+      <div class="new-message__actions">
+        <button class="btn btn--quiet" type="button" data-gd-close>Cancel</button>
+        <button class="btn btn--primary" type="submit" data-gd-submit>Start group</button>
+      </div>
+    </form>
+    <script type="application/json" data-gd-off set:html={offCatalogJson}></script>
+    <script type="application/json" data-gd-members set:html={memberIdsJson}></script>
+  </dialog>
+
   <div class="msg-layout">
     <aside class="thread-list">
       {threads.length === 0 ? (
@@ -89,10 +146,19 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
         <ul>
           {threads.map((t) => (
             <li>
-              <a class:list={{ "is-active": t.id === selectedId }} href={`/stewards/messages?thread=${t.id}`}>
-                <StewardAvatar name={t.other_name} avatarUrl={t.other_avatar} />
+              <a
+                class:list={{ "is-active": t.id === selectedId }}
+                href={`/stewards/messages?thread=${t.id}`}
+                data-group-thread={t.is_group ? t.id : undefined}
+              >
+                {t.is_group ? (
+                  <span class="group-icon" aria-hidden="true">{t.member_count}</span>
+                ) : (
+                  <StewardAvatar name={t.other_name} avatarUrl={t.other_avatar} />
+                )}
                 <span class="thread-list__text">
                   <strong>{t.other_name}</strong>
+                  {t.is_group ? <span class="meta"> · Group of {t.member_count}</span> : null}
                   <div class="meta">{t.preview.slice(0, 80)}</div>
                 </span>
                 {t.unread > 0 && (
@@ -105,26 +171,111 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
           ))}
         </ul>
       )}
+      {formerGroups.length > 0 && (
+        <>
+          <h3 class="thread-list__heading">Groups you've left</h3>
+          <ul>
+            {formerGroups.map((g) => (
+              <li>
+                <a
+                  class:list={["is-former", { "is-active": g.id === selectedId }]}
+                  href={`/stewards/messages?thread=${g.id}`}
+                  data-former-thread={g.id}
+                >
+                  <span class="group-icon group-icon--former" aria-hidden="true">–</span>
+                  <span class="thread-list__text">
+                    <strong>{g.label}</strong>
+                    <div class="meta">{g.preview.slice(0, 80)}</div>
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </aside>
 
     <section class="thread-pane">
-      {selectedId && selected ? (
+      {selectedId && (selected || formerSelected) ? (
         <>
-          <header class="thread-pane__header">
-            <StewardAvatar name={selected.other_name} avatarUrl={selected.other_avatar} size="md" profileId={selected.other_id} />
-            <h2><PersonName id={selected.other_id} name={selected.other_name} nameOnly /></h2>
-          </header>
-          <div class="message-log">
-            {messages.map((m) => (
-              <div class:list={["bubble", { mine: m.from_user_id === user.id }]}>
-                <div class="bubble__who">
-                  <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} profileId={m.from_user_id} />
-                  <div class="meta">{m.display_name} · {m.created_at.slice(0, 16).replace("T", " ")}</div>
-                </div>
-                <p>{m.body}</p>
+          {isGroup && selected ? (
+            <header class="thread-pane__header thread-pane__header--group" data-group-header data-thread={selectedId}>
+              <span class="group-icon group-icon--md" aria-hidden="true">{members.length}</span>
+              <div class="group-head">
+                <h2 data-group-title>{selected.other_name}</h2>
+                <details class="group-members" data-group-members>
+                  <summary>{members.length} {members.length === 1 ? "person" : "people"} in this group</summary>
+                  <ul>
+                    {members.map((m) => (
+                      <li data-member-id={m.id}>
+                        <PersonName id={m.id} name={m.name} size="sm" />
+                        {m.id === user.id ? (
+                          <span class="meta">(you)</span>
+                        ) : (
+                          <button class="btn btn--quiet group-remove" type="button" data-remove-member={m.id} data-name={m.name}>
+                            Remove
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  <div class="group-actions">
+                    <button
+                      class="btn"
+                      type="button"
+                      data-add-people
+                      disabled={groupFull || !canMessage}
+                      title={groupFull ? `A group can have up to ${maxMembers} people.` : undefined}
+                    >
+                      + Add people
+                    </button>
+                    <button class="btn btn--quiet" type="button" data-leave-group>Leave group</button>
+                  </div>
+                  {groupFull && <p class="meta">This group is full ({maxMembers} people).</p>}
+                  <form class="group-rename" data-rename-form>
+                    <label>
+                      Group name
+                      <input type="text" name="name" maxlength="80" value={selected.group_name} placeholder="No name (shows members' names)" />
+                    </label>
+                    <button class="btn" type="submit">Save name</button>
+                  </form>
+                  <p role="status" class="meta" data-group-status></p>
+                </details>
               </div>
-            ))}
+            </header>
+          ) : selected ? (
+            <header class="thread-pane__header">
+              <StewardAvatar name={selected.other_name} avatarUrl={selected.other_avatar} size="md" profileId={selected.other_id} />
+              <h2><PersonName id={selected.other_id} name={selected.other_name} nameOnly /></h2>
+            </header>
+          ) : (
+            <header class="thread-pane__header">
+              <span class="group-icon group-icon--md group-icon--former" aria-hidden="true">–</span>
+              <h2>{formerSelected!.label}</h2>
+            </header>
+          )}
+          <div class="message-log">
+            {messages.map((m) =>
+              m.kind === "system" ? (
+                <p class="system-line" data-system-line>
+                  {m.body} <span class="meta">· {m.created_at.slice(0, 16).replace("T", " ")}</span>
+                </p>
+              ) : (
+                <div class:list={["bubble", { mine: m.from_user_id === user.id }]}>
+                  <div class="bubble__who">
+                    <StewardAvatar name={m.display_name} avatarUrl={m.avatar_url} profileId={m.from_user_id} />
+                    <div class="meta">{m.display_name} · {m.created_at.slice(0, 16).replace("T", " ")}</div>
+                  </div>
+                  <p>{m.body}</p>
+                </div>
+              ),
+            )}
           </div>
+          {formerSelected ? (
+            <p class="note" data-former-note>
+              You're no longer in this group, so you can't send messages or see new ones. Any member can add you back.
+            </p>
+          ) : (
           <form id="msg-form" class="stack" data-thread={selectedId}>
             <label>
               Reply
@@ -133,6 +284,7 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
             <button class="btn btn--primary" type="submit">Send</button>
             <p id="msg-status" role="status"></p>
           </form>
+          )}
         </>
       ) : (
         <p class="note">Pick a conversation, or start one with “+ New message”.</p>
@@ -144,6 +296,162 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
 <style>
   .msg-toolbar {
     margin-top: var(--space-4);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .group-dialog form {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .group-dialog textarea {
+    font: inherit;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .group-dialog .new-message__results {
+    margin: 0;
+    max-height: 14rem;
+  }
+
+  .group-dialog :global(button[aria-pressed="true"]) {
+    background: #fff8cc;
+  }
+
+  .group-dialog :global(button:disabled) {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .group-chips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .group-chips :global(li) {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0.15rem 0.25rem 0.15rem 0.6rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    font-size: var(--text-sm);
+  }
+
+  .group-chips :global(button) {
+    border: 0;
+    background: none;
+    cursor: pointer;
+    font: inherit;
+    padding: 0 0.35rem;
+  }
+
+  .group-icon {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--color-surface-subtle);
+    font-weight: 700;
+    font-size: var(--text-sm);
+  }
+
+  .group-icon--md {
+    width: 48px;
+    height: 48px;
+  }
+
+  .thread-list__heading {
+    margin: var(--space-4) 0 var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+
+  .thread-list a.is-former {
+    opacity: 0.75;
+  }
+
+  .thread-pane__header--group {
+    align-items: flex-start;
+  }
+
+  .group-head {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .group-members summary {
+    cursor: pointer;
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+  }
+
+  .group-members ul {
+    list-style: none;
+    padding: 0;
+    margin: var(--space-2) 0;
+    display: grid;
+    gap: var(--space-1);
+  }
+
+  .group-members li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .group-remove {
+    margin-left: auto;
+    padding: 0.2rem 0.6rem;
+    font-size: var(--text-sm);
+  }
+
+  .group-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-2) 0;
+  }
+
+  .group-rename {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-2);
+  }
+
+  .group-rename label {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: 700;
+    flex: 1;
+    min-width: 12rem;
+  }
+
+  .group-rename input {
+    font: inherit;
+    padding: 0.45rem 0.6rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .system-line {
+    margin: 0;
+    text-align: center;
+    font-size: var(--text-sm);
+    font-style: italic;
+    color: var(--color-muted);
   }
 
   .new-message label {
@@ -362,6 +670,184 @@ const catalogJson = JSON.stringify(catalog).replaceAll("<", "\\u003c").replaceAl
     });
     search.addEventListener("input", render);
     nmDialog.querySelector("[data-nm-close]")?.addEventListener("click", () => nmDialog.close());
+  }
+
+  // Group messages: one dialog to start a group (up to 20 people, optional name) or add people to one.
+  const groupApi = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/messages/group", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, data: data as { error?: string; threadId?: number } };
+  };
+
+  const gd = document.querySelector<HTMLDialogElement>("[data-group-dialog]");
+  const header = document.querySelector<HTMLElement>("[data-group-header]");
+  const threadId = Number(header?.dataset.thread || 0);
+  if (gd) {
+    const max = Number(gd.dataset.max || 20);
+    const catalog: Pick[] = JSON.parse(nmDialog?.querySelector("[data-nm-catalog]")?.textContent || "[]");
+    const off: { id: number; name: string }[] = JSON.parse(gd.querySelector("[data-gd-off]")?.textContent || "[]");
+    const current: number[] = JSON.parse(gd.querySelector("[data-gd-members]")?.textContent || "[]");
+    const gdForm = gd.querySelector<HTMLFormElement>("[data-gd-form]")!;
+    const search = gd.querySelector<HTMLInputElement>("[data-gd-search]")!;
+    const results = gd.querySelector<HTMLUListElement>("[data-gd-results]")!;
+    const chips = gd.querySelector<HTMLUListElement>("[data-gd-chips]")!;
+    const count = gd.querySelector<HTMLElement>("[data-gd-count]")!;
+    const empty = gd.querySelector<HTMLElement>("[data-gd-empty]")!;
+    const status = gd.querySelector<HTMLElement>("[data-gd-status]")!;
+    const submit = gd.querySelector<HTMLButtonElement>("[data-gd-submit]")!;
+    const title = gd.querySelector<HTMLElement>("[data-gd-title]")!;
+    const nameRow = gd.querySelector<HTMLElement>("[data-gd-name-row]")!;
+    const bodyRow = gd.querySelector<HTMLElement>("[data-gd-body-row]")!;
+    let mode: "create" | "add" = "create";
+    const chosen = new Map<number, string>();
+    // Everyone already in the group (create: just you) counts towards the cap.
+    const already = () => (mode === "add" ? current.length : 1);
+    const room = () => max - already() - chosen.size;
+
+    const renderChips = () => {
+      chips.replaceChildren(
+        ...[...chosen].map(([id, name]) => {
+          const li = document.createElement("li");
+          li.dataset.chipId = String(id);
+          li.append(name);
+          const x = document.createElement("button");
+          x.type = "button";
+          x.textContent = "×";
+          x.setAttribute("aria-label", `Remove ${name}`);
+          x.addEventListener("click", () => {
+            chosen.delete(id);
+            render();
+          });
+          li.append(x);
+          return li;
+        }),
+      );
+      const total = already() + chosen.size;
+      count.textContent =
+        mode === "add"
+          ? `${total} of ${max} people in the group once added.`
+          : `${total} of ${max} people, including you.`;
+      submit.disabled = mode === "add" ? chosen.size === 0 : chosen.size < 2;
+    };
+
+    const render = () => {
+      const q = search.value.trim().toLowerCase();
+      const match = (n: string) => !q || n.toLowerCase().includes(q);
+      const people = catalog.filter((p) => !(mode === "add" && current.includes(p.id)) && match(p.name)).slice(0, 30);
+      const blocked = off.filter((p) => !(mode === "add" && current.includes(p.id)) && match(p.name)).slice(0, 10);
+      const full = room() <= 0;
+      results.replaceChildren(
+        ...people.map((p) => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.groupPick = String(p.id);
+          const on = chosen.has(p.id);
+          btn.setAttribute("aria-pressed", String(on));
+          btn.disabled = !on && full;
+          const img = document.createElement("img");
+          img.src = p.avatar;
+          img.alt = "";
+          const name = document.createElement("span");
+          name.textContent = p.name;
+          const hint = document.createElement("span");
+          hint.className = "nm-hint";
+          hint.textContent = on ? "Added" : full ? `Group is full (${max})` : "Add";
+          btn.append(img, name, hint);
+          btn.addEventListener("click", () => {
+            if (chosen.has(p.id)) chosen.delete(p.id);
+            else if (room() > 0) chosen.set(p.id, p.name);
+            render();
+          });
+          li.append(btn);
+          return li;
+        }),
+        ...blocked.map((p) => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.disabled = true;
+          btn.dataset.groupBlocked = String(p.id);
+          const name = document.createElement("span");
+          name.textContent = p.name;
+          const hint = document.createElement("span");
+          hint.className = "nm-hint";
+          hint.textContent = "Has turned off messages";
+          btn.append(name, hint);
+          li.append(btn);
+          return li;
+        }),
+      );
+      empty.hidden = people.length + blocked.length > 0;
+      renderChips();
+    };
+
+    const open = (m: "create" | "add") => {
+      mode = m;
+      chosen.clear();
+      gdForm.reset();
+      status.textContent = "";
+      title.textContent = m === "add" ? "Add people" : "New group";
+      submit.textContent = m === "add" ? "Add to group" : "Start group";
+      nameRow.hidden = m === "add";
+      bodyRow.hidden = m === "add";
+      render();
+      gd.showModal();
+      search.focus();
+    };
+
+    document.querySelector("[data-new-group]")?.addEventListener("click", () => open("create"));
+    document.querySelector("[data-add-people]")?.addEventListener("click", () => open("add"));
+    gd.querySelector("[data-gd-close]")?.addEventListener("click", () => gd.close());
+    search.addEventListener("input", render);
+    gdForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      status.textContent = mode === "add" ? "Adding…" : "Starting the group…";
+      const fields = new FormData(gdForm);
+      const memberIds = [...chosen.keys()];
+      const { ok, data } =
+        mode === "add"
+          ? await groupApi({ action: "add", threadId, memberIds })
+          : await groupApi({ action: "create", memberIds, name: fields.get("name"), body: fields.get("body") });
+      if (ok) {
+        location.href = `/stewards/messages?thread=${data.threadId}`;
+        return;
+      }
+      status.textContent = data.error ?? "Something went wrong.";
+    });
+  }
+
+  // Group controls in the conversation header: rename, remove someone, leave.
+  if (header && threadId) {
+    const status = header.querySelector<HTMLElement>("[data-group-status]")!;
+    const run = async (payload: Record<string, unknown>, after: string) => {
+      status.textContent = "Saving…";
+      const { ok, data } = await groupApi({ threadId, ...payload });
+      if (ok) {
+        location.href = after;
+        return;
+      }
+      status.textContent = data.error ?? "Something went wrong.";
+    };
+    header.querySelector<HTMLFormElement>("[data-rename-form]")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const name = new FormData(event.currentTarget as HTMLFormElement).get("name");
+      run({ action: "rename", name }, `/stewards/messages?thread=${threadId}`);
+    });
+    header.querySelectorAll<HTMLButtonElement>("[data-remove-member]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (!confirm(`Remove ${btn.dataset.name} from this group? They'll stop seeing new messages.`)) return;
+        run({ action: "remove", userId: Number(btn.dataset.removeMember) }, `/stewards/messages?thread=${threadId}`);
+      }),
+    );
+    header.querySelector("[data-leave-group]")?.addEventListener("click", () => {
+      if (!confirm("Leave this group? You'll stop seeing new messages. Any member can add you back.")) return;
+      run({ action: "leave" }, `/stewards/messages?thread=${threadId}`);
+    });
   }
 
   const form = document.querySelector<HTMLFormElement>("#msg-form");

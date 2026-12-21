@@ -1,0 +1,396 @@
+---
+// The dashboard's "Assigned items" list (Roadmap 10.2). Client request 2026-12-21: anything that
+// can be acted on is acted on right here. Each row shows only the buttons that make sense:
+// Approve / Reject when there's a decision, Expand when there are details to read (opens a
+// pop-up on the dashboard). Other rows keep a link to where the work happens.
+//
+// Buttons carry the API call they make: data-assigned-endpoint + data-assigned-body (JSON).
+import type {
+  AgendaToApproveRow,
+  ApplicationRow,
+  EventReviewRow,
+  FaqSuggestionRow,
+  PendingCommonsItemRow,
+} from "../lib/db";
+import { NAMED_ROLE_LABELS, formatTermDate } from "../lib/circle-roles";
+
+interface Props {
+  applications: ApplicationRow[];
+  circleJoins: { id: number; circle_name: string; display_name: string; email: string; created_at: string }[];
+  setups: { name: string; slug: string }[];
+  invites: { id: number; circle_name: string; invited_by_name: string; message: string }[];
+  aimsDomainChanges: { circle_name: string; circle_slug: string }[];
+  eventApprovals: EventReviewRow[];
+  pendingPods: number;
+  polls: { id: number; circle_name: string; question: string }[];
+  agenda: AgendaToApproveRow[];
+  faqSuggestions: FaqSuggestionRow[];
+  commonsItems: PendingCommonsItemRow[];
+  endedTerms: { display_name: string; role: string; circle_name: string; circle_slug: string; term_ends_on: string | null }[];
+}
+const p = Astro.props;
+
+const body = (data: Record<string, unknown>) => JSON.stringify(data);
+const clip = (text: string, n = 600) => (text.length > n ? `${text.slice(0, n).trimEnd()}…` : text);
+---
+<ul class="assigned__list" data-assigned-list>
+  {p.applications.map((a) => (
+    <li class="assigned__item" data-assigned-item>
+      <span class="assigned__text">
+        <strong>{a.display_name || a.email}</strong> applied to become a steward.
+      </span>
+      <span class="assigned__actions">
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-expand>Expand</button>
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/admin/applications" data-assigned-body={body({ applicationId: a.id, decision: "approved" })} data-assigned-done="Approved">Approve</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/admin/applications" data-assigned-body={body({ applicationId: a.id, decision: "rejected" })} data-assigned-done="Rejected" data-assigned-confirm={`Reject ${a.display_name || a.email}'s application?`}>Reject</button>
+      </span>
+      <div class="assigned__details" data-assigned-details hidden>
+        <h3>Application from {a.display_name || a.email}</h3>
+        <dl>
+          <dt>Email</dt><dd>{a.email}</dd>
+          {a.why && <><dt>Why they want to join</dt><dd>{clip(a.why)}</dd></>}
+          {a.about && <><dt>About</dt><dd>{clip(a.about)}</dd></>}
+          {a.regions && <><dt>Regions</dt><dd>{a.regions}</dd></>}
+          {(a.sector || a.sector_other) && <><dt>Sector</dt><dd>{[a.sector, a.sector_other].filter(Boolean).join(", ")}</dd></>}
+          {(a.interests || a.interest_other) && <><dt>Interests</dt><dd>{[a.interests, a.interest_other].filter(Boolean).join(", ")}</dd></>}
+          {a.contact_links && <><dt>Links</dt><dd>{a.contact_links}</dd></>}
+          <dt>Applied</dt><dd>{a.created_at.slice(0, 10)}</dd>
+        </dl>
+        <p><a href="/stewards/admin">Open in Admin →</a></p>
+      </div>
+    </li>
+  ))}
+
+  {p.circleJoins.map((j) => (
+    <li class="assigned__item" data-assigned-item>
+      <span class="assigned__text">
+        <strong>{j.display_name || j.email}</strong> asked to join <strong>{j.circle_name}</strong>.
+      </span>
+      <span class="assigned__actions">
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/admin/circle-joins" data-assigned-body={body({ requestId: j.id, decision: "approved" })} data-assigned-done="Approved">Approve</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/admin/circle-joins" data-assigned-body={body({ requestId: j.id, decision: "rejected" })} data-assigned-done="Rejected">Reject</button>
+      </span>
+    </li>
+  ))}
+
+  {p.setups.map((c) => (
+    <li class="assigned__item" data-assigned-item>
+      <span class="assigned__text">You’ve been assigned to set up <strong>{c.name}</strong>.</span>
+      <span class="assigned__actions"><a class="btn btn--quiet btn--small" href={`/stewards/circles/${c.slug}/setup`}>Set it up →</a></span>
+    </li>
+  ))}
+
+  {p.invites.map((inv) => (
+    <li class="assigned__item" data-assigned-item>
+      <span class="assigned__text">
+        <strong>{inv.invited_by_name}</strong> invited you to join <strong>{inv.circle_name}</strong>.
+      </span>
+      <span class="assigned__actions">
+        {inv.message.trim() && <button type="button" class="btn btn--quiet btn--small" data-assigned-expand>Expand</button>}
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/circles/invite" data-assigned-body={body({ action: "accept", invitationId: inv.id })} data-assigned-done="Joined">Accept</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/circles/invite" data-assigned-body={body({ action: "decline", invitationId: inv.id })} data-assigned-done="Declined">Decline</button>
+      </span>
+      {inv.message.trim() && (
+        <div class="assigned__details" data-assigned-details hidden>
+          <h3>Invitation to {inv.circle_name}</h3>
+          <p>From <strong>{inv.invited_by_name}</strong>:</p>
+          <blockquote>{clip(inv.message)}</blockquote>
+        </div>
+      )}
+    </li>
+  ))}
+
+  {p.aimsDomainChanges.map((c) => (
+    <li class="assigned__item" data-assigned-item data-ad-waiting>
+      <span class="assigned__text">A change to the Purpose/Aim &amp; Domain of <strong>{c.circle_name}</strong> is waiting for your approval.</span>
+      <span class="assigned__actions"><a class="btn btn--quiet btn--small" href={`/stewards/circles/${c.circle_slug}#aims-domain`}>Review →</a></span>
+    </li>
+  ))}
+
+  {p.eventApprovals.map((e) => (
+    <li class="assigned__item" data-assigned-item data-event-approvals>
+      <span class="assigned__text">
+        The event <strong>{e.title}</strong>{e.circle_name ? ` (${e.circle_name})` : ""} is waiting for your approval.
+      </span>
+      <span class="assigned__actions">
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-expand>Expand</button>
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/events/review" data-assigned-body={body({ eventId: e.id, decision: "approved" })} data-assigned-done="Approved">Approve</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/events/review" data-assigned-body={body({ eventId: e.id, decision: "declined" })} data-assigned-done="Rejected">Reject</button>
+      </span>
+      <div class="assigned__details" data-assigned-details hidden>
+        <h3>{e.title}</h3>
+        <dl>
+          <dt>When</dt>
+          <dd><time datetime={e.starts_at} data-local-time="datetime">{e.starts_at.slice(0, 16).replace("T", " ")} UTC</time></dd>
+          {e.location && <><dt>Where</dt><dd>{e.location}</dd></>}
+          <dt>Circle</dt><dd>{e.circle_name ?? "Alliance"}</dd>
+          <dt>Submitted by</dt><dd>{e.created_by_name}</dd>
+          {e.series_count > 1 && <><dt>Repeats</dt><dd>{e.series_count} dates</dd></>}
+        </dl>
+        {e.description && <p>{clip(e.description)}</p>}
+        <p><a href="/stewards/events#approvals">Open in Events →</a></p>
+      </div>
+    </li>
+  ))}
+
+  {p.pendingPods > 0 && (
+    <li class="assigned__item" data-assigned-item data-pod-approvals>
+      <span class="assigned__text">{p.pendingPods === 1 ? "A new pod is" : `${p.pendingPods} new pods are`} waiting for your approval.</span>
+      <span class="assigned__actions"><a class="btn btn--quiet btn--small" href="/stewards/events#pods">Review →</a></span>
+    </li>
+  )}
+
+  {p.polls.slice(0, 3).map((poll) => (
+    <li class="assigned__item" data-assigned-item data-assigned-poll={poll.id}>
+      <span class="assigned__text"><strong>{poll.circle_name}</strong> asks for your input: {poll.question}</span>
+      <span class="assigned__actions"><a class="btn btn--primary btn--small" href={`/stewards/polls/${poll.id}`}>Answer →</a></span>
+    </li>
+  ))}
+  {p.polls.length > 3 && (
+    <li class="assigned__item">
+      <span class="assigned__text">…and {p.polls.length - 3} more {p.polls.length - 3 === 1 ? "poll" : "polls"}. Turn on the <strong>Polls waiting for me</strong> panel to see them all.</span>
+    </li>
+  )}
+
+  {p.agenda.map((a) => (
+    <li class="assigned__item" data-assigned-item data-assigned-agenda>
+      <span class="assigned__text">
+        The agenda topic <strong>{a.title}</strong> ({a.circle_name}) is waiting for your approval.
+      </span>
+      <span class="assigned__actions">
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-expand>Expand</button>
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/circles/agenda" data-assigned-body={body({ action: "approve", id: a.id })} data-assigned-done="Approved">Approve</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/circles/agenda" data-assigned-body={body({ action: "decline", id: a.id })} data-assigned-done="Rejected">Reject</button>
+      </span>
+      <div class="assigned__details" data-assigned-details hidden>
+        <h3>{a.title}</h3>
+        <dl>
+          <dt>For</dt><dd>{a.circle_name}’s agenda</dd>
+          {a.from_circle_name && <><dt>From</dt><dd>{a.from_circle_name}</dd></>}
+          {a.submitted_by_name && <><dt>Suggested by</dt><dd>{a.submitted_by_name}</dd></>}
+          <dt>Suggested</dt><dd>{a.created_at.slice(0, 10)}</dd>
+        </dl>
+        {a.details ? <p>{clip(a.details)}</p> : <p class="meta">No details were added.</p>}
+        <p><a href={`/stewards/circles/${a.circle_slug}/agenda#agenda-${a.id}`}>Open the agenda →</a></p>
+      </div>
+    </li>
+  ))}
+
+  {p.faqSuggestions.map((f) => (
+    <li class="assigned__item" data-assigned-item data-assigned-faq>
+      <span class="assigned__text">
+        <strong>{f.suggested_by_name}</strong> suggested a new answer for the FAQ “{f.question}”.
+      </span>
+      <span class="assigned__actions">
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-expand>Expand</button>
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/faq" data-assigned-body={body({ action: "review", suggestionId: f.id, decision: "approve" })} data-assigned-done="Approved">Approve</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/faq" data-assigned-body={body({ action: "review", suggestionId: f.id, decision: "decline" })} data-assigned-done="Rejected">Reject</button>
+      </span>
+      <div class="assigned__details" data-assigned-details hidden>
+        <h3>{f.question}</h3>
+        <h4>Suggested answer</h4>
+        <p>{clip(f.answer, 2000)}</p>
+        <h4>Current answer</h4>
+        <p>{clip(f.current_answer, 2000)}</p>
+        {f.note && <><h4>Note from {f.suggested_by_name}</h4><p>{clip(f.note)}</p></>}
+      </div>
+    </li>
+  ))}
+
+  {p.commonsItems.map((r) => (
+    <li class="assigned__item" data-assigned-item data-assigned-commons={r.circle_slug}>
+      <span class="assigned__text">
+        <strong>{r.created_by_name}</strong> added “{r.title}” to <strong>{r.circle_name}</strong>’s Commons, waiting for review.
+      </span>
+      <span class="assigned__actions">
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-expand>Expand</button>
+        <button type="button" class="btn btn--primary btn--small" data-assigned-endpoint="/api/commons/review" data-assigned-body={body({ id: r.id, decision: "approved" })} data-assigned-done="Approved">Approve</button>
+        <button type="button" class="btn btn--quiet btn--small" data-assigned-endpoint="/api/commons/review" data-assigned-body={body({ id: r.id, decision: "declined" })} data-assigned-done="Rejected">Reject</button>
+      </span>
+      <div class="assigned__details" data-assigned-details hidden>
+        <h3>{r.title}</h3>
+        <dl>
+          <dt>Circle</dt><dd>{r.circle_name}</dd>
+          <dt>Added by</dt><dd>{r.created_by_name}</dd>
+          <dt>Type</dt><dd>{r.kind === "link" ? "Link" : "Document"}</dd>
+          {r.url && <><dt>Link</dt><dd><a href={r.url} target="_blank" rel="noopener noreferrer">{r.url}</a></dd></>}
+        </dl>
+        {r.summary && <p>{clip(r.summary)}</p>}
+        <p><a href={`/stewards/commons?circle=${r.circle_slug}`}>Open in the Commons →</a></p>
+      </div>
+    </li>
+  ))}
+
+  {p.endedTerms.map((t) => (
+    <li class="assigned__item" data-assigned-item>
+      <span class="assigned__text">
+        <strong>{t.display_name}</strong>’s term as {NAMED_ROLE_LABELS[t.role as keyof typeof NAMED_ROLE_LABELS] ?? t.role} of <strong>{t.circle_name}</strong> ended {formatTermDate(t.term_ends_on)}.
+      </span>
+      <span class="assigned__actions"><a class="btn btn--quiet btn--small" href={`/stewards/circles/${t.circle_slug}/edit#members`}>Renew or change →</a></span>
+    </li>
+  ))}
+</ul>
+
+<dialog class="popup assigned-dialog" data-assigned-dialog aria-label="Details">
+  <div data-assigned-dialog-body></div>
+  <div class="assigned-dialog__actions" data-assigned-dialog-actions></div>
+  <p class="assigned-dialog__actions"><button type="button" class="btn btn--quiet" data-assigned-dialog-close>Close</button></p>
+</dialog>
+
+<script>
+  // Approve / Reject / Accept / Decline in place, and Expand into a pop-up.
+  const list = document.querySelector<HTMLElement>("[data-assigned-list]");
+  const dialog = document.querySelector<HTMLDialogElement>("[data-assigned-dialog]");
+  const dialogBody = dialog?.querySelector<HTMLElement>("[data-assigned-dialog-body]");
+  const dialogActions = dialog?.querySelector<HTMLElement>("[data-assigned-dialog-actions]");
+  const badge = document.querySelector<HTMLElement>("[data-assigned-count]");
+
+  const act = async (button: HTMLButtonElement, item: HTMLElement) => {
+    const confirmText = button.dataset.assignedConfirm;
+    if (confirmText && !confirm(confirmText)) return;
+    const buttons = item.querySelectorAll<HTMLButtonElement>("[data-assigned-endpoint]");
+    buttons.forEach((b) => (b.disabled = true));
+    let error = "";
+    try {
+      const res = await fetch(button.dataset.assignedEndpoint!, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: button.dataset.assignedBody,
+      });
+      if (!res.ok) error = ((await res.json().catch(() => ({}))) as { error?: string }).error || "Couldn’t save that. Please try again.";
+    } catch {
+      error = "Couldn’t save that. Check your connection and try again.";
+    }
+    if (error) {
+      buttons.forEach((b) => (b.disabled = false));
+      let note = item.querySelector<HTMLElement>(".assigned__error");
+      if (!note) {
+        note = document.createElement("span");
+        note.className = "assigned__error";
+        note.setAttribute("role", "alert");
+        item.append(note);
+      }
+      note.textContent = error;
+      return;
+    }
+    dialog?.open && dialog.close();
+    const done = document.createElement("span");
+    done.className = "assigned__done";
+    done.setAttribute("role", "status");
+    done.textContent = `${button.dataset.assignedDone || "Done"} ✓`;
+    item.querySelector(".assigned__actions")?.replaceWith(done);
+    item.classList.add("is-done");
+    if (badge) {
+      const n = Math.max(0, Number(badge.textContent) - 1);
+      badge.textContent = String(n);
+      badge.hidden = n === 0;
+    }
+  };
+
+  list?.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    const item = target.closest<HTMLElement>("[data-assigned-item]");
+    if (!item) return;
+    const actButton = target.closest<HTMLButtonElement>("[data-assigned-endpoint]");
+    if (actButton) {
+      void act(actButton, item);
+      return;
+    }
+    if (target.closest("[data-assigned-expand]") && dialog && dialogBody && dialogActions) {
+      const details = item.querySelector<HTMLElement>("[data-assigned-details]");
+      dialogBody.innerHTML = details?.innerHTML ?? "";
+      dialogActions.replaceChildren();
+      // The same decision buttons, inside the pop-up.
+      item.querySelectorAll<HTMLButtonElement>("[data-assigned-endpoint]").forEach((b) => {
+        const copy = b.cloneNode(true) as HTMLButtonElement;
+        copy.addEventListener("click", () => void act(b, item));
+        dialogActions.append(copy);
+      });
+      document.dispatchEvent(new CustomEvent("local-time:refresh"));
+      dialog.showModal();
+    }
+  });
+  dialog?.querySelector("[data-assigned-dialog-close]")?.addEventListener("click", () => dialog.close());
+</script>
+
+<style>
+  .assigned__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .assigned__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .assigned__item:last-child {
+    border-bottom: 0;
+  }
+
+  .assigned__item.is-done .assigned__text {
+    color: var(--color-muted);
+  }
+
+  .assigned__text {
+    flex: 1 1 16rem;
+  }
+
+  .assigned__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .assigned__done {
+    font-weight: 700;
+    color: var(--color-success);
+  }
+
+  .assigned__error {
+    flex-basis: 100%;
+    color: var(--color-danger, #b00020);
+    font-size: var(--text-sm);
+  }
+
+  .btn--small {
+    padding: 0.3rem 0.7rem;
+    font-size: var(--text-sm);
+  }
+
+  .assigned-dialog {
+    max-width: 36rem;
+  }
+
+  .assigned-dialog :global(dl) {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .assigned-dialog :global(dt) {
+    font-weight: 700;
+  }
+
+  .assigned-dialog :global(dd) {
+    margin: 0;
+  }
+
+  .assigned-dialog__actions {
+    display: flex;
+    gap: var(--space-2);
+    justify-content: flex-end;
+    margin-top: var(--space-3);
+  }
+
+  .assigned-dialog__actions:empty {
+    display: none;
+  }
+</style>

@@ -3,9 +3,8 @@ import { currentUser, hasRole } from "../../../lib/auth";
 import { finishCircleSetup, getCircleBySlug, logActivity } from "../../../lib/db";
 
 // Finish a new circle's setup (Roadmap 4.3, 4.5). Only the circle's named roles or an admin.
-// Refused until the minimum from Q4.2 is in place: name, Aims, Domain, a Leader and a parent
-// circle (Central Circle by default). A new circle's first Purpose/Aim & Domain still need the parent
-// circle's approval (Q4.3); until then the circle shows "Waiting for approval".
+// Refused until the minimum is in place: a name and a Leader (Subcircle of defaults to Central
+// Circle). Purpose/Aim & Domain was retired on 2026-12-21; About this circle has its own approval boxes.
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
   if (!user || user.status !== "active") {

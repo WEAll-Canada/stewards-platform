@@ -13,7 +13,7 @@ interface Props {
   candidates: ConnectCandidate[];
 }
 const { forumId, threadId = null, connected, candidates } = Astro.props;
-const where = threadId ? "this thread" : "this forum";
+const where = threadId ? "this thread" : "this section";
 ---
 {(connected.length > 0 || candidates.length > 0) && (
   <section class="forum-resources" aria-labelledby="forum-resources-h" data-forum-items data-forum-id={forumId} data-thread-id={threadId ?? ""}>

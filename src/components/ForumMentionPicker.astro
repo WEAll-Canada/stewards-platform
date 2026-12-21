@@ -1,0 +1,72 @@
+---
+// "Mention someone" box for forum forms (client revisions 2026-12-21). Put it inside a <form> that
+// also holds a RichTextEditor: picking a person adds "@Name" to the message and remembers their id
+// (sent as `mentions`). Mentioned people always get a bell notice. In a private thread, the warning
+// box shows when someone mentioned can't read it (see src/lib/forum-post-client.ts).
+import type { MentionableSteward } from "../lib/db";
+
+interface Props {
+  stewards: MentionableSteward[];
+  /** Unique per page when there is more than one picker. */
+  listId?: string;
+}
+const { stewards, listId = "forum-mention-people" } = Astro.props;
+---
+<div class="forum-mentions" data-forum-mentions data-people={JSON.stringify(stewards)}>
+  <label class="forum-mentions__pick">
+    Mention someone <span class="meta">(optional)</span>
+    <input type="text" list={listId} data-mention-pick placeholder="Type a name, then pick it" autocomplete="off" />
+  </label>
+  <datalist id={listId}>
+    {stewards.map((s) => <option value={s.name} />)}
+  </datalist>
+  <input type="hidden" data-mention-ids value="[]" />
+  <p class="meta">People you @mention get a notice in their bell.</p>
+  <div class="note forum-mentions__warning" data-mention-warning role="alert" hidden>
+    <p data-mention-warning-text></p>
+    <div class="dir-actions">
+      <button type="button" class="btn btn--quiet" data-mention-remove>Remove the mention</button>
+      <button type="button" class="btn btn--primary" data-mention-confirm>Post anyway</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  document.querySelectorAll<HTMLElement>("[data-forum-mentions]").forEach((box) => {
+    if (box.dataset.ready) return;
+    box.dataset.ready = "1";
+    const people: { id: number; name: string }[] = JSON.parse(box.dataset.people || "[]");
+    const input = box.querySelector<HTMLInputElement>("[data-mention-pick]");
+    const ids = box.querySelector<HTMLInputElement>("[data-mention-ids]");
+    const form = box.closest("form");
+    const pick = () => {
+      if (!input || !ids || !form) return;
+      const person = people.find((p) => p.name.toLowerCase() === input.value.trim().toLowerCase());
+      if (!person) return;
+      const area = form.querySelector<HTMLElement>("[data-rte-area]");
+      if (area) {
+        area.focus();
+        const range = document.createRange();
+        range.selectNodeContents(area);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        document.execCommand("insertText", false, `@${person.name} `);
+        const field = form.querySelector<HTMLInputElement>("[data-rte-value]");
+        if (field) field.value = area.innerHTML;
+      }
+      const list: number[] = JSON.parse(ids.value || "[]");
+      if (!list.includes(person.id)) list.push(person.id);
+      ids.value = JSON.stringify(list);
+      input.value = "";
+    };
+    input?.addEventListener("change", pick);
+    input?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        pick();
+      }
+    });
+  });
+</script>

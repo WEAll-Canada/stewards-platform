@@ -1,6 +1,7 @@
 import "./sample-data";
 import { expect, request as playwrightRequest, test } from "@playwright/test";
-import { onboardingSteps } from "../src/lib/onboarding";
+import { onboardingHidden, onboardingSteps } from "../src/lib/onboarding";
+import { PODS_ENABLED } from "../src/lib/features";
 import { buddyInvite, suggestBuddies, suggestPods, type MatchCandidate } from "../src/lib/matching";
 
 // Roadmap Phase 14 (src/docs/ROADMAP.md): the Dashboard's Getting started checklist (14.1, Q14.3),
@@ -39,7 +40,10 @@ const stepState = (html: string, key: string) =>
 
 test("14.1: checklist steps tick from the profile, visits, pods and circles", () => {
   const none = onboardingSteps({ steps: new Set(), hasPhoto: false, hasBio: true, hasInterests: false, inPod: false, inCircle: false });
-  expect(none.map((s) => s.key)).toEqual(["profile", "settings", "circles", "pod", "guide"]);
+  // "Join a pod" is only a step while Pods are switched on (features.ts).
+  expect(none.map((s) => s.key)).toEqual(
+    PODS_ENABLED ? ["profile", "settings", "circles", "pod", "guide"] : ["profile", "settings", "circles", "guide"],
+  );
   expect(none.every((s) => !s.done)).toBe(true);
   expect(none[0].hint).toContain("a photo and your interests");
 
@@ -54,11 +58,26 @@ test("14.1: checklist steps tick from the profile, visits, pods and circles", ()
   expect(all.every((s) => s.done)).toBe(true);
 });
 
+test("2026-12-21: the checklist hides itself once every step is done or after 4 sign-ins, unless brought back", () => {
+  const facts = { steps: new Set<string>(), hasPhoto: false, hasBio: false, hasInterests: false, inPod: false, inCircle: false };
+  expect(onboardingHidden({ ...facts, loginCount: 1 })).toBe(false);
+  expect(onboardingHidden({ ...facts, loginCount: 3 })).toBe(false);
+  expect(onboardingHidden({ ...facts, loginCount: 4 })).toBe(true);
+  const allDone = { ...facts, steps: new Set(["settings", "guide"]), hasPhoto: true, hasBio: true, hasInterests: true, inPod: true, inCircle: true };
+  expect(onboardingHidden({ ...allDone, loginCount: 1 })).toBe(true);
+  // "Show the checklist again" wins over both; hiding wins over everything.
+  expect(onboardingHidden({ ...allDone, steps: new Set(["settings", "guide", "shown"]), loginCount: 9 })).toBe(false);
+  expect(onboardingHidden({ ...facts, steps: new Set(["hidden", "shown"]), loginCount: 0 })).toBe(true);
+});
+
 test("14.1, Q14.3: a steward's checklist ticks itself off as they go, and they can hide and show it", async ({ request, baseURL }) => {
   const samir = await login(request, "samir@demo.weall.local");
+  // Test accounts sign in many times, which hides the checklist by itself (4+ sign-ins), so bring
+  // it back first; "show" keeps it until hidden again.
+  expect((await post(request, samir, "/api/onboarding", { action: "show" })).status()).toBe(200);
   let dash = await getPage(request, samir, "/stewards/dashboard");
   expect(dash).toContain("data-onboarding");
-  expect(stepState(dash, "pod")).toBe("0");
+  if (PODS_ENABLED) expect(stepState(dash, "pod")).toBe("0");
   expect(stepState(dash, "guide")).toBe("0");
   expect(stepState(dash, "settings")).toBe("0");
 
@@ -66,11 +85,11 @@ test("14.1, Q14.3: a steward's checklist ticks itself off as they go, and they c
   await getPage(request, samir, "/stewards/commons/how-to-join");
   await getPage(request, samir, "/stewards/profile?tab=settings");
   // Joining a pod ticks "Join a pod".
-  expect((await post(request, samir, "/api/pods", { action: "join", podId: 1 })).status()).toBe(200);
+  if (PODS_ENABLED) expect((await post(request, samir, "/api/pods", { action: "join", podId: 1 })).status()).toBe(200);
   dash = await getPage(request, samir, "/stewards/dashboard");
   expect(stepState(dash, "guide")).toBe("1");
   expect(stepState(dash, "settings")).toBe("1");
-  expect(stepState(dash, "pod")).toBe("1");
+  if (PODS_ENABLED) expect(stepState(dash, "pod")).toBe("1");
 
   // Hide it: gone from the Dashboard, with a way back in the Customize tray.
   expect((await post(request, samir, "/api/onboarding", { action: "hide" })).status()).toBe(200);
@@ -83,10 +102,11 @@ test("14.1, Q14.3: a steward's checklist ticks itself off as they go, and they c
   // Hiding is per person: another steward still sees theirs.
   expect((await post(request, samir, "/api/onboarding", { action: "hide" })).status()).toBe(200);
   const leo = await login(request, "leo@demo.weall.local");
+  expect((await post(request, leo, "/api/onboarding", { action: "show" })).status()).toBe(200);
   expect(await getPage(request, leo, "/stewards/dashboard")).toContain("data-onboarding-step");
 
   // Clean up.
-  await post(request, samir, "/api/pods", { action: "leave", podId: 1 });
+  if (PODS_ENABLED) await post(request, samir, "/api/pods", { action: "leave", podId: 1 });
   await post(request, samir, "/api/onboarding", { action: "show" });
   const anon = await playwrightRequest.newContext({ baseURL });
   expect((await anon.post("/api/onboarding", { headers: asVisitor(), data: { action: "hide" } })).status()).toBe(401);
@@ -99,6 +119,8 @@ test("14.1 (Rebecca): the checklist is a timeline showing the next step first, w
     data: { email: "caleb@demo.weall.local", password: "local-admin-pass", turnstileToken: "test-token" },
   });
   expect(res.status()).toBe(200);
+  // Bring the checklist back in case caleb's sign-ins already hid it (it hides after 4).
+  expect((await page.request.post("/api/onboarding", { headers: asVisitor(), data: { action: "show" } })).status()).toBe(200);
   await page.goto("/stewards/dashboard");
   const timeline = page.locator("[data-onboarding-timeline]");
   await expect(timeline).toHaveAttribute("data-expanded", "false");
@@ -107,7 +129,7 @@ test("14.1 (Rebecca): the checklist is a timeline showing the next step first, w
   await expect(timeline.locator(".timeline__node.is-next .timeline__go")).toBeVisible();
   await page.click("[data-timeline-toggle]");
   await expect(timeline).toHaveAttribute("data-expanded", "true");
-  await expect(timeline.locator(".timeline__node:visible")).toHaveCount(5);
+  await expect(timeline.locator(".timeline__node:visible")).toHaveCount(PODS_ENABLED ? 5 : 4);
   // The choice is remembered on reload.
   await page.reload();
   await expect(timeline).toHaveAttribute("data-expanded", "true");
@@ -236,7 +258,8 @@ test("14.3, Q14.4: Connect and the Dashboard panel suggest stewards (not organiz
   expect(connect).toContain('id="meet"');
   expect(connect).toMatch(/data-meet-person="\d+"/);
   expect(connect).toContain("data-buddy-invite");
-  expect(connect).toContain('data-meet-pod="1"');
+  if (PODS_ENABLED) expect(connect).toContain('data-meet-pod="1"');
+  else expect(connect).not.toContain("data-meet-pod");
   expect(connect).not.toContain("Halifax Hub");
   // Rebecca: it sits above the Connect tabs, so every Connect tab shows it.
   for (const path of ["/stewards/directory", "/stewards/network", "/stewards/messages", "/stewards/forums"]) {

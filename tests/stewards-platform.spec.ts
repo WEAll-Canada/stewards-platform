@@ -214,7 +214,9 @@ test("circle leads can edit the circle page and manage members", async ({ reques
   expect(editPage.status()).toBe(200);
   const editHtml = await editPage.text();
   expect(editHtml).toContain("Edit circle page");
-  expect(editHtml).toContain("Welcome note");
+  // 2026-12-21: the old Welcome statement is now a Text / Photo widget named "Welcome", below Circle details.
+  expect(editHtml).toContain("Circle details");
+  expect(editHtml).toContain('data-widget-section="welcome"');
   expect(editHtml).toContain("Members & leads");
 
   const save = await request.post("/api/circles/update", {
@@ -616,8 +618,14 @@ test("dashboard shows What’s new feed and events rail", async ({ request }) =>
   expect(html).toContain("feed-panel");
   expect(html).toContain("events-rail");
   expect(html).toContain("Events");
-  expect(html).toContain("Welcome to the Stewards dashboard feed");
   expect(html).toContain("feed-card");
+  // One combined Updates feed (2026-12-21), newest first. (The sample welcome post is weeks old, so
+  // newer forum posts and new-member cards from other tests can push it off the panel.)
+  const updates = html.slice(html.indexOf('data-panel="updates"'));
+  const panel = updates.slice(0, updates.indexOf("</section>"));
+  const dates = [...panel.matchAll(/class="feed-card__date"[^>]*datetime="([^"]+)"/g)].map((m) => m[1]);
+  expect(dates.length).toBeGreaterThan(0);
+  expect([...dates].sort().reverse()).toEqual(dates);
 });
 
 test("admin can publish a network update for the dashboard feed", async ({ request }) => {

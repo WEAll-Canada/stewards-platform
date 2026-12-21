@@ -1,18 +1,28 @@
 ---
 import PersonName from "../../../../components/PersonName.astro";
-// One forum thread (Roadmap 9.1; Q9.1, Q9.2): the opening message and replies, oldest first, with
-// a reply box. Authors edit their own posts. Moderators (the circle's named roles, admins) hide or
-// unhide posts and the whole thread; hidden posts show as "Hidden by a moderator" to everyone else
-// (the author still sees their own).
+// One forum thread (client revisions 2026-12-21): its posts, oldest first, with a reply box and a
+// "Mention someone" box. Public threads: every steward reads and replies. Private threads: the
+// circle's members and admins only. Each person turns notifications for the thread on or off.
+// The starter and moderators change the title and public/private. Moderators (circle leads in
+// their section, admins everywhere) edit, hide and delete any post, and hide or delete the thread.
+// An old thread (before sections) redirects to the thread its posts were moved into.
 import Base from "../../../../layouts/Base.astro";
 import CommonsIcon from "../../../../components/CommonsIcon.astro";
 import RichTextEditor from "../../../../components/RichTextEditor.astro";
 import StewardAvatar from "../../../../components/StewardAvatar.astro";
 import ForumItems from "../../../../components/ForumItems.astro";
+import ForumMentionPicker from "../../../../components/ForumMentionPicker.astro";
 import { forumItems } from "../../../../lib/forum-items";
 import { currentUser, hasRole } from "../../../../lib/auth";
-import { getCircleRole, getForum, getForumThread, listForumPosts } from "../../../../lib/db";
-import { canSeeHidden, forumAccess } from "../../../../lib/forums";
+import {
+  getCircleRole,
+  getForum,
+  getForumThread,
+  isSubscribedToForumThread,
+  listForumPosts,
+  listMentionableStewards,
+} from "../../../../lib/db";
+import { THREAD_TITLE_MAX, THREAD_VISIBILITY_LABELS, canSeeHidden, threadAccess } from "../../../../lib/forums";
 import { cleanRichText } from "../../../../lib/rich-text";
 import "../../../../styles/commons.css";
 import "../../../../styles/forums.css";
@@ -23,49 +33,76 @@ if (user.status !== "active") return Astro.redirect("/stewards/pending");
 
 const id = Number(Astro.params.id);
 const thread = Number.isInteger(id) && id > 0 ? await getForumThread(id) : null;
+if (thread?.merged_into) return Astro.redirect(`/stewards/forums/thread/${thread.merged_into}`, 301);
 const forum = thread ? await getForum(thread.forum_id) : null;
+const isAdmin = hasRole(user, "admin");
 const circleRole = forum?.circle_id ? await getCircleRole(forum.circle_id, user.id) : null;
-const access = forum ? forumAccess(forum, { id: user.id, isAdmin: hasRole(user, "admin"), circleRole }) : null;
+const access = thread && forum ? threadAccess(thread, forum, { id: user.id, isAdmin, circleRole }) : null;
 if (!thread || !forum || !access?.canView) return new Response("Not found", { status: 404 });
-if (thread.hidden_at && !canSeeHidden(thread.created_by, user.id, access.canModerate)) {
-  return new Response("Not found", { status: 404 });
-}
 
 const posts = await listForumPosts(thread.id);
-const items = await forumItems(forum, thread.id, user, access.canPost);
-const canReply = access.canPost && (!thread.hidden_at || access.canModerate);
+const items = await forumItems(forum, thread.id, user, access.canReply);
+const subscribed = await isSubscribedToForumThread(thread.id, user.id);
+const stewards = access.canReply ? await listMentionableStewards() : [];
+const isAlliance = forum.circle_id === null;
 const when = (iso: string) =>
   new Date(iso).toLocaleString("en-CA", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 ---
 <Base title={`${thread.title} · ${forum.title}`} active="connect" user={user}>
-  <article class="forum-page" data-thread-page data-id={thread.id}>
+  <article class="forum-page" data-thread-page data-id={thread.id} data-forum-id={forum.id}>
     <a class="resource-page__back" href={`/stewards/forums/${forum.id}`}>← {forum.title}</a>
     <div class="forum-page__head">
       <div>
         <h1>{thread.title}</h1>
         <p class="forum-card__meta">
           <span><CommonsIcon name="forum" size={14} /> {forum.title}</span>
-          {forum.circle_name && <a class="forum-card__circle" href={`/stewards/circles/${forum.circle_slug}`}>{forum.circle_name}</a>}
+          <span class:list={["badge", { "badge--pending": thread.visibility === "private" }]} data-thread-visibility={thread.visibility}>
+            {THREAD_VISIBILITY_LABELS[thread.visibility]}
+          </span>
           {thread.hidden_at && <span class="badge badge--pending" data-thread-hidden>Hidden by a moderator</span>}
-          {forum.archived_at && <span class="badge badge--pending">Archived forum</span>}
         </p>
       </div>
-      {access.canModerate && (
-        <div class="dir-actions">
+      <div class="dir-actions">
+        <button type="button" class="btn btn--quiet" data-thread-subscribe={subscribed ? "off" : "on"} aria-pressed={subscribed ? "true" : "false"}>
+          {subscribed ? "Notifications on · turn off" : "Notifications off · turn on"}
+        </button>
+        {access.canEdit && <button type="button" class="btn btn--quiet" data-open-thread-edit>Edit thread</button>}
+        {access.canModerate && (
           <button type="button" class="btn btn--quiet" data-thread-hide={thread.hidden_at ? "unhide_thread" : "hide_thread"}>
             {thread.hidden_at ? "Unhide thread" : "Hide thread"}
           </button>
-        </div>
-      )}
+        )}
+        {access.canModerate && <button type="button" class="btn btn--quiet" data-thread-delete>Delete thread</button>}
+      </div>
     </div>
+
+    {access.canEdit && (
+      <form class="thread-form stack" data-thread-edit-form hidden>
+        <label>Title <input name="title" required maxlength={THREAD_TITLE_MAX} value={thread.title} /></label>
+        {!isAlliance && (
+          <fieldset class="choice-group">
+            <legend>Who can see it</legend>
+            <label class="choice"><input type="radio" name="visibility" value="public" checked={thread.visibility === "public"} /> <span>{THREAD_VISIBILITY_LABELS.public}</span></label>
+            <label class="choice"><input type="radio" name="visibility" value="private" checked={thread.visibility === "private"} /> <span>{THREAD_VISIBILITY_LABELS.private}</span></label>
+          </fieldset>
+        )}
+        <div class="dir-actions">
+          <button type="submit" class="btn btn--primary">Save</button>
+          <button type="button" class="btn btn--quiet" data-cancel-thread-edit>Cancel</button>
+        </div>
+        <p role="status" class="form-error" data-thread-edit-status></p>
+      </form>
+    )}
 
     <ForumItems forumId={forum.id} threadId={thread.id} connected={items.connected} candidates={items.candidates} />
 
+    {posts.length === 0 && <p class="note" data-no-posts>No posts yet. Start the conversation below.</p>}
     <ol class="post-list">
       {posts.map((p, i) => {
         const hidden = !!p.hidden_at;
         const showBody = !hidden || canSeeHidden(p.author_id, user.id, access.canModerate);
         const mine = p.author_id === user.id;
+        const canEditPost = access.canReply && ((mine && !hidden) || access.canModerate);
         return (
           <li class:list={["post", { "post--hidden": hidden, "post--first": i === 0 }]} id={`post-${p.id}`} data-post={p.id}>
             <StewardAvatar name={p.author_name} avatarUrl={p.author_avatar} profileId={p.author_id} />
@@ -81,21 +118,20 @@ const when = (iso: string) =>
               ) : (
                 <p class="meta post__body" data-post-hidden-note>This post was hidden by a moderator.</p>
               )}
-              {(mine && access.canPost && !hidden) || access.canModerate ? (
+              {canEditPost || access.canModerate ? (
                 <p class="post__actions">
-                  {mine && access.canPost && !hidden && (
-                    <button type="button" class="link-btn" data-edit-post={p.id}>Edit</button>
-                  )}
+                  {canEditPost && <button type="button" class="link-btn" data-edit-post={p.id}>Edit</button>}
                   {access.canModerate && (
                     <button type="button" class="link-btn" data-hide-post={p.id} data-action={hidden ? "unhide_post" : "hide_post"}>
                       {hidden ? "Unhide" : "Hide"}
                     </button>
                   )}
+                  {access.canModerate && <button type="button" class="link-btn" data-delete-post={p.id}>Delete</button>}
                 </p>
               ) : null}
-              {mine && access.canPost && !hidden && (
+              {canEditPost && (
                 <form class="post__edit stack" data-edit-form={p.id} hidden>
-                  <RichTextEditor name="html" label="Edit your post" value={p.body_html} />
+                  <RichTextEditor name="html" label={mine ? "Edit your post" : "Edit this post"} value={p.body_html} />
                   <div class="dir-actions">
                     <button type="submit" class="btn btn--primary">Save</button>
                     <button type="button" class="btn btn--quiet" data-cancel-edit>Cancel</button>
@@ -109,21 +145,22 @@ const when = (iso: string) =>
       })}
     </ol>
 
-    {canReply ? (
+    {access.canReply && (
       <form class="reply-form stack" data-reply-form>
         <RichTextEditor name="html" label="Reply" placeholder="Write a reply…" />
+        <ForumMentionPicker stewards={stewards} />
         <div class="dir-actions">
           <button type="submit" class="btn btn--primary">Post reply</button>
         </div>
         <p role="status" class="form-error" data-reply-status></p>
       </form>
-    ) : forum.archived_at ? (
-      <p class="note">This forum is archived, so replies can’t be added.</p>
-    ) : null}
+    )}
   </article>
 </Base>
 
 <script>
+  import { postForum } from "../../../../lib/forum-post-client";
+
   const page = document.querySelector<HTMLElement>("[data-thread-page]");
   const threadId = Number(page?.dataset.id);
   const post = (payload: Record<string, unknown>) =>
@@ -134,14 +171,39 @@ const when = (iso: string) =>
     event.preventDefault();
     const btn = replyForm.querySelector<HTMLButtonElement>("button[type=submit]")!;
     btn.disabled = true;
-    const res = await post({ action: "reply", threadId, html: new FormData(replyForm).get("html") });
-    const result = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      btn.disabled = false;
-      replyForm.querySelector<HTMLElement>("[data-reply-status]")!.textContent = result.error ?? "Couldn’t post your reply. Please try again.";
+    const result = await postForum(replyForm, { action: "reply", threadId, html: new FormData(replyForm).get("html") });
+    btn.disabled = false;
+    if (!result) return;
+    if (!result.ok) {
+      replyForm.querySelector<HTMLElement>("[data-reply-status]")!.textContent = result.data.error ?? "Couldn’t post your reply. Please try again.";
       return;
     }
-    window.location.hash = `post-${result.id}`;
+    window.location.hash = `post-${result.data.id}`;
+    window.location.reload();
+  });
+
+  document.querySelector<HTMLButtonElement>("[data-thread-subscribe]")?.addEventListener("click", async (event) => {
+    const btn = event.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    const res = await post({ action: "subscribe", threadId, on: btn.dataset.threadSubscribe === "on" });
+    if (res.ok) window.location.reload();
+    else btn.disabled = false;
+  });
+
+  const editThread = document.querySelector<HTMLFormElement>("[data-thread-edit-form]");
+  document.querySelector("[data-open-thread-edit]")?.addEventListener("click", () => {
+    if (editThread) editThread.hidden = false;
+  });
+  editThread?.querySelector("[data-cancel-thread-edit]")?.addEventListener("click", () => (editThread.hidden = true));
+  editThread?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(editThread);
+    const res = await post({ action: "update_thread", threadId, title: data.get("title"), visibility: data.get("visibility") ?? undefined });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      editThread.querySelector<HTMLElement>("[data-thread-edit-status]")!.textContent = result.error ?? "Couldn’t save. Please try again.";
+      return;
+    }
     window.location.reload();
   });
 
@@ -179,11 +241,29 @@ const when = (iso: string) =>
       else btn.disabled = false;
     }),
   );
+  document.querySelectorAll<HTMLButtonElement>("[data-delete-post]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("Delete this post? This can’t be undone.")) return;
+      btn.disabled = true;
+      const res = await post({ action: "delete_post", postId: Number(btn.dataset.deletePost) });
+      if (res.ok) window.location.reload();
+      else btn.disabled = false;
+    }),
+  );
   document.querySelector<HTMLButtonElement>("[data-thread-hide]")?.addEventListener("click", async (event) => {
     const btn = event.currentTarget as HTMLButtonElement;
     btn.disabled = true;
     const res = await post({ action: btn.dataset.threadHide, threadId });
     if (res.ok) window.location.reload();
+    else btn.disabled = false;
+  });
+  document.querySelector<HTMLButtonElement>("[data-thread-delete]")?.addEventListener("click", async (event) => {
+    const btn = event.currentTarget as HTMLButtonElement;
+    if (!confirm("Delete this whole thread and all its posts? This can’t be undone.")) return;
+    btn.disabled = true;
+    const res = await post({ action: "delete_thread", threadId });
+    const result = await res.json().catch(() => ({}));
+    if (res.ok) window.location.href = result.href ?? "/stewards/forums";
     else btn.disabled = false;
   });
 </script>

@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 import { currentUser, hasRole } from "../../../lib/auth";
 import { canManageEvent, getEventById, setEventState, updateEvent, userIsCircleMember } from "../../../lib/db";
 import { isEventAudience, isEventSubLabel, isEventType } from "../../../lib/events";
+import { formTimeToUtc, isValidTimeZone } from "../../../lib/timezones";
 
 // Roadmap Phase 5c (Q5.9–Q5.11): edit, pause / resume or cancel / restore an event, for this
 // meeting only or ("all") for every upcoming meeting in its series. Allowed for the event's
@@ -47,8 +48,16 @@ export const POST: APIRoute = async ({ request }) => {
 
   const title = String(body.title ?? "").trim();
   const description = String(body.description ?? "").trim();
-  const startsAt = String(body.startsAt ?? "").trim();
-  const endsAt = String(body.endsAt ?? "").trim() || null;
+  // Time zones (2026-12-21): wall-clock times typed in `timeZone`, stored as UTC. Without a
+  // zone the event keeps its saved one; times ending in "Z" are kept as is.
+  const timeZone = String(body.timeZone ?? "").trim() || (event as { time_zone?: string }).time_zone || "UTC";
+  if (!isValidTimeZone(timeZone)) {
+    return Response.json({ error: "Choose a valid time zone." }, { status: 400 });
+  }
+  const startsAtRaw = String(body.startsAt ?? "").trim();
+  const endsAtRaw = String(body.endsAt ?? "").trim();
+  const startsAt = startsAtRaw ? (formTimeToUtc(startsAtRaw, timeZone) ?? "invalid") : "";
+  const endsAt = endsAtRaw ? (formTimeToUtc(endsAtRaw, timeZone) ?? "invalid") : null;
   const location = String(body.location ?? "").trim();
   const visibility = String(body.visibility ?? "");
   const eventType = event.pod_id ? "loose" : String(body.eventType ?? "");
@@ -86,6 +95,7 @@ export const POST: APIRoute = async ({ request }) => {
     description: description.slice(0, 4000),
     startsAt,
     endsAt,
+    timeZone,
     location: location.slice(0, 200),
     visibility,
     eventType,

@@ -29,9 +29,9 @@ test("Q4.12: every circle page shows its Created date just above Parent circle",
   await page.goto("/stewards/circles/knowledge-building");
   const created = page.locator("[data-circle-created]");
   await expect(created).toContainText("Created:");
-  // It comes right before the "Part of:" line.
+  // It comes right before the "Subcircle of:" line (was "Part of:" before 2026-12-21).
   const next = await created.evaluate((el) => el.nextElementSibling?.textContent ?? "");
-  expect(next).toContain("Part of:");
+  expect(next).toContain("Subcircle of:");
   // Central Circle has no parent but still shows its Created date.
   await page.goto("/stewards/circles/central");
   await expect(page.locator("[data-circle-created]")).toContainText("Created:");
@@ -68,18 +68,18 @@ test("Q4.12: only admins can change the Created date", async ({ page }) => {
   await expect(page.getByText("Set the Created date of Grassroots to 2019-03-15.").first()).toBeVisible();
 });
 
-test("Q4.12: an add-on can be removed with the × beside it in the Edit page's menu", async ({ page }) => {
+test("Q4.12: a widget can be removed with the × beside it in the Edit page's menu", async ({ page }) => {
+  // 2026-12-21: add-ons became widgets; Circle details can't be removed and have no ×.
   await signIn(page, "admin@weallcanada.local");
-  const add = await page.request.post("/api/circles/elements", { data: { slug: SLUG, action: "add", key: "success_measures" } });
+  const add = await page.request.post("/api/circles/elements", { data: { slug: SLUG, action: "add", key: "forum" } });
   expect(add.status()).toBe(200);
   await page.goto(`/stewards/circles/${SLUG}/edit`);
-  const menu = page.getByRole("navigation", { name: "Circle elements" });
-  // Standard elements have no remove button.
-  await expect(menu.getByRole("button", { name: /Remove Purpose\/Aim & Domain/ })).toHaveCount(0);
+  const menu = page.getByRole("navigation", { name: "Circle widgets" });
+  await expect(menu.getByRole("button", { name: /Remove Circle details/ })).toHaveCount(0);
   page.once("dialog", (d) => d.accept());
-  await menu.getByRole("button", { name: "Remove Success measures from the circle page" }).click();
-  await expect(menu.locator('[data-unit="success_measures"]')).toHaveCount(0);
-  await expect(menu.locator("[data-add-element='success_measures']")).toBeVisible();
+  await menu.getByRole("button", { name: "Remove Forum from the circle page" }).click();
+  await expect(menu.locator('[data-unit="forum"]')).toHaveCount(0);
+  await expect(menu.locator("[data-add-element='forum']")).toBeVisible();
   await page.goto(`/stewards/circles/${SLUG}`);
-  await expect(page.locator("#el-success_measures")).toHaveCount(0);
+  await expect(page.locator("#el-forum")).toHaveCount(0);
 });

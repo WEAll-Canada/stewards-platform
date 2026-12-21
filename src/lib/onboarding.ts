@@ -7,8 +7,14 @@ export type OnboardingStepKey = "profile" | "settings" | "circles" | "pod" | "gu
 export const VISIT_STEPS = ["settings", "circles", "guide"] as const;
 export type VisitStep = (typeof VISIT_STEPS)[number];
 
+import { PODS_ENABLED } from "./features";
+
 /** Stored when the steward hides the checklist. */
 export const ONBOARDING_HIDDEN = "hidden";
+/** Stored when the steward brings the checklist back, so it stops hiding itself. */
+export const ONBOARDING_SHOWN = "shown";
+/** After this many sign-ins the checklist hides itself (client request, 2026-12-21). */
+export const ONBOARDING_MAX_LOGINS = 4;
 
 export type OnboardingStep = {
   key: OnboardingStepKey;
@@ -25,6 +31,7 @@ export type OnboardingFactsInput = {
   hasInterests: boolean;
   inPod: boolean;
   inCircle: boolean;
+  loginCount?: number;
 };
 
 export function onboardingSteps(f: OnboardingFactsInput): OnboardingStep[] {
@@ -32,7 +39,7 @@ export function onboardingSteps(f: OnboardingFactsInput): OnboardingStep[] {
   if (!f.hasPhoto) missing.push("a photo");
   if (!f.hasBio) missing.push("a few words about you");
   if (!f.hasInterests) missing.push("your interests");
-  return [
+  const steps: OnboardingStep[] = [
     {
       key: "profile",
       label: "Complete your profile",
@@ -69,10 +76,19 @@ export function onboardingSteps(f: OnboardingFactsInput): OnboardingStep[] {
       done: f.steps.has("guide"),
     },
   ];
+  // Pods are hidden for now, so "Join a pod" isn't a step.
+  return PODS_ENABLED ? steps : steps.filter((s) => s.key !== "pod");
 }
 
-export function onboardingHidden(f: Pick<OnboardingFactsInput, "steps">): boolean {
-  return f.steps.has(ONBOARDING_HIDDEN);
+/**
+ * Hidden when the steward hid it, or (unless they brought it back) once every step is done or
+ * they've signed in ONBOARDING_MAX_LOGINS times.
+ */
+export function onboardingHidden(f: OnboardingFactsInput): boolean {
+  if (f.steps.has(ONBOARDING_HIDDEN)) return true;
+  if (f.steps.has(ONBOARDING_SHOWN)) return false;
+  if ((f.loginCount ?? 0) >= ONBOARDING_MAX_LOGINS) return true;
+  return onboardingSteps(f).every((s) => s.done);
 }
 
 /** "a photo", "a photo and your interests", "a photo, a bio and your interests" */

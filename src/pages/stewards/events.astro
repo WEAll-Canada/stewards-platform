@@ -3,6 +3,9 @@ import PersonName from "../../components/PersonName.astro";
 import Base from "../../layouts/Base.astro";
 import EventItem from "../../components/EventItem.astro";
 import CircleColorSelect from "../../components/CircleColorSelect.astro";
+import LocalTime from "../../components/LocalTime.astro";
+import { PODS_ENABLED } from "../../lib/features";
+import { COMMON_TIME_ZONES } from "../../lib/timezones";
 import { currentUser, hasRole } from "../../lib/auth";
 import { getAvailableCircleColors } from "../../lib/circle-colors";
 import {
@@ -25,7 +28,6 @@ import {
   eventAudienceLabel,
   eventSubLabel,
   eventTypeLabel,
-  formatEventWhen,
   isOngoing,
   isToday,
   isUpcoming,
@@ -114,6 +116,9 @@ for (const e of events) {
     <div>
       <h1>Events</h1>
       <p class="lede">What’s on now, what’s coming, and a month view for planning.</p>
+      <p class="meta" data-viewer-zone-note>
+        Times are shown in your time zone: <strong data-viewer-time-zone>UTC</strong>.
+      </p>
       <p class="subscribe">
         <button class="btn btn--accent" type="button" data-subscribe>Subscribe to my calendar</button>
         <a class="btn btn--quiet" href="/api/events/calendar">Download calendar (.ics)</a>
@@ -123,9 +128,11 @@ for (const e of events) {
     <div class="view-toggle" role="tablist" aria-label="Events view">
       <button type="button" class="view-toggle__btn is-active" data-view="list" aria-selected="true">List</button>
       <button type="button" class="view-toggle__btn" data-view="calendar" aria-selected="false">Calendar</button>
-      <button type="button" class="view-toggle__btn" data-view="pods" aria-selected="false">
-        Pods{pendingPodCount > 0 && <span class="count-badge" data-pending-pods>{pendingPodCount}</span>}
-      </button>
+      {PODS_ENABLED && (
+        <button type="button" class="view-toggle__btn" data-view="pods" aria-selected="false">
+          Pods{pendingPodCount > 0 && <span class="count-badge" data-pending-pods>{pendingPodCount}</span>}
+        </button>
+      )}
     </div>
   </header>
 
@@ -141,17 +148,17 @@ for (const e of events) {
               {eventTypeLabel(e.event_type)}
               {e.sub_label && ` · ${eventSubLabel(e.sub_label)}`}
               {` · ${eventAudienceLabel(e.visibility)}`}
-              {e.circle_name ? ` · ${e.circle_name}` : e.pod_name ? "" : " · No circle"}
-              {e.pod_name && ` · Pod: ${e.pod_name}`}
+              {e.circle_name ? ` · ${e.circle_name}` : e.pod_name && PODS_ENABLED ? "" : " · No circle"}
+              {PODS_ENABLED && e.pod_name && ` · Pod: ${e.pod_name}`}
             </div>
             <div class="meta">
-              {formatEventWhen(e)}
+              <LocalTime iso={e.starts_at} end={e.ends_at} format="range" eventTimeZone={e.time_zone} />
               {e.location && ` · ${e.location}`}
               {" · submitted by "}<PersonName id={e.created_by} name={e.created_by_name} />
             </div>
             {e.repeat_rule && (
               <div class="meta" data-series>
-                Repeats: {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)} ({e.series_count} meetings, approved or declined together)
+                Repeats: {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until, e.time_zone)} ({e.series_count} meetings, approved or declined together)
               </div>
             )}
             {e.description && <p>{e.description}</p>}
@@ -176,12 +183,12 @@ for (const e of events) {
               {e.status === "declined" ? "Declined" : "Waiting for approval"}
             </span>
             <div class="meta">
-              {formatEventWhen(e)} · {eventTypeLabel(e.event_type)}
+              <LocalTime iso={e.starts_at} end={e.ends_at} format="range" eventTimeZone={e.time_zone} /> · {eventTypeLabel(e.event_type)}
               {e.circle_name && ` · ${e.circle_name}`}
             </div>
             {e.repeat_rule && (
               <div class="meta">
-                Repeats: {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)} ({e.series_count} meetings)
+                Repeats: {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until, e.time_zone)} ({e.series_count} meetings)
               </div>
             )}
           </li>
@@ -205,7 +212,7 @@ for (const e of events) {
         {EVENT_TYPES.map((t) => <option value={t.value}>{t.label}</option>)}
       </select>
     </label>
-    {filterPods.length > 0 && (
+    {PODS_ENABLED && filterPods.length > 0 && (
       <label>
         Pod
         <select name="pod">
@@ -272,6 +279,7 @@ for (const e of events) {
           const isCurrent = cell.date === todayKey;
           return (
             <div
+              data-date={cell.date ?? undefined}
               class:list={{
                 "calendar__cell": true,
                 "is-empty": !cell.date,
@@ -284,9 +292,12 @@ for (const e of events) {
                 <div
                   class="calendar__event"
                   title={`${e.title} (${eventTypeLabel(e.event_type)})`}
+                  data-event-id={e.id}
+                  data-start={e.starts_at}
+                  data-end={e.ends_at ?? e.starts_at}
                   data-circle={e.circle_id ?? ""}
                   data-type={e.event_type}
-                  data-pod={e.pod_id ?? ""}
+                  data-pod={PODS_ENABLED ? (e.pod_id ?? "") : ""}
                   data-rsvpd={e.rsvp && e.rsvp !== "cancelled" ? "yes" : "no"}
                 >
                   {e.title}
@@ -300,6 +311,7 @@ for (const e of events) {
   </div>
 
 
+  {PODS_ENABLED && (
   <div data-events-panel="pods" id="pods" hidden>
     <section class="pods-intro">
       <div>
@@ -359,7 +371,7 @@ for (const e of events) {
                       {meetings.map((e) => (
                         <li>
                           <a href={`#event-${e.id}`} data-go-event={e.id}>{e.title}</a>
-                          <span class="meta"> · {formatEventWhen(e)}</span>
+                          <span class="meta"> · <LocalTime iso={e.starts_at} end={e.ends_at} format="range" eventTimeZone={e.time_zone} /></span>
                         </li>
                       ))}
                     </ul>
@@ -422,6 +434,7 @@ for (const e of events) {
       </ul>
     )}
   </div>
+  )}
 
   <dialog id="add-pod-notes-dialog" class="popup">
     <form class="stack" data-add-pod-notes-form>
@@ -512,8 +525,14 @@ for (const e of events) {
           {circles.map((c) => <option value={c.id}>{c.name}</option>)}
         </select>
       </label>
-      <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
-      <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
+      <label>Starts at <input name="startsAt" type="datetime-local" required /></label>
+      <label>Ends at <span class="meta">(optional)</span> <input name="endsAt" type="datetime-local" /></label>
+      <label>
+        Time zone <span class="meta">(the times above are in this zone)</span>
+        <select name="timeZone" data-tz-select required>
+          {COMMON_TIME_ZONES.map((z) => <option value={z}>{z.replace(/_/g, " ")}</option>)}
+        </select>
+      </label>
       <label>Location <input name="location" maxlength="200" /></label>
       <label>Description <textarea name="description" rows="3" maxlength="4000"></textarea></label>
       <p class="meta">People who RSVP’d get a notice if the time or place changes.</p>
@@ -651,11 +670,11 @@ for (const e of events) {
             Circle <span class="meta" data-circle-hint>(optional; required for circle-members-only)</span>
             <select name="circleId">
               <option value="">No circle (whole alliance)</option>
-              {circles.map((c) => <option value={c.id}>{c.name}</option>)}
+              {circles.map((c) => <option value={c.id} data-slug={c.slug}>{c.name}</option>)}
             </select>
           </label>
 
-          {myOpenPods.length > 0 && (
+          {PODS_ENABLED && myOpenPods.length > 0 && (
             <label>
               Pod <span class="meta">(optional; pod meetings are Loose meetings)</span>
               <select name="podId" data-pod-select>
@@ -665,8 +684,15 @@ for (const e of events) {
             </label>
           )}
 
-          <label>Starts at (UTC) <input name="startsAt" type="datetime-local" required /></label>
-          <label>Ends at (UTC, optional) <input name="endsAt" type="datetime-local" /></label>
+          <label>Starts at <input name="startsAt" type="datetime-local" required /></label>
+          <label>Ends at <span class="meta">(optional)</span> <input name="endsAt" type="datetime-local" /></label>
+          <label>
+            Time zone <span class="meta">(the times above are in this zone)</span>
+            <select name="timeZone" data-tz-select required>
+              {COMMON_TIME_ZONES.map((z) => <option value={z}>{z.replace(/_/g, " ")}</option>)}
+            </select>
+          </label>
+          <p class="meta" data-tz-note>Filled in from your browser. Everyone sees the event in their own time zone.</p>
           <div class="repeat-row">
             <label>
               Repeats
@@ -1105,6 +1131,9 @@ for (const e of events) {
 </style>
 
 <script>
+  import { renderLocalTimes, viewerTimeZone } from "../../lib/local-time";
+  import { utcToZonedWallTime } from "../../lib/timezones";
+
   const rsvpStatus = document.querySelector<HTMLParagraphElement>("#rsvp-status")!;
   document.querySelectorAll<HTMLElement>(".event-item[data-id]").forEach((row) => {
     row.querySelectorAll<HTMLButtonElement>(".rsvp-btn").forEach((button) => {
@@ -1145,7 +1174,7 @@ for (const e of events) {
       history.replaceState(null, "", view === "pods" ? "#pods" : location.pathname + location.search);
     });
   });
-  if (location.hash === "#pods") showView("pods");
+  if (location.hash === "#pods" && document.querySelector('[data-events-panel="pods"]')) showView("pods");
 
   const addRoot = document.querySelector<HTMLElement>("[data-add-event]");
   const addToggle = addRoot?.querySelector<HTMLButtonElement>("[data-add-toggle]");
@@ -1158,10 +1187,35 @@ for (const e of events) {
     addToggle.textContent = open ? "Hide add form" : "+ Add an event";
   });
 
-  const toIso = (localValue: string) => {
-    if (!localValue) return "";
-    return `${localValue}:00Z`;
+  // Time zones (2026-12-21): the form sends the wall-clock time typed ("2026-12-21T14:00") with
+  // the chosen zone; the server turns it into UTC. The zone picker starts at the browser's zone.
+  const toIso = (localValue: string) => localValue || "";
+  const browserZone = viewerTimeZone();
+  const zoneLabel = (zone: string) => {
+    let abbr = "";
+    try {
+      abbr =
+        new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" })
+          .formatToParts(new Date())
+          .find((p) => p.type === "timeZoneName")?.value ?? "";
+    } catch {
+      abbr = "";
+    }
+    const name = zone.replace(/_/g, " ");
+    return abbr && abbr !== zone ? `${name} (${abbr})` : name;
   };
+  const allZones = (() => {
+    const list = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone");
+    return list && list.length ? list : [];
+  })();
+  const fillZones = (select: HTMLSelectElement, chosen: string) => {
+    const zones = new Set<string>(["UTC", ...allZones, ...[...select.options].map((o) => o.value)]);
+    zones.add(chosen);
+    const sorted = [...zones].sort((a, b) => (a === "UTC" ? -1 : b === "UTC" ? 1 : a.localeCompare(b)));
+    select.replaceChildren(...sorted.map((z) => new Option(zoneLabel(z), z, false, z === chosen)));
+    select.value = chosen;
+  };
+  document.querySelectorAll<HTMLSelectElement>("[data-tz-select]").forEach((select) => fillZones(select, browserZone));
 
   const form = document.querySelector<HTMLFormElement>("#event-form");
   const eventStatus = document.querySelector<HTMLParagraphElement>("#event-status");
@@ -1177,6 +1231,7 @@ for (const e of events) {
         title: fields.get("title"),
         startsAt: toIso(String(fields.get("startsAt") ?? "")),
         endsAt: toIso(String(fields.get("endsAt") ?? "")) || null,
+        timeZone: fields.get("timeZone") || browserZone,
         location: fields.get("location"),
         description: fields.get("description"),
         visibility: fields.get("visibility"),
@@ -1434,7 +1489,8 @@ for (const e of events) {
   const actionDialog = document.querySelector<HTMLDialogElement>("#event-action-dialog");
   const actionForm = document.querySelector<HTMLFormElement>("#event-action-form");
   const actionStatus = document.querySelector<HTMLParagraphElement>("#event-action-status");
-  const toLocal = (iso: string | null) => (iso ? iso.slice(0, 16) : "");
+  // An event's saved UTC times, shown in its saved zone for editing.
+  const toLocal = (iso: string | null, zone = "UTC") => (iso ? utcToZonedWallTime(iso, zone) : "");
   const ACTION_TEXT: Record<string, { title: string; text: string; confirm: string }> = {
     pause: {
       title: "Pause this event?",
@@ -1477,8 +1533,11 @@ for (const e of events) {
           el("title").value = data.title ?? "";
           el("location").value = data.location ?? "";
           (editForm.elements.namedItem("description") as HTMLTextAreaElement).value = data.description ?? "";
-          el("startsAt").value = toLocal(data.startsAt);
-          el("endsAt").value = toLocal(data.endsAt);
+          const zone = data.timeZone || "UTC";
+          el("startsAt").value = toLocal(data.startsAt, zone);
+          el("endsAt").value = toLocal(data.endsAt, zone);
+          const zoneSelect = editForm.elements.namedItem("timeZone") as HTMLSelectElement | null;
+          if (zoneSelect) fillZones(zoneSelect, zone);
           (editForm.elements.namedItem("subLabel") as HTMLSelectElement).value = data.subLabel ?? "";
           const circle = editForm.elements.namedItem("circleId") as HTMLSelectElement;
           if (data.circleId && ![...circle.options].some((o) => o.value === String(data.circleId))) {
@@ -1522,6 +1581,7 @@ for (const e of events) {
       title: f.get("title"),
       startsAt: toIso(String(f.get("startsAt") ?? "")),
       endsAt: toIso(String(f.get("endsAt") ?? "")) || null,
+      timeZone: f.get("timeZone") || "UTC",
       location: f.get("location"),
       description: f.get("description"),
       visibility: f.get("visibility"),
@@ -1601,6 +1661,55 @@ for (const e of events) {
       void loadFeed(true);
     }
   });
+
+  // Time zones (2026-12-21): put calendar events on the days they fall on in the viewer's zone
+  // (the server placed them by UTC day), and mark today in the viewer's zone.
+  const localDayKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const calendarCells = [...document.querySelectorAll<HTMLElement>(".calendar__cell[data-date]")];
+  if (calendarCells.length > 0) {
+    const byDate = new Map(calendarCells.map((c) => [c.dataset.date ?? "", c]));
+    const originals = new Map<string, HTMLElement>();
+    document.querySelectorAll<HTMLElement>(".calendar__event[data-event-id]").forEach((el) => {
+      if (!originals.has(el.dataset.eventId ?? "")) originals.set(el.dataset.eventId ?? "", el);
+      el.remove();
+    });
+    for (const el of originals.values()) {
+      const start = new Date(el.dataset.start ?? "");
+      const end = new Date(el.dataset.end || el.dataset.start || "");
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) continue;
+      const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+      const lastKey = localDayKey(end);
+      for (let i = 0; i < 62; i++) {
+        const key = localDayKey(cursor);
+        byDate.get(key)?.append(el.cloneNode(true));
+        if (key >= lastKey) break;
+        cursor.setDate(cursor.getDate() + 1);
+      }
+    }
+    const todayLocal = localDayKey(new Date());
+    calendarCells.forEach((c) => {
+      c.classList.toggle("has-events", c.querySelector(".calendar__event") !== null);
+      c.classList.toggle("is-today", c.dataset.date === todayLocal);
+    });
+  }
+
+  // Links like /stewards/events?new=1&circle=<circle-slug> (e.g. "Add meeting/event" on a circle
+  // page) open the add form with that circle chosen.
+  const params = new URLSearchParams(location.search);
+  if (params.get("new") === "1" && addRoot && addPanel) {
+    if (addPanel.hidden) addToggle?.click();
+    const slug = params.get("circle") ?? "";
+    const circleChoice = form?.querySelector<HTMLSelectElement>('select[name="circleId"]');
+    const option = circleChoice ? [...circleChoice.options].find((o) => o.dataset.slug === slug) : undefined;
+    if (circleChoice && option) {
+      circleChoice.value = option.value;
+      circleChoice.dispatchEvent(new Event("change"));
+    }
+    addRoot.scrollIntoView({ block: "start" });
+    form?.querySelector<HTMLInputElement>('input[name="title"]')?.focus({ preventScroll: true });
+  }
+  renderLocalTimes(document);
 </script>
 
 <script>

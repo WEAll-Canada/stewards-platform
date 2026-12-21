@@ -8,7 +8,7 @@ import {
 
 // Roadmap Phase 10 (src/docs/ROADMAP.md): dashboard panels that each steward can move, hide and
 // make narrow or wide (10.1, Q10.2), the Assigned items panel (10.2, Q10.3) and the default set
-// (Q10.1: Assigned items, Alliance updates, Upcoming events).
+// (Q10.1: Assigned items, Updates (was Alliance updates), Upcoming events).
 //
 // Sample data: Iris (115) has a saved layout (seed/0036_dashboard_layouts.sql). Knowledge Building
 // (circle 2): Noah (103) is Leader, Diego (113) a plain member. Sage (114) is used for layout
@@ -38,7 +38,7 @@ const panelsOn = (html: string) => [...html.matchAll(/<section[^>]*data-panel="(
 
 test("10.1: layouts are cleaned up: unknown panels dropped, missing ones added hidden, bad sizes fixed", () => {
   const def = defaultDashboardLayout();
-  expect(def.filter((p) => !p.hidden).map((p) => p.key)).toEqual(["assigned", "alliance", "events"]);
+  expect(def.filter((p) => !p.hidden).map((p) => p.key)).toEqual(["assigned", "updates", "events"]);
   expect(def).toHaveLength(DASHBOARD_PANELS.length);
 
   const cleaned = normalizeDashboardLayout([
@@ -56,10 +56,10 @@ test("10.1: layouts are cleaned up: unknown panels dropped, missing ones added h
   expect(normalizeDashboardLayout("not json")).toEqual(def);
 });
 
-test("Q10.1: a steward with no saved layout sees Assigned items, Alliance updates and Upcoming events", async ({ request }) => {
+test("Q10.1: a steward with no saved layout sees Assigned items, Updates and Upcoming events", async ({ request }) => {
   const theo = await login(request, "theo@demo.weall.local");
   const dash = await getPage(request, theo, "/stewards/dashboard");
-  expect(panelsOn(dash)).toEqual(["assigned", "alliance", "events"]);
+  expect(panelsOn(dash)).toEqual(["assigned", "updates", "events"]);
   expect(dash).toContain("Customize dashboard");
   // Iris's saved layout (seed) is used for her.
   const iris = await login(request, "iris@demo.weall.local");
@@ -92,15 +92,15 @@ test("10.1/Q10.2: a steward moves, resizes, hides and adds panels; it saves for 
   expect(dash).toMatch(/class="[^"]*dpanel--wide[^"]*"[^>]*data-panel="events"/);
   expect(dash).toContain("All forums");
   // The hidden panel is offered in "Add a panel".
-  expect(dash).toMatch(/data-tray-item="alliance"(?! hidden)/);
+  expect(dash).toMatch(/data-tray-item="updates"(?! hidden)/);
 
   // Someone else's dashboard is untouched.
   const theo = await login(request, "theo@demo.weall.local");
-  expect(panelsOn(await getPage(request, theo, "/stewards/dashboard"))).toEqual(["assigned", "alliance", "events"]);
+  expect(panelsOn(await getPage(request, theo, "/stewards/dashboard"))).toEqual(["assigned", "updates", "events"]);
 
   // Reset.
   expect((await post(request, sage, "/api/dashboard-layout", { reset: true })).status()).toBe(200);
-  expect(panelsOn(await getPage(request, sage, "/stewards/dashboard"))).toEqual(["assigned", "alliance", "events"]);
+  expect(panelsOn(await getPage(request, sage, "/stewards/dashboard"))).toEqual(["assigned", "updates", "events"]);
 });
 
 test("10.2: a poll waits in Assigned items (and the Polls panel) until it's answered", async ({ request }) => {
@@ -167,13 +167,13 @@ test("Q10.2 fix: two narrow panels sit side by side on a medium-width screen, an
   expect(res.status()).toBe(200);
   await page.setViewportSize({ width: 780, height: 900 });
   await page.goto("/stewards/dashboard");
-  const alliance = (await page.locator('[data-panel="alliance"]').boundingBox())!;
+  const alliance = (await page.locator('[data-panel="updates"]').boundingBox())!;
   const events = (await page.locator('[data-panel="events"]').boundingBox())!;
   expect(Math.abs(alliance.y - events.y)).toBeLessThan(2);
   expect(events.x).toBeGreaterThan(alliance.x + alliance.width - 1);
 
   await page.setViewportSize({ width: 390, height: 900 });
-  const allianceP = (await page.locator('[data-panel="alliance"]').boundingBox())!;
+  const allianceP = (await page.locator('[data-panel="updates"]').boundingBox())!;
   const eventsP = (await page.locator('[data-panel="events"]').boundingBox())!;
   expect(eventsP.y).toBeGreaterThan(allianceP.y + allianceP.height - 1);
 });

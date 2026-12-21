@@ -6,6 +6,7 @@
 import PersonName from "./PersonName.astro";
 import { getProfileBundle, listBuddyCandidates, listPodsForUser } from "../lib/db";
 import { buddyInvite, splitInterests, suggestBuddies, suggestPods } from "../lib/matching";
+import { PODS_ENABLED } from "../lib/features";
 
 interface Props {
   viewer: { id: number; isAdmin: boolean };
@@ -26,12 +27,13 @@ const people = interests.length
     )
   : [];
 const today = new Date().toISOString().slice(0, 10);
-const pods = interests.length ? suggestPods(await listPodsForUser(viewer), interests, today) : [];
+// Pods are hidden for now (features.ts): no pod suggestions.
+const pods = PODS_ENABLED && interests.length ? suggestPods(await listPodsForUser(viewer), interests, today) : [];
 ---
 <div class:list={["meet", `meet--${layout}`]} data-meet>
   {interests.length === 0 ? (
     <p class="meet__empty" data-meet-no-interests>
-      Add your interests to <a href="/stewards/profile">your profile</a> and we’ll suggest stewards and pods
+      Add your interests to <a href="/stewards/profile">your profile</a> and we’ll suggest stewards{PODS_ENABLED ? " and pods" : ""}
       that share them.
     </p>
   ) : (
@@ -60,8 +62,8 @@ const pods = interests.length ? suggestPods(await listPodsForUser(viewer), inter
           ))}
         </ul>
       )}
-      <h3 class="meet__sub">Pods for your interests</h3>
-      {pods.length === 0 ? (
+      {PODS_ENABLED && <h3 class="meet__sub">Pods for your interests</h3>}
+      {!PODS_ENABLED ? null : pods.length === 0 ? (
         <p class="meet__empty">No open pods match your interests yet. <a href="/stewards/events#pods">See all pods</a> or start one.</p>
       ) : (
         <ul class="meet__pods">

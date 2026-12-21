@@ -8,7 +8,7 @@ import StewardLeadPicker from "../../components/StewardLeadPicker.astro";
 import { resolveAvatarSrc } from "../../lib/avatars";
 import { currentUser, hasRole } from "../../lib/auth";
 import { getAvailableCircleColors, getCircleColor } from "../../lib/circle-colors";
-import { formatEventWhen } from "../../lib/events";
+import LocalTime from "../../components/LocalTime.astro";
 import { profilePopupData, profilePopupJson, roleText } from "../../lib/profile-popup";
 import {
   getCircleMapGraph,
@@ -150,7 +150,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <WeAllCircle variant={c.color_token} size={32} animate={false} dormant={c.status === "dormant"} />
           <div>
             <strong><a href={`/stewards/circles/${c.slug}`}>{c.name}</a></strong>
-            {c.status === "dormant" && <span class="meta"> · dormant</span>}
+            {c.status === "dormant" && <span class="meta"> · inactive</span>}
             {waitingForApproval.has(c.id) && (
               <span class="waiting-tag" title="Its Purpose/Aim and Domain are waiting for the parent circle’s approval">Waiting for approval</span>
             )}
@@ -205,16 +205,15 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           </p>
         ) : c.pending_request ? (
           <p class="note">Join request pending.</p>
-        ) : c.status === "active" ? (
-          <button class="btn btn--accent how-to-join-btn" type="button">How to join</button>
         ) : (
-          <p class="note">Not open while dormant.</p>
+          // The circle's own How to join text says whether it's taking new members (2026-12-21).
+          <button class="btn btn--accent how-to-join-btn" type="button">How to join</button>
         )}
         {nextOpenEvents.get(c.id) && (
           <p class="next-meeting">
             <span class="next-meeting__label">Next open meeting:</span>{" "}
             <a href={`/stewards/events#event-${nextOpenEvents.get(c.id)!.id}`}>
-              {formatEventWhen(nextOpenEvents.get(c.id)!)} · {nextOpenEvents.get(c.id)!.title}
+              <LocalTime iso={nextOpenEvents.get(c.id)!.starts_at} /> · {nextOpenEvents.get(c.id)!.title}
             </a>
           </p>
         )}
@@ -246,7 +245,7 @@ const safePayload = payload.replaceAll("<", "\\u003c");
           <select name="parentId">
             <option value="">Central Circle (default)</option>
             {circles.filter((c) => c.slug !== "central").map((c) => (
-              <option value={c.id}>{c.name}{c.status === "dormant" ? " (dormant)" : ""}</option>
+              <option value={c.id}>{c.name}{c.status === "dormant" ? " (inactive)" : ""}</option>
             ))}
           </select>
           <span class="dialog-hint">The circle this one is part of. Its named roles approve the new circle’s Purpose/Aim and Domain.</span>

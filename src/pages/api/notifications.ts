@@ -1,6 +1,16 @@
 import type { APIRoute } from "astro";
 import { currentUser } from "../../lib/auth";
-import { markNotificationsRead } from "../../lib/db";
+import { listMyNotifications, markNotificationsRead } from "../../lib/db";
+
+// Your own notices, newest first (the bell shows only the 8 newest). Optional ?q= filters by text.
+export const GET: APIRoute = async ({ request, url }) => {
+  const user = await currentUser(request);
+  if (!user || user.status !== "active") {
+    return Response.json({ error: "Sign in required." }, { status: 401 });
+  }
+  const q = (url.searchParams.get("q") ?? "").slice(0, 200);
+  return Response.json({ notifications: await listMyNotifications(user.id, q) });
+};
 
 // Roadmap 5.10: mark one notification ({ id }) or all of them ({ all: true }) as read.
 export const POST: APIRoute = async ({ request }) => {

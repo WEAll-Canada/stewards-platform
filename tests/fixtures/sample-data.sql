@@ -1178,27 +1178,28 @@ INSERT OR IGNORE INTO agenda_items
    106, date('now', '-1 days') || 'T16:00:00Z', date('now', '-1 days') || 'T16:00:00Z');
 
 -- ---- from 0034_forums.sql ----
--- Roadmap Phase 9a sample data: forums (9.1), a Commons item connected to a forum (9.2) and
--- outside group chat links (9.6).
---   Forum 1: whole alliance (all stewards), made by the admin (1). Thread 1 has replies from Alex (3)
---     and Amara (104). The Reading & Media Library (1001) is connected to it.
---   Forum 2: Knowledge Building, circle members only, made by Noah (103, Leader). Thread 2 has a
---     reply from Maya (100) and one from Leo (105) that Noah hid as moderator. Jonas (109) isn't in
---     the circle, so he can't open it.
---   Forum 3: Policy, shared with all stewards, made by Rina (106, Leader and Delegate). Thread 3, no replies yet.
---   Chat links: Knowledge Building's circle has a Signal group; forum 2 has a WhatsApp group.
-INSERT OR IGNORE INTO forums (id, circle_id, title, description, visibility, created_by, created_at, updated_at) VALUES
-  (1, NULL, 'Alliance commons', 'Open conversation for every steward: introductions, questions and ideas that don’t belong to one circle.',
-   'stewards', 1, date('now', '-10 days') || 'T15:00:00Z', date('now', '-10 days') || 'T15:00:00Z'),
-  (2, 2, 'Spring learning series', 'Planning the spring learning series: speakers, readings and dates.',
-   'circle', 103, date('now', '-6 days') || 'T15:00:00Z', date('now', '-6 days') || 'T15:00:00Z'),
-  (3, 3, 'Federal budget consultation', 'Gathering ideas for a joint submission. Every steward is welcome to add sources.',
-   'stewards', 106, date('now', '-3 days') || 'T15:00:00Z', date('now', '-3 days') || 'T15:00:00Z');
+-- Roadmap Phase 9a sample data, in the forum-section model (migration 0055, client revisions
+-- 2026-12-21: one section per circle plus Alliance-wide; threads are public or private):
+--   Section 1: Alliance-wide. Thread 1 (public) has replies from Alex (3) and Amara (104). The
+--     Reading & Media Library (1001) is connected to the section.
+--   Section 2: Knowledge Building. Thread 2 (private, circle members only) has a reply from Maya
+--     (100) and one from Leo (105) that Noah (103, Leader) hid as moderator. Jonas (109) isn't in
+--     the circle, so he can open the section but not thread 2.
+--   Section 3: Policy. Thread 3 (public), started by Rina (106, Leader and Delegate), no replies yet.
+--   Starter threads ("General", "Circle chat") are added by the site the first time a section is opened.
+--   Chat links: Knowledge Building's circle has a Signal group; section 2 has a WhatsApp group.
+INSERT OR IGNORE INTO forums (id, circle_id, title, description, visibility, created_by, created_at, updated_at, is_section) VALUES
+  (1, NULL, 'Alliance-wide', 'Open conversation for every steward: introductions, questions and ideas that don’t belong to one circle.',
+   'stewards', 1, date('now', '-10 days') || 'T15:00:00Z', date('now', '-10 days') || 'T15:00:00Z', 1),
+  (2, 2, 'Knowledge Building', 'Planning the spring learning series: speakers, readings and dates.',
+   'stewards', 103, date('now', '-6 days') || 'T15:00:00Z', date('now', '-6 days') || 'T15:00:00Z', 1),
+  (3, 3, 'Policy', 'Gathering ideas for a joint submission. Every steward is welcome to add sources.',
+   'stewards', 106, date('now', '-3 days') || 'T15:00:00Z', date('now', '-3 days') || 'T15:00:00Z', 1);
 
-INSERT OR IGNORE INTO forum_threads (id, forum_id, title, created_by, created_at, last_post_at) VALUES
-  (1, 1, 'Welcome! Introduce yourself here', 1, date('now', '-10 days') || 'T15:05:00Z', date('now', '-2 days') || 'T09:30:00Z'),
-  (2, 2, 'Reading list for March', 103, date('now', '-5 days') || 'T10:00:00Z', date('now', '-1 days') || 'T16:00:00Z'),
-  (3, 3, 'Sources on wellbeing budgets in other countries', 106, date('now', '-3 days') || 'T15:10:00Z', date('now', '-3 days') || 'T15:10:00Z');
+INSERT OR IGNORE INTO forum_threads (id, forum_id, title, created_by, created_at, last_post_at, visibility) VALUES
+  (1, 1, 'Welcome! Introduce yourself here', 1, date('now', '-10 days') || 'T15:05:00Z', date('now', '-2 days') || 'T09:30:00Z', 'public'),
+  (2, 2, 'Reading list for March', 103, date('now', '-5 days') || 'T10:00:00Z', date('now', '-1 days') || 'T16:00:00Z', 'private'),
+  (3, 3, 'Sources on wellbeing budgets in other countries', 106, date('now', '-3 days') || 'T15:10:00Z', date('now', '-3 days') || 'T15:10:00Z', 'public');
 
 INSERT OR IGNORE INTO forum_posts (id, thread_id, author_id, body_html, created_at, hidden_at, hidden_by) VALUES
   (1, 1, 1, '<p>This is a space for the whole alliance. Say hello, share what you’re working on, and tell us what brought you to WEAll Canada.</p>',
@@ -1224,7 +1225,7 @@ INSERT OR IGNORE INTO chat_links (id, circle_id, forum_id, label, url, created_b
   (1, 2, NULL, 'Knowledge Building chat', 'https://signal.group/#example-knowledge-building', 103),
   (2, NULL, 2, 'Learning series organizers', 'https://chat.whatsapp.com/example-learning-series', 103);
 
--- Knowledge Building already shows the Forum section (seed 0024); Policy gets it with its forum.
+-- Knowledge Building already shows the Forum section (seed 0024); Policy shows it too.
 INSERT OR IGNORE INTO circle_elements (circle_id, element_key) VALUES (3, 'forum');
 
 -- ---- from 0035_notification_settings.sql ----

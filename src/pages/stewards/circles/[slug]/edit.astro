@@ -1,23 +1,36 @@
 ---
+// Edit a circle page (client revisions 2026-12-21). "Circle details" (can't be removed) come first:
+// name, one-line purpose statement, colour mark, How to join, Created date, Subcircle of, Status and
+// About this circle with its two approval boxes. Then Members & roles, then the widgets in page
+// order. The side menu lists the widgets: drag them to reorder, × to remove, and add more from
+// "Add a widget" (Text / Photo widgets are named when they're added; Polls is coming soon).
+// Who: members who hold a role in this circle, and site admins.
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
 import CircleRolesManager from "../../../../components/CircleRolesManager.astro";
 import RichTextEditor from "../../../../components/RichTextEditor.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
-import { FIXED_ELEMENTS, OPTIONAL_ELEMENTS, formatElementDate, orderedUnits } from "../../../../lib/circle-elements";
+import {
+  HOW_TO_JOIN_SAMPLE,
+  TEXT_WIDGET_NAME_MAX,
+  WIDGETS,
+  aboutDraftLabel,
+  formatElementDate,
+  orderedWidgets,
+  textWidgetHtml,
+} from "../../../../lib/circle-elements";
 import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
 import { circleTemplates } from "../../../../lib/meeting-notes";
 import {
-  getAimsDomain,
   getCircleBySlug,
-  getCoreResource,
   listMeetingTemplates,
   listCircleElements,
   getCircleFamily,
   listActiveStewardsSimple,
   listAllCirclesSimple,
   listCircleMembers,
+  listRemovedCircleElementKeys,
   listUsedCircleColorTokens,
 } from "../../../../lib/db";
 
@@ -29,41 +42,37 @@ const slug = Astro.params.slug ?? "";
 const circle = await getCircleBySlug(slug, user.id);
 if (!circle) return Astro.redirect("/stewards/circles");
 
-const canEdit = circle.membership === "lead" || hasRole(user, "admin");
+const isAdmin = hasRole(user, "admin");
+const canEdit = circle.membership === "lead" || isAdmin;
 if (!canEdit) return Astro.redirect(`/stewards/circles/${slug}`);
 
-const isAdmin = hasRole(user, "admin");
 const allMembers = await listCircleMembers(circle.id);
 const stewards = await listActiveStewardsSimple();
 const family = await getCircleFamily(circle.id);
-const parentOptions = isAdmin
-  ? (await listAllCirclesSimple()).filter((c) => c.id !== circle.id)
-  : [];
 const isCentral = circle.slug === "central";
+const parentOptions = isCentral ? [] : (await listAllCirclesSimple()).filter((c) => c.id !== circle.id);
+const currentParentId = family.parent?.id ?? null;
+const parentName = isCentral ? null : family.parent?.name ?? "Central Circle";
+const aboutDraft = aboutDraftLabel({
+  circleName: circle.name,
+  parentName,
+  approvedByCircle: !!circle.about_approved_circle,
+  approvedByParent: !!circle.about_approved_parent,
+});
 
-// Sociocratic elements side menu (Roadmap 4.1, Q4.7): one list in page order. Each entry links to
-// its part of this page and can be moved; add-ons can sit beside the one above. Elements not yet
-// added sit in "Add an element".
+// Widgets: one list in page order; widgets not on the page sit in "Add a widget".
 const elements = await listCircleElements(circle.id);
-const added = OPTIONAL_ELEMENTS.filter((e) => elements.has(e.key));
-const notAdded = OPTIONAL_ELEMENTS.filter((e) => !elements.has(e.key));
-const units = orderedUnits(elements);
-const aimsDomain = await getAimsDomain(circle.id);
-const tor = await getCoreResource(circle.id, "tor_decisions");
+const widgets = orderedWidgets(elements, await listRemovedCircleElementKeys(circle.id));
+const onPage = new Set(widgets.map((w) => w.key));
+const addable = WIDGETS.filter((w) => w.type === "text" || w.comingSoon || !onPage.has(w.type));
 const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
 const templatesHref = `/stewards/commons/templates/${circle.slug}`;
-const unitAnchor = (key: string) =>
-  ({
-    aims_domain: "std-aims-domain",
-    meetings: "std-meetings",
-    agenda_decisions: "std-agenda-decisions",
-    resources: "std-resources",
-  })[key] ?? `el-${key}`;
-const fixedAnchor: Record<string, string> = { created: "created", parent: "parent", members: "members", how_to_join: "std-how-to-join" };
 const circleUrl = `/stewards/circles/${circle.slug}`;
 const variant = normalizeCircleColorToken(circle.color_token);
 const usedColors = await listUsedCircleColorTokens(circle.id);
 const availableColors = getAvailableCircleColors(usedColors, circle.color_token);
+const widgetAnchor = (key: string) => `el-${key}`;
+const today = new Date().toISOString().slice(0, 10);
 ---
 <Base title={`Edit ${circle.name}`} active="circles" user={user}>
   <p class="crumb">
@@ -77,16 +86,19 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     <div>
       <h1>Edit circle page</h1>
       <p class="lede">
-        Every circle has the standard elements (🔒). Add any other sociocratic elements that help define
-        this circle from the menu.
+        Circle details are on every circle page, above the widgets. Add, remove and drag widgets into the order you want from the menu.
       </p>
     </div>
   </header>
 
   <div class="edit-layout">
-    <nav class="element-menu" aria-label="Circle elements" data-element-menu>
+    <nav class="element-menu" aria-label="Circle widgets" data-element-menu>
+      <ul class="element-menu__list element-menu__fixed">
+        <li><a href="#details" data-element-link="details">Circle details</a></li>
+        <li><a href="#members" data-element-link="members">Members &amp; roles</a></li>
+      </ul>
       <div class="menu-head">
-        <h2>Circle elements</h2>
+        <h2>Widgets</h2>
         <button
           type="button"
           class="mode-toggle"
@@ -100,129 +112,164 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
         </button>
       </div>
       <p class="menu-help menu-help--drag">
-        In page order. Drag <span aria-hidden="true">⠿</span> to move an element. Drop an add-on on the right half of
-        another add-on to put them side by side. Use × to remove an add-on you no longer need.
+        In page order, below Circle details. Drag <span aria-hidden="true">⠿</span> to move a widget. Drop a widget on the right half of
+        another to put them side by side. Use × to remove a widget.
       </p>
       <p class="menu-help menu-help--keys">
-        In page order. Use the arrow buttons to move an element; tick “Beside” to put an add-on next to the one above. Use × to remove an add-on you no longer need.
+        In page order. Use the arrow buttons to move a widget; tick “Beside” to put it next to the one above. Use × to remove a widget.
       </p>
       <ol class="element-menu__list element-order" data-element-order>
-        {units.map((u, i) => (
-          <li class="order-item" data-unit={u.key} data-can-beside={u.canSitBeside ? "1" : "0"} data-label={u.label}>
+        {widgets.map((u, i) => (
+          <li class="order-item" data-unit={u.key} data-widget-type={u.type} data-can-beside="1" data-label={u.label}>
             <div class="order-row">
               <span class="drag-handle" data-drag-handle aria-hidden="true" title="Drag to move">⠿</span>
-              <a href={`#${unitAnchor(u.key)}`} data-element-link={u.key}>
-                {u.locked && <span aria-hidden="true" class="lock">🔒</span>}
-                {u.label}
-                {u.locked && <span class="visually-hidden">(standard, can’t be removed)</span>}
-              </a>
-              {!u.locked && (
-                <button
-                  type="button"
-                  class="menu-remove"
-                  data-remove-element={u.key}
-                  data-label={u.label}
-                  aria-label={`Remove ${u.label} from the circle page`}
-                  title="Remove from the circle page"
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              )}
+              <a href={`#${widgetAnchor(u.key)}`} data-element-link={u.key}>{u.label}</a>
+              <button
+                type="button"
+                class="menu-remove"
+                data-remove-element={u.key}
+                data-label={u.label}
+                aria-label={`Remove ${u.label} from the circle page`}
+                title="Remove from the circle page"
+              >
+                <span aria-hidden="true">×</span>
+              </button>
             </div>
             <span class="order-controls">
               <button type="button" class="order-btn" data-move="up" aria-label={`Move ${u.label} up`} title="Move up">↑</button>
               <button type="button" class="order-btn" data-move="down" aria-label={`Move ${u.label} down`} title="Move down">↓</button>
-              {u.canSitBeside && (
-                <label class="beside-toggle" title="Show beside the element above instead of below it">
-                  <input type="checkbox" data-beside checked={u.beside} disabled={i === 0} />
-                  Beside
-                </label>
-              )}
+              <label class="beside-toggle" title="Show beside the widget above instead of below it">
+                <input type="checkbox" data-beside checked={u.beside} disabled={i === 0} />
+                Beside
+              </label>
             </span>
           </li>
         ))}
       </ol>
+      {widgets.length === 0 && <p class="meta">No widgets yet. Add one below.</p>}
       <p class="form-status" data-order-status role="status"></p>
-      <h3>Always in place</h3>
-      <ul class="element-menu__list">
-        {FIXED_ELEMENTS.map((f) => (
+      <h3>Add a widget</h3>
+      <ul class="element-menu__list element-menu__add" data-add-widgets>
+        {addable.map((w) => (
           <li>
-            <a href={`#${fixedAnchor[f.key]}`} data-element-link={f.key}>
-              <span aria-hidden="true" class="lock">🔒</span>
-              {f.label}
-              <span class="fixed-where">{f.where}</span>
-            </a>
+            <button
+              type="button"
+              class="add-element"
+              data-add-element={w.type}
+              title={w.comingSoon ? `${w.label}: coming soon` : w.help}
+              disabled={w.comingSoon}
+              aria-disabled={w.comingSoon ? "true" : undefined}
+            >
+              <span aria-hidden="true">+</span> {w.label}
+              {w.comingSoon && <span class="soon-tag">coming soon</span>}
+            </button>
+            {w.type === "text" && (
+              <form class="new-text-form" data-new-text-form hidden>
+                <label>
+                  Name of the new widget
+                  <input name="title" required maxlength={TEXT_WIDGET_NAME_MAX} placeholder="For example: Our story" />
+                </label>
+                <div class="new-text-actions">
+                  <button type="submit" class="btn btn--primary btn--small">Add</button>
+                  <button type="button" class="btn btn--quiet btn--small" data-new-text-cancel>Cancel</button>
+                </div>
+              </form>
+            )}
           </li>
         ))}
-        <li><a href="#details">Name &amp; page details</a></li>
       </ul>
-      {notAdded.length > 0 && (
-        <>
-          <h3>Add an element</h3>
-          <ul class="element-menu__list element-menu__add">
-            {notAdded.map((e) => (
-              <li>
-                <button type="button" class="add-element" data-add-element={e.key} title={e.help}>
-                  <span aria-hidden="true">+</span> {e.label}
-                  {e.kind === "soon" && <span class="soon-tag">coming soon</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
       <p class="form-status" data-menu-status role="status"></p>
     </nav>
 
     <div class="edit-main">
-      <section class="edit-section" id="details">
-        <h2>Page details</h2>
-        <form id="circle-details" class="stack" data-slug={circle.slug}>
+      <section class="edit-section" id="details" aria-labelledby="details-heading">
+        <h2 id="details-heading">Circle details</h2>
+        <p class="meta">Shown at the top of the circle page, above the widgets. Anyone who holds a role in this circle can change them.</p>
+        <form id="circle-details" class="stack" data-slug={circle.slug} data-circle-details-form>
           <label>Name <input name="name" required maxlength="120" value={circle.name} /></label>
           <label>
             One line purpose statement
             <textarea name="description" rows="2" maxlength="1000" placeholder="In one line: what is this circle for?">{circle.description}</textarea>
           </label>
-          <label id="std-how-to-join">
-            <span><span aria-hidden="true">🔒</span> How to join (shown when stewards click “How to join”)</span>
-            <textarea name="howToJoin" rows="4" maxlength="4000">{circle.how_to_join}</textarea>
-          </label>
-          <label id="std-resources">
-            <span><span aria-hidden="true">🔒</span> Resources intro (shown above the circle’s resources)</span>
-            <textarea name="resourcesBlurb" rows="2" maxlength="1000">{circle.resources_blurb}</textarea>
-          </label>
           <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
+          <label id="how-to-join">
+            How to join (shown when stewards click “How to join” on the circle page)
+            <textarea name="howToJoin" rows="3" maxlength="4000">{circle.how_to_join.trim() || HOW_TO_JOIN_SAMPLE}</textarea>
+            <span class="meta">If the circle isn’t taking new members, say so here, for example “This circle is currently closed to new members.”</span>
+          </label>
+          {isAdmin ? (
+            <label id="created">
+              Created date
+              <input type="date" name="createdOn" value={circle.created_on} max={today} />
+              <span class="meta">Change it if the circle existed before this site went live.</span>
+            </label>
+          ) : (
+            <p class="field-static" id="created">
+              <strong>Created date</strong>
+              <span>{formatElementDate(circle.created_on)}</span>
+              <span class="meta">Only admins can change it.</span>
+            </p>
+          )}
+          {isCentral ? (
+            <p class="field-static" id="parent">
+              <strong>Subcircle of</strong>
+              <span>Central Circle is the top circle; it has no parent.</span>
+            </p>
+          ) : (
+            <label id="parent">
+              Subcircle of
+              <select name="parentId">
+                {parentOptions.map((c) => (
+                  <option value={c.id} selected={c.id === currentParentId}>
+                    {c.name}{c.status === "dormant" ? " (inactive)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             Status
             <select name="status">
-              <option value="active" selected={circle.status === "active"}>Active (open to join requests)</option>
-              <option value="dormant" selected={circle.status === "dormant"}>Dormant (not open to join)</option>
+              <option value="active" selected={circle.status === "active"}>Active</option>
+              <option value="dormant" selected={circle.status === "dormant"}>Inactive</option>
             </select>
           </label>
-          <button class="btn btn--primary" type="submit">Save page details</button>
+
+          <div class="about-field" id="about">
+            <RichTextEditor
+              name="aboutHtml"
+              label="About this circle"
+              help="Headings, bullets, links and pictures. Everyone who can see the circle sees this."
+              value={circle.about_html}
+            />
+            <fieldset class="about-approvals">
+              <legend>Approval</legend>
+              <label class="check">
+                <input type="checkbox" name="aboutApprovedCircle" checked={!!circle.about_approved_circle} />
+                Approved by this circle
+              </label>
+              {!isCentral && (
+                <label class="check">
+                  <input type="checkbox" name="aboutApprovedParent" checked={!!circle.about_approved_parent} />
+                  Approved by parent circle ({parentName})
+                </label>
+              )}
+              <p class="meta" data-about-draft-note>
+                {aboutDraft
+                  ? `Until ${isCentral ? "it is" : "both are"} ticked, the circle page shows “${aboutDraft}”.`
+                  : "Approved: the circle page shows no draft label."}
+              </p>
+            </fieldset>
+          </div>
+
+          <button class="btn btn--primary" type="submit">Save circle details</button>
           <p id="details-status" role="status"></p>
         </form>
       </section>
 
-      <section class="edit-section" id="std-aims-domain">
-        <h2><span aria-hidden="true">🔒</span> Purpose/Aim & Domain</h2>
-        {aimsDomain.approved ? (
-          <p class="meta">Agreed and approved. {aimsDomain.pending && "A change is waiting for approval."}</p>
-        ) : aimsDomain.pending ? (
-          <p class="meta">Written and waiting for approval.</p>
-        ) : (
-          <p class="meta">Not written yet. Every circle needs its Purpose/Aim and Domain.</p>
-        )}
-        <p><a href={`${circleUrl}#aims-domain`}>Write or propose changes on the circle page →</a></p>
-        <p class="meta" id="std-tor">
-          On the circle page, Purpose/Aim and Domain sit side by side with a link to the fuller Terms of Reference just below.
-          {tor && <> <a href={`/stewards/commons/${tor.id}`}>Open the Terms of Reference →</a></>}
-        </p>
-      </section>
-
       <section class="edit-section" id="members">
-        <h2><span aria-hidden="true">🔒</span> Members &amp; roles</h2>
-        <p class="meta">Members & leads: add stewards, give named roles (Leader, Delegate, Facilitator, Secretary) and set term end dates.</p>
+        <h2>Members &amp; roles</h2>
+        <p class="meta">Members & leads: add stewards, give named roles (Leader, Delegate, Facilitator, Secretary) and set term end dates. Anyone with a role can edit this page.</p>
         <CircleRolesManager
           slug={circle.slug}
           circleName={circle.name}
@@ -232,138 +279,60 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
         />
       </section>
 
-      <section class="edit-section" id="std-meetings">
-        <h2><span aria-hidden="true">🔒</span> Meetings &amp; events · Meeting notes</h2>
-        <div class="pair">
-          <div>
-            <h3>Meetings &amp; events</h3>
-            <p class="meta">The circle’s upcoming events show on its page. Add a meeting from the Events page and pick this circle.</p>
-            <p><a href="/stewards/events">Go to Events →</a></p>
-          </div>
-          <div>
-            <h3>Meeting notes</h3>
-            <p class="soon">Coming soon: notes made for each meeting (roadmap Phase 7), from the templates below.</p>
-          </div>
-        </div>
-        <div class="templates-box">
-          <h3>Meeting notes templates</h3>
-          <p class="meta">
-            Kept with the circle’s Commons resources. Notes for each scheduled meeting will be made from the matching one when it starts.
-          </p>
-          <ul>
-            {notesTemplates.map((t) => (
-              <li>{t.label}{t.kind !== "custom" && <span class="meta">{t.usesStandard ? " · standard text" : " · this circle’s own version"}</span>}</li>
-            ))}
-          </ul>
-          <p><a href={templatesHref}>See, change or add templates →</a></p>
-        </div>
-      </section>
-
-      <section class="edit-section" id="std-agenda-decisions">
-        <h2><span aria-hidden="true">🔒</span> Agenda · Decision log</h2>
-        <div class="pair">
-          <div>
-            <h3>Agenda</h3>
-            <p class="soon">Coming soon: the circle’s agenda, sorted by importance and urgency (roadmap Phase 8).</p>
-          </div>
-          <div>
-            <h3>Decision log</h3>
-            <p class="meta">Members log decisions on the circle page.</p>
-            <p><a href={`${circleUrl}#decisions`}>Go to the Decision log →</a></p>
-          </div>
-        </div>
-      </section>
-
-      <section class="edit-section" id="created">
-        <h2><span aria-hidden="true">🔒</span> Created date</h2>
-        <p class="meta">
-          Shown small, just above Parent circle: <strong>Created: {formatElementDate(circle.created_on)}</strong>.
-          {circle.created_set_by_admin ? " Set by an admin." : " This is when the circle was added to this site."}
-          {!isAdmin && " Only admins can change it."}
-        </p>
-        {isAdmin && (
-          <>
-            <p class="meta">If the circle existed before this site went live, set the date it really started.</p>
-            <form id="created-form" class="parent-row">
-              <input type="date" name="date" aria-label="Created date" value={circle.created_on} max={new Date().toISOString().slice(0, 10)} required />
-              <button class="btn btn--quiet" type="submit">Save date</button>
-              {circle.created_set_by_admin ? (
-                <button class="btn btn--quiet" type="button" data-created-reset>Use the date it was added to the site</button>
-              ) : null}
-            </form>
-            <p id="created-status" role="status"></p>
-          </>
-        )}
-      </section>
-
-      {isAdmin && !isCentral ? (
-        <section class="edit-section" id="parent">
-          <h2><span aria-hidden="true">🔒</span> Parent circle</h2>
-          <p class="meta">Shown small, just under the circle’s name. Which circle this one is part of. Circles without one count as part of Central Circle. Only admins can change this.</p>
-          <form id="parent-form" class="parent-row">
-            <select name="parentId" aria-label="Parent circle">
-              <option value="" selected={family.parentIsDefault}>Central Circle (default)</option>
-              {parentOptions.filter((c) => c.slug !== "central").map((c) => (
-                <option value={c.id} selected={!family.parentIsDefault && family.parent?.id === c.id}>
-                  {c.name}{c.status === "dormant" ? " (dormant)" : ""}
-                </option>
-              ))}
-            </select>
-            <button class="btn btn--quiet" type="submit">Save parent</button>
-          </form>
-          <p id="parent-status" role="status"></p>
-        </section>
-      ) : (
-        <section class="edit-section" id="parent">
-          <h2><span aria-hidden="true">🔒</span> Parent circle</h2>
-          <p class="meta">
-            {isCentral
-              ? "Central Circle is the top circle; it has no parent."
-              : `Part of ${family.parent?.name ?? "Central Circle"}. An admin can change this.`}
-          </p>
-        </section>
-      )}
-
-      {added.length > 0 && <h2 class="added-heading">Added elements</h2>}
-      {added.map((e) => {
-        const row = elements.get(e.key)!;
+      {widgets.length > 0 && <h2 class="added-heading">Widgets</h2>}
+      {widgets.map((w) => {
+        const row = elements.get(w.key);
         return (
-          <section class="edit-section element-section" id={`el-${e.key}`}>
+          <section class="edit-section element-section" id={widgetAnchor(w.key)} data-widget-section={w.key}>
             <div class="element-head">
-              <h2>{e.label}</h2>
-              <button type="button" class="btn btn--quiet" data-remove-element={e.key} data-label={e.label}>Remove from page</button>
+              <h2>{w.type === "text" ? <>{w.label} <span class="widget-kind">Text / Photo</span></> : w.label}</h2>
+              <button type="button" class="btn btn--quiet" data-remove-element={w.key} data-label={w.label}>Remove from page</button>
             </div>
-            {e.kind === "soon" ? (
-              <p class="soon">Coming soon (roadmap {e.comingIn}). It shows on the circle page as “Coming soon” until then.</p>
-            ) : e.kind === "forum" ? (
-              <p class="soon">Forums and outside group chat links are added in the Forum section of the <a href={`/stewards/circles/${circle.slug}#el-forum`}>circle page</a>.</p>
-            ) : (
-              <form class="stack element-form" data-element-form={e.key} data-kind={e.kind}>
-                {e.kind === "welcome" && (
-                  <label>
-                    Welcome note (shown under the title)
-                    <span class="meta">{e.help}</span>
-                    <textarea name="text" rows="4" maxlength="4000">{circle.welcome_note}</textarea>
-                  </label>
-                )}
-                {e.kind === "date" && (
-                  <label>
-                    <span class="meta">{e.help}</span>
-                    <input type="date" name="date" value={row.value_date ?? ""} />
-                    {row.value_date && <span class="meta">Currently {formatElementDate(row.value_date)}</span>}
-                  </label>
-                )}
-                {e.kind === "text" && (
-                  <RichTextEditor name="html" label={e.label} help={e.help} value={row.body_html} />
-                )}
+            {w.type === "text" ? (
+              <form class="stack element-form" data-element-form={w.key}>
+                <label>
+                  Widget name (shown as its heading)
+                  <input name="title" required maxlength={TEXT_WIDGET_NAME_MAX} value={w.label} />
+                </label>
+                <RichTextEditor name="html" label="Text and pictures" value={row ? textWidgetHtml(w.key, row, circle.welcome_note) : ""} />
                 <div class="element-actions">
-                  <button class="btn btn--primary" type="submit">Save {e.label}</button>
-                  {row.updated_by_name && (
+                  <button class="btn btn--primary" type="submit">Save</button>
+                  {row?.updated_by_name && (
                     <span class="meta">Last saved by {row.updated_by_name} on {row.updated_at.slice(0, 10)}</span>
                   )}
                 </div>
                 <p class="form-status" data-element-status role="status"></p>
               </form>
+            ) : w.type === "events" ? (
+              <p class="meta">
+                The circle’s upcoming meetings and events. Every member sees an “Add meeting/event” button on the circle page.{" "}
+                <a href={`/stewards/events?new=1&circle=${encodeURIComponent(circle.slug)}`}>Add a meeting or event →</a>
+              </p>
+            ) : w.type === "meeting_notes" ? (
+              <>
+                <p class="meta">Notes for each scheduled meeting are made from the matching template when it starts.</p>
+                <ul>
+                  {notesTemplates.map((t) => (
+                    <li>{t.label}{t.kind !== "custom" && <span class="meta">{t.usesStandard ? " · standard text" : " · this circle’s own version"}</span>}</li>
+                  ))}
+                </ul>
+                <p><a href={templatesHref}>See, change or add templates →</a></p>
+              </>
+            ) : w.type === "decisions" ? (
+              <p class="meta">Decisions the circle has made, with its agenda beside them. <a href={`${circleUrl}#decisions`}>Go to the Decision log →</a></p>
+            ) : w.type === "resources" ? (
+              <form class="stack" data-resources-blurb-form>
+                <label>
+                  Resources intro (shown above the circle’s resources)
+                  <textarea name="resourcesBlurb" rows="2" maxlength="1000">{circle.resources_blurb}</textarea>
+                </label>
+                <div class="element-actions">
+                  <button class="btn btn--primary" type="submit">Save intro</button>
+                </div>
+                <p class="form-status" data-resources-status role="status"></p>
+              </form>
+            ) : (
+              <p class="meta">Forums and outside group chat links are added in the Forum widget on the <a href={`${circleUrl}#el-forum`}>circle page</a>.</p>
             )}
           </section>
         );
@@ -373,6 +342,319 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
     </div>
   </div>
 </Base>
+
+<script>
+  const detailsForm = document.querySelector<HTMLFormElement>("#circle-details")!;
+  const detailsStatus = document.querySelector<HTMLParagraphElement>("#details-status")!;
+  const slug = detailsForm.dataset.slug!;
+
+  async function updateCircle(payload: Record<string, unknown>) {
+    const res = await fetch("/api/circles/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, ...payload }),
+    });
+    const json = await res.json().catch(() => ({}));
+    return { ok: res.ok, error: (json as { error?: string }).error ?? "Something went wrong." };
+  }
+
+  // Circle details: one Save for everything, About this circle and its approval boxes included.
+  detailsForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(detailsForm);
+    detailsStatus.textContent = "Saving…";
+    const payload: Record<string, unknown> = {
+      name: data.get("name"),
+      description: data.get("description"),
+      howToJoin: data.get("howToJoin"),
+      colorToken: data.get("colorToken"),
+      status: data.get("status"),
+      aboutHtml: data.get("aboutHtml"),
+      aboutApprovedCircle: data.get("aboutApprovedCircle") === "on",
+    };
+    if (detailsForm.querySelector("[name=aboutApprovedParent]")) {
+      payload.aboutApprovedParent = data.get("aboutApprovedParent") === "on";
+    }
+    if (data.has("parentId")) payload.parentId = data.get("parentId");
+    if (data.has("createdOn")) payload.createdOn = data.get("createdOn");
+    const result = await updateCircle(payload);
+    detailsStatus.textContent = result.ok ? "Saved. The circle page shows the changes." : result.error;
+  });
+
+  // Resources intro (in the Resources widget).
+  const blurbForm = document.querySelector<HTMLFormElement>("[data-resources-blurb-form]");
+  blurbForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const statusEl = blurbForm.querySelector<HTMLElement>("[data-resources-status]");
+    if (statusEl) statusEl.textContent = "Saving…";
+    const result = await updateCircle({ resourcesBlurb: new FormData(blurbForm).get("resourcesBlurb") });
+    if (statusEl) statusEl.textContent = result.ok ? "Saved." : result.error;
+  });
+
+  // Widgets: add, remove, save, order.
+  async function elementRequest(payload: Record<string, unknown>) {
+    const res = await fetch("/api/circles/elements", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, ...payload }),
+    });
+    const json = await res.json().catch(() => ({}));
+    const j = json as { error?: string; key?: string };
+    return { ok: res.ok, error: j.error ?? "Something went wrong.", key: j.key };
+  }
+
+  function reloadAt(anchor: string) {
+    sessionStorage.setItem("circle-edit-scroll", anchor);
+    window.location.hash = anchor;
+    window.location.reload();
+  }
+
+  // After adding or removing a widget, jump to it (the browser keeps the old scroll on reload).
+  const scrollTo = sessionStorage.getItem("circle-edit-scroll");
+  if (scrollTo) {
+    sessionStorage.removeItem("circle-edit-scroll");
+    document.getElementById(scrollTo)?.scrollIntoView();
+  }
+
+  // Page order and side by side (Q4.7): move with the arrows, tick "Beside"; saves straight away.
+  const orderList = document.querySelector<HTMLOListElement>("[data-element-order]");
+  const orderStatus = document.querySelector<HTMLElement>("[data-order-status]");
+
+  function refreshOrderControls() {
+    if (!orderList) return;
+    const items = [...orderList.querySelectorAll<HTMLLIElement>(".order-item")];
+    items.forEach((li, i) => {
+      li.querySelector<HTMLButtonElement>('[data-move="up"]')!.disabled = i === 0;
+      li.querySelector<HTMLButtonElement>('[data-move="down"]')!.disabled = i === items.length - 1;
+      const beside = li.querySelector<HTMLInputElement>("[data-beside]");
+      if (beside) {
+        // An add-on can only sit beside another add-on (standard pairs keep their own row).
+        const above = items[i - 1];
+        const allowed = !!above && above.dataset.canBeside === "1";
+        beside.disabled = !allowed;
+        if (!allowed) beside.checked = false;
+      }
+      li.classList.toggle("is-beside", !!beside?.checked);
+    });
+  }
+
+  async function saveOrder() {
+    if (!orderList) return;
+    const order = [...orderList.querySelectorAll<HTMLLIElement>(".order-item")].map((li) => ({
+      key: li.dataset.unit,
+      beside: !!li.querySelector<HTMLInputElement>("[data-beside]")?.checked,
+    }));
+    if (orderStatus) orderStatus.textContent = "Saving order…";
+    const result = await elementRequest({ action: "order", order });
+    if (orderStatus) orderStatus.textContent = result.ok ? "Order saved. The circle page shows it." : result.error;
+  }
+
+  orderList?.addEventListener("click", (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-move]");
+    if (!btn) return;
+    const li = btn.closest<HTMLLIElement>(".order-item")!;
+    if (btn.dataset.move === "up" && li.previousElementSibling) {
+      li.parentElement!.insertBefore(li, li.previousElementSibling);
+    } else if (btn.dataset.move === "down" && li.nextElementSibling) {
+      li.parentElement!.insertBefore(li.nextElementSibling, li);
+    } else return;
+    refreshOrderControls();
+    btn.focus();
+    saveOrder();
+  });
+  orderList?.addEventListener("change", (event) => {
+    if (!(event.target as HTMLElement).matches("[data-beside]")) return;
+    refreshOrderControls();
+    saveOrder();
+  });
+  refreshOrderControls();
+
+  // Drag and drop (Q4.7 follow-up): drag the ⠿ handle up or down; drop an add-on on the right half
+  // of another add-on to put them side by side. An item with add-ons beside it moves with them.
+  // Pointer events, so it works with a mouse, a pen or a finger.
+  const elementMenu = document.querySelector<HTMLElement>("[data-element-menu]");
+  const orderItems = () => [...(orderList?.querySelectorAll<HTMLLIElement>(".order-item") ?? [])];
+  const besideBox = (li: Element) => li.querySelector<HTMLInputElement>("[data-beside]");
+  const isBeside = (li: Element | null): li is HTMLLIElement => !!li && !!besideBox(li)?.checked;
+  const snapshot = () =>
+    JSON.stringify(orderItems().map((li) => [li.dataset.unit, isBeside(li)]));
+
+  let drag: { group: HTMLLIElement[]; besideTarget: HTMLLIElement | null; before: string } | null = null;
+
+  function clearDropBeside() {
+    orderList?.querySelectorAll(".drop-beside").forEach((el) => el.classList.remove("drop-beside"));
+  }
+
+  function autoScroll(y: number) {
+    if (elementMenu && elementMenu.scrollHeight > elementMenu.clientHeight) {
+      const r = elementMenu.getBoundingClientRect();
+      if (y < r.top + 32) elementMenu.scrollTop -= 10;
+      else if (y > r.bottom - 32) elementMenu.scrollTop += 10;
+    }
+    if (y < 40) window.scrollBy(0, -10);
+    else if (y > window.innerHeight - 40) window.scrollBy(0, 10);
+  }
+
+  orderList?.addEventListener("pointerdown", (event) => {
+    const handle = (event.target as HTMLElement).closest<HTMLElement>("[data-drag-handle]");
+    if (!handle || event.button !== 0 || elementMenu?.classList.contains("is-keyboard")) return;
+    event.preventDefault();
+    const li = handle.closest<HTMLLIElement>(".order-item")!;
+    const group = [li];
+    if (!isBeside(li)) {
+      let next = li.nextElementSibling;
+      while (isBeside(next)) {
+        group.push(next);
+        next = next.nextElementSibling;
+      }
+    }
+    drag = { group, besideTarget: null, before: snapshot() };
+    handle.setPointerCapture(event.pointerId);
+    group.forEach((g) => g.classList.add("is-dragging"));
+    elementMenu?.classList.add("is-dragging-any");
+  });
+
+  orderList?.addEventListener("pointermove", (event) => {
+    if (!drag || !orderList) return;
+    autoScroll(event.clientY);
+    const { group } = drag;
+    const target = orderItems().find((li) => {
+      if (group.includes(li)) return false;
+      const r = li.getBoundingClientRect();
+      return event.clientY >= r.top && event.clientY <= r.bottom;
+    });
+    clearDropBeside();
+    drag.besideTarget = null;
+    if (!target) return;
+    const r = target.getBoundingClientRect();
+    const canPair = group.length === 1 && group[0].dataset.canBeside === "1" && target.dataset.canBeside === "1";
+    if (canPair && event.clientX > r.left + r.width * 0.6) {
+      target.classList.add("drop-beside");
+      drag.besideTarget = target;
+      return;
+    }
+    // Move between rows, never splitting a side-by-side pair.
+    let ref: Element | null;
+    if (event.clientY > r.top + r.height / 2) {
+      let end: Element = target;
+      while (isBeside(end.nextElementSibling) && !group.includes(end.nextElementSibling)) end = end.nextElementSibling;
+      ref = end.nextElementSibling;
+    } else {
+      let start: Element = target;
+      while (isBeside(start) && start.previousElementSibling && !group.includes(start.previousElementSibling as HTMLLIElement)) {
+        start = start.previousElementSibling;
+      }
+      ref = start;
+    }
+    if (ref && group.includes(ref as HTMLLIElement)) return;
+    for (const item of group) orderList.insertBefore(item, ref);
+  });
+
+  function endDrag() {
+    if (!drag) return;
+    const { group, besideTarget, before } = drag;
+    drag = null;
+    clearDropBeside();
+    group.forEach((g) => g.classList.remove("is-dragging"));
+    elementMenu?.classList.remove("is-dragging-any");
+    const lead = group[0];
+    const box = besideBox(lead);
+    if (besideTarget) {
+      // Join the end of the target's row.
+      let end: Element = besideTarget;
+      while (isBeside(end.nextElementSibling) && end.nextElementSibling !== lead) end = end.nextElementSibling;
+      end.after(lead);
+      if (box) box.checked = true;
+    } else if (box && group.length === 1) {
+      box.checked = false;
+    }
+    refreshOrderControls();
+    if (snapshot() !== before) saveOrder();
+  }
+  orderList?.addEventListener("pointerup", endDrag);
+  orderList?.addEventListener("pointercancel", endDrag);
+
+  // Keyboard / screen reader mode: the arrow buttons and "Beside" boxes (remembered per browser).
+  const modeToggle = elementMenu?.querySelector<HTMLButtonElement>("[data-mode-toggle]");
+  function setKeyboardMode(on: boolean, moveFocus = false) {
+    elementMenu?.classList.toggle("is-keyboard", on);
+    modeToggle?.setAttribute("aria-pressed", String(on));
+    if (modeToggle) {
+      modeToggle.title = on ? "Switch back to dragging" : "Reorder with the keyboard instead of dragging";
+    }
+    try {
+      localStorage.setItem("circle-menu-keyboard", on ? "1" : "0");
+    } catch {}
+    if (on && moveFocus) orderList?.querySelector<HTMLButtonElement>("[data-move]:not(:disabled)")?.focus();
+  }
+  let keyboardSaved = false;
+  try {
+    keyboardSaved = localStorage.getItem("circle-menu-keyboard") === "1";
+  } catch {}
+  setKeyboardMode(keyboardSaved);
+  modeToggle?.addEventListener("click", () => setKeyboardMode(!elementMenu?.classList.contains("is-keyboard"), true));
+
+  const menuStatus = document.querySelector<HTMLElement>("[data-menu-status]");
+  const newTextForm = document.querySelector<HTMLFormElement>("[data-new-text-form]");
+  document.querySelectorAll<HTMLButtonElement>("[data-add-element]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.addElement!;
+      if (btn.disabled) return;
+      // Text / Photo widgets are named as they're added.
+      if (key === "text" && newTextForm) {
+        newTextForm.hidden = false;
+        newTextForm.querySelector<HTMLInputElement>("input[name=title]")?.focus();
+        return;
+      }
+      btn.disabled = true;
+      if (menuStatus) menuStatus.textContent = "Adding…";
+      const result = await elementRequest({ action: "add", key });
+      if (result.ok) return reloadAt(`el-${result.key ?? key}`);
+      btn.disabled = false;
+      if (menuStatus) menuStatus.textContent = result.error;
+    });
+  });
+  newTextForm?.querySelector("[data-new-text-cancel]")?.addEventListener("click", () => {
+    newTextForm.hidden = true;
+  });
+  newTextForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const title = String(new FormData(newTextForm).get("title") ?? "").trim();
+    if (!title) return;
+    if (menuStatus) menuStatus.textContent = "Adding…";
+    const result = await elementRequest({ action: "add", key: "text", title });
+    if (result.ok) return reloadAt(`el-${result.key}`);
+    if (menuStatus) menuStatus.textContent = result.error;
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-element]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.removeElement!;
+      if (!window.confirm(`Remove “${btn.dataset.label}” from the circle page? Its text is kept if you add it again later.`)) return;
+      btn.disabled = true;
+      const result = await elementRequest({ action: "remove", key });
+      if (result.ok) return reloadAt("details");
+      btn.disabled = false;
+      window.alert(result.error);
+    });
+  });
+
+  document.querySelectorAll<HTMLFormElement>("[data-element-form]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const statusEl = form.querySelector<HTMLElement>("[data-element-status]");
+      const data = new FormData(form);
+      if (statusEl) statusEl.textContent = "Saving…";
+      const result = await elementRequest({
+        action: "save",
+        key: form.dataset.elementForm,
+        title: data.get("title"),
+        html: data.get("html") ?? "",
+      });
+      if (statusEl) statusEl.textContent = result.ok ? "Saved. It shows on the circle page." : result.error;
+    });
+  });
+</script>
 
 <style>
   .templates-box {
@@ -827,314 +1109,85 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
 
 
 
+  .field-static {
+    display: grid;
+    gap: var(--space-1);
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+
+  .about-field {
+    display: grid;
+    gap: var(--space-3);
+    scroll-margin-top: var(--space-6);
+  }
+
+  .about-approvals {
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
+    margin: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .about-approvals legend {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    padding: 0 var(--space-1);
+  }
+
+  .stack label.check {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    font-weight: 600;
+  }
+
+  .widget-kind {
+    font-size: var(--text-xs, 0.75rem);
+    font-weight: 600;
+    color: var(--color-muted);
+    margin-left: var(--space-2);
+  }
+
+  .element-menu__fixed {
+    margin-bottom: var(--space-4);
+    padding-bottom: var(--space-3);
+    border-bottom: 1px solid var(--color-surface-subtle);
+  }
+
+  .add-element:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .new-text-form {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    font-size: var(--text-sm);
+  }
+
+  .new-text-form label {
+    display: grid;
+    gap: var(--space-1);
+    font-weight: 700;
+  }
+
+  .new-text-form input {
+    font: inherit;
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .new-text-form[hidden] {
+    display: none;
+  }
+
+  .new-text-actions {
+    display: flex;
+    gap: var(--space-2);
+  }
 </style>
-
-<script>
-  const detailsForm = document.querySelector<HTMLFormElement>("#circle-details")!;
-  const detailsStatus = document.querySelector<HTMLParagraphElement>("#details-status")!;
-  const slug = detailsForm.dataset.slug!;
-
-  detailsForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const data = new FormData(detailsForm);
-    detailsStatus.textContent = "Saving…";
-    const res = await fetch("/api/circles/update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        slug,
-        name: data.get("name"),
-        description: data.get("description"),
-        howToJoin: data.get("howToJoin"),
-        resourcesBlurb: data.get("resourcesBlurb"),
-        colorToken: data.get("colorToken"),
-        status: data.get("status"),
-      }),
-    });
-    const json = await res.json();
-    detailsStatus.textContent = res.ok ? "Saved." : (json.error ?? "Something went wrong.");
-  });
-
-  // Optional elements (Roadmap 4.1): add, remove, save.
-  async function elementRequest(payload: Record<string, unknown>) {
-    const res = await fetch("/api/circles/elements", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slug, ...payload }),
-    });
-    const json = await res.json().catch(() => ({}));
-    return { ok: res.ok, error: (json as { error?: string }).error ?? "Something went wrong." };
-  }
-
-  function reloadAt(anchor: string) {
-    sessionStorage.setItem("circle-edit-scroll", anchor);
-    window.location.hash = anchor;
-    window.location.reload();
-  }
-
-  // After adding or removing an element, jump to it (the browser keeps the old scroll on reload).
-  const scrollTo = sessionStorage.getItem("circle-edit-scroll");
-  if (scrollTo) {
-    sessionStorage.removeItem("circle-edit-scroll");
-    document.getElementById(scrollTo)?.scrollIntoView();
-  }
-
-  // Page order and side by side (Q4.7): move with the arrows, tick "Beside"; saves straight away.
-  const orderList = document.querySelector<HTMLOListElement>("[data-element-order]");
-  const orderStatus = document.querySelector<HTMLElement>("[data-order-status]");
-
-  function refreshOrderControls() {
-    if (!orderList) return;
-    const items = [...orderList.querySelectorAll<HTMLLIElement>(".order-item")];
-    items.forEach((li, i) => {
-      li.querySelector<HTMLButtonElement>('[data-move="up"]')!.disabled = i === 0;
-      li.querySelector<HTMLButtonElement>('[data-move="down"]')!.disabled = i === items.length - 1;
-      const beside = li.querySelector<HTMLInputElement>("[data-beside]");
-      if (beside) {
-        // An add-on can only sit beside another add-on (standard pairs keep their own row).
-        const above = items[i - 1];
-        const allowed = !!above && above.dataset.canBeside === "1";
-        beside.disabled = !allowed;
-        if (!allowed) beside.checked = false;
-      }
-      li.classList.toggle("is-beside", !!beside?.checked);
-    });
-  }
-
-  async function saveOrder() {
-    if (!orderList) return;
-    const order = [...orderList.querySelectorAll<HTMLLIElement>(".order-item")].map((li) => ({
-      key: li.dataset.unit,
-      beside: !!li.querySelector<HTMLInputElement>("[data-beside]")?.checked,
-    }));
-    if (orderStatus) orderStatus.textContent = "Saving order…";
-    const result = await elementRequest({ action: "order", order });
-    if (orderStatus) orderStatus.textContent = result.ok ? "Order saved. The circle page shows it." : result.error;
-  }
-
-  orderList?.addEventListener("click", (event) => {
-    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-move]");
-    if (!btn) return;
-    const li = btn.closest<HTMLLIElement>(".order-item")!;
-    if (btn.dataset.move === "up" && li.previousElementSibling) {
-      li.parentElement!.insertBefore(li, li.previousElementSibling);
-    } else if (btn.dataset.move === "down" && li.nextElementSibling) {
-      li.parentElement!.insertBefore(li.nextElementSibling, li);
-    } else return;
-    refreshOrderControls();
-    btn.focus();
-    saveOrder();
-  });
-  orderList?.addEventListener("change", (event) => {
-    if (!(event.target as HTMLElement).matches("[data-beside]")) return;
-    refreshOrderControls();
-    saveOrder();
-  });
-  refreshOrderControls();
-
-  // Drag and drop (Q4.7 follow-up): drag the ⠿ handle up or down; drop an add-on on the right half
-  // of another add-on to put them side by side. An item with add-ons beside it moves with them.
-  // Pointer events, so it works with a mouse, a pen or a finger.
-  const elementMenu = document.querySelector<HTMLElement>("[data-element-menu]");
-  const orderItems = () => [...(orderList?.querySelectorAll<HTMLLIElement>(".order-item") ?? [])];
-  const besideBox = (li: Element) => li.querySelector<HTMLInputElement>("[data-beside]");
-  const isBeside = (li: Element | null): li is HTMLLIElement => !!li && !!besideBox(li)?.checked;
-  const snapshot = () =>
-    JSON.stringify(orderItems().map((li) => [li.dataset.unit, isBeside(li)]));
-
-  let drag: { group: HTMLLIElement[]; besideTarget: HTMLLIElement | null; before: string } | null = null;
-
-  function clearDropBeside() {
-    orderList?.querySelectorAll(".drop-beside").forEach((el) => el.classList.remove("drop-beside"));
-  }
-
-  function autoScroll(y: number) {
-    if (elementMenu && elementMenu.scrollHeight > elementMenu.clientHeight) {
-      const r = elementMenu.getBoundingClientRect();
-      if (y < r.top + 32) elementMenu.scrollTop -= 10;
-      else if (y > r.bottom - 32) elementMenu.scrollTop += 10;
-    }
-    if (y < 40) window.scrollBy(0, -10);
-    else if (y > window.innerHeight - 40) window.scrollBy(0, 10);
-  }
-
-  orderList?.addEventListener("pointerdown", (event) => {
-    const handle = (event.target as HTMLElement).closest<HTMLElement>("[data-drag-handle]");
-    if (!handle || event.button !== 0 || elementMenu?.classList.contains("is-keyboard")) return;
-    event.preventDefault();
-    const li = handle.closest<HTMLLIElement>(".order-item")!;
-    const group = [li];
-    if (!isBeside(li)) {
-      let next = li.nextElementSibling;
-      while (isBeside(next)) {
-        group.push(next);
-        next = next.nextElementSibling;
-      }
-    }
-    drag = { group, besideTarget: null, before: snapshot() };
-    handle.setPointerCapture(event.pointerId);
-    group.forEach((g) => g.classList.add("is-dragging"));
-    elementMenu?.classList.add("is-dragging-any");
-  });
-
-  orderList?.addEventListener("pointermove", (event) => {
-    if (!drag || !orderList) return;
-    autoScroll(event.clientY);
-    const { group } = drag;
-    const target = orderItems().find((li) => {
-      if (group.includes(li)) return false;
-      const r = li.getBoundingClientRect();
-      return event.clientY >= r.top && event.clientY <= r.bottom;
-    });
-    clearDropBeside();
-    drag.besideTarget = null;
-    if (!target) return;
-    const r = target.getBoundingClientRect();
-    const canPair = group.length === 1 && group[0].dataset.canBeside === "1" && target.dataset.canBeside === "1";
-    if (canPair && event.clientX > r.left + r.width * 0.6) {
-      target.classList.add("drop-beside");
-      drag.besideTarget = target;
-      return;
-    }
-    // Move between rows, never splitting a side-by-side pair.
-    let ref: Element | null;
-    if (event.clientY > r.top + r.height / 2) {
-      let end: Element = target;
-      while (isBeside(end.nextElementSibling) && !group.includes(end.nextElementSibling)) end = end.nextElementSibling;
-      ref = end.nextElementSibling;
-    } else {
-      let start: Element = target;
-      while (isBeside(start) && start.previousElementSibling && !group.includes(start.previousElementSibling as HTMLLIElement)) {
-        start = start.previousElementSibling;
-      }
-      ref = start;
-    }
-    if (ref && group.includes(ref as HTMLLIElement)) return;
-    for (const item of group) orderList.insertBefore(item, ref);
-  });
-
-  function endDrag() {
-    if (!drag) return;
-    const { group, besideTarget, before } = drag;
-    drag = null;
-    clearDropBeside();
-    group.forEach((g) => g.classList.remove("is-dragging"));
-    elementMenu?.classList.remove("is-dragging-any");
-    const lead = group[0];
-    const box = besideBox(lead);
-    if (besideTarget) {
-      // Join the end of the target's row.
-      let end: Element = besideTarget;
-      while (isBeside(end.nextElementSibling) && end.nextElementSibling !== lead) end = end.nextElementSibling;
-      end.after(lead);
-      if (box) box.checked = true;
-    } else if (box && group.length === 1) {
-      box.checked = false;
-    }
-    refreshOrderControls();
-    if (snapshot() !== before) saveOrder();
-  }
-  orderList?.addEventListener("pointerup", endDrag);
-  orderList?.addEventListener("pointercancel", endDrag);
-
-  // Keyboard / screen reader mode: the arrow buttons and "Beside" boxes (remembered per browser).
-  const modeToggle = elementMenu?.querySelector<HTMLButtonElement>("[data-mode-toggle]");
-  function setKeyboardMode(on: boolean, moveFocus = false) {
-    elementMenu?.classList.toggle("is-keyboard", on);
-    modeToggle?.setAttribute("aria-pressed", String(on));
-    if (modeToggle) {
-      modeToggle.title = on ? "Switch back to dragging" : "Reorder with the keyboard instead of dragging";
-    }
-    try {
-      localStorage.setItem("circle-menu-keyboard", on ? "1" : "0");
-    } catch {}
-    if (on && moveFocus) orderList?.querySelector<HTMLButtonElement>("[data-move]:not(:disabled)")?.focus();
-  }
-  let keyboardSaved = false;
-  try {
-    keyboardSaved = localStorage.getItem("circle-menu-keyboard") === "1";
-  } catch {}
-  setKeyboardMode(keyboardSaved);
-  modeToggle?.addEventListener("click", () => setKeyboardMode(!elementMenu?.classList.contains("is-keyboard"), true));
-
-  const menuStatus = document.querySelector<HTMLElement>("[data-menu-status]");
-  document.querySelectorAll<HTMLButtonElement>("[data-add-element]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const key = btn.dataset.addElement!;
-      btn.disabled = true;
-      if (menuStatus) menuStatus.textContent = "Adding…";
-      const result = await elementRequest({ action: "add", key });
-      if (result.ok) return reloadAt(`el-${key}`);
-      btn.disabled = false;
-      if (menuStatus) menuStatus.textContent = result.error;
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-remove-element]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const key = btn.dataset.removeElement!;
-      if (!window.confirm(`Remove “${btn.dataset.label}” from the circle page? Its text is kept if you add it again later.`)) return;
-      btn.disabled = true;
-      const result = await elementRequest({ action: "remove", key });
-      if (result.ok) return reloadAt("details");
-      btn.disabled = false;
-      window.alert(result.error);
-    });
-  });
-
-  document.querySelectorAll<HTMLFormElement>("[data-element-form]").forEach((form) => {
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const statusEl = form.querySelector<HTMLElement>("[data-element-status]");
-      const data = new FormData(form);
-      if (statusEl) statusEl.textContent = "Saving…";
-      const result = await elementRequest({
-        action: "save",
-        key: form.dataset.elementForm,
-        html: data.get("html") ?? undefined,
-        text: data.get("text") ?? undefined,
-        date: data.get("date") ?? undefined,
-      });
-      if (statusEl) statusEl.textContent = result.ok ? "Saved. It shows on the circle page." : result.error;
-    });
-  });
-
-  async function membersRequest(payload: Record<string, unknown>, statusEl: HTMLElement | null) {
-    if (statusEl) statusEl.textContent = "Updating…";
-    const res = await fetch("/api/circles/members", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slug, ...payload }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (statusEl) statusEl.textContent = json.error ?? "Something went wrong.";
-      return false;
-    }
-    return true;
-  }
-
-  // "Created" date (admins only).
-  const createdForm = document.querySelector<HTMLFormElement>("#created-form");
-  const saveCreated = async (date: string) => {
-    const statusEl = document.querySelector<HTMLParagraphElement>("#created-status");
-    if (await membersRequest({ action: "set_created", date }, statusEl)) location.reload();
-  };
-  createdForm?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    saveCreated(String(new FormData(createdForm).get("date") ?? ""));
-  });
-  document.querySelector("[data-created-reset]")?.addEventListener("click", () => saveCreated(""));
-
-  const parentForm = document.querySelector<HTMLFormElement>("#parent-form");
-  parentForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const statusEl = document.querySelector<HTMLParagraphElement>("#parent-status");
-    const parentId = new FormData(parentForm).get("parentId") || null;
-    if (await membersRequest({ action: "set_parent", parentId }, statusEl)) {
-      if (statusEl) statusEl.textContent = "Saved.";
-    }
-  });
-
-
-</script>

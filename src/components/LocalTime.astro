@@ -1,0 +1,42 @@
+---
+// A time shown in the VIEWER's own time zone, with the zone's short name (time zones,
+// 2026-12-21). The server writes a UTC fallback; the script in layouts/Base.astro
+// (lib/local-time.ts) rewrites it in the browser, e.g. "Mon, Dec 21, 2:00 – 3:00 PM EST".
+//
+//   <LocalTime iso={e.starts_at} />                                 date and time
+//   <LocalTime iso={e.starts_at} end={e.ends_at} format="range" />  start–end
+//   <LocalTime iso={e.starts_at} format="time" />                   "2:00 PM EST"
+//   <LocalTime iso={e.starts_at} format="date" />                   "Mon, Dec 21, 2026"
+//   eventTimeZone={e.time_zone} adds a tooltip with the organiser's own time.
+//
+// Plain HTML works the same: <time datetime="2026-12-21T19:00:00Z" data-local-time="datetime">…</time>
+import { formatEventWhen } from "../lib/events";
+
+interface Props {
+  iso: string;
+  end?: string | null;
+  format?: "datetime" | "time" | "date" | "range";
+  eventTimeZone?: string | null;
+  class?: string;
+}
+
+const { iso, end = null, format = "datetime", eventTimeZone = null, class: className } = Astro.props;
+// Without JavaScript: the event's own zone if it has one, else UTC.
+const fallback =
+  format === "range"
+    ? formatEventWhen({ starts_at: iso, ends_at: end, time_zone: eventTimeZone })
+    : eventTimeZone && eventTimeZone !== "UTC" && format !== "date"
+      ? formatEventWhen({ starts_at: iso, ends_at: null, time_zone: eventTimeZone })
+    : format === "date"
+      ? iso.slice(0, 10)
+      : format === "time"
+        ? `${iso.slice(11, 16)} UTC`
+        : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+---
+<time
+  class={className}
+  datetime={iso}
+  data-local-time={format}
+  data-end={format === "range" && end ? end : undefined}
+  data-tz={eventTimeZone && eventTimeZone !== "UTC" ? eventTimeZone : undefined}
+>{fallback}</time>

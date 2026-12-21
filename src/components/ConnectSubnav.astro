@@ -17,7 +17,7 @@ const unread = viewer?.status === "active" ? await countUnreadMessageThreads(vie
   <section class="meet-section" id="meet" aria-labelledby="meet-heading">
     <h2 id="meet-heading">People you might like to meet</h2>
     <p class="meet-section__lede">
-      Stewards who share your interests. Send one a message to suggest a short buddy call, or join a pod.
+      Stewards who share your interests. Send one a message to suggest a short buddy call.
     </p>
     <MeetSuggestions viewer={{ id: viewer.id, isAdmin: hasRole(viewer, "admin") }} limit={4} layout="row" />
   </section>

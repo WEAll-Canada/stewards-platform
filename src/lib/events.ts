@@ -1,4 +1,5 @@
 import type { EventRow } from "./db";
+import { fakeUtcMsToInstant, formatWhenInZone, safeTimeZone, utcToZonedWallTime, wallToFakeUtcMs } from "./timezones";
 
 export function eventEndMs(e: Pick<EventRow, "starts_at" | "ends_at">): number {
   if (e.ends_at) return Date.parse(e.ends_at);
@@ -21,7 +22,15 @@ export function isUpcoming(e: Pick<EventRow, "starts_at" | "ends_at">, now = Dat
   return eventEndMs(e) >= now;
 }
 
-export function formatEventWhen(e: Pick<EventRow, "starts_at" | "ends_at">): string {
+/**
+ * An event's time as plain text. With no zone (or UTC) it reads "2026-12-21 14:00–15:00 UTC";
+ * with the event's own zone, e.g. "2026-12-21 09:00–10:00 EST" (notices, reminders, notes).
+ * Pages show times in the viewer's zone with <LocalTime>; this text is its fallback.
+ */
+export function formatEventWhen(
+  e: Pick<EventRow, "starts_at" | "ends_at"> & { time_zone?: string | null },
+): string {
+  if (e.time_zone && safeTimeZone(e.time_zone) !== "UTC") return formatWhenInZone(e.starts_at, e.ends_at, e.time_zone);
   const start = e.starts_at.slice(0, 16).replace("T", " ");
   if (!e.ends_at) return `${start} UTC`;
   const end = e.ends_at.slice(0, 16).replace("T", " ");
@@ -98,7 +107,7 @@ function googleDate(iso: string): string {
 
 /** A pre-filled Google Calendar "add event" link (5.6). */
 export function googleCalendarUrl(
-  e: Pick<EventRow, "title" | "description" | "location" | "starts_at" | "ends_at">,
+  e: Pick<EventRow, "title" | "description" | "location" | "starts_at" | "ends_at"> & { time_zone?: string | null },
 ): string {
   const end = new Date(eventEndMs(e)).toISOString();
   const params = new URLSearchParams({
@@ -108,6 +117,8 @@ export function googleCalendarUrl(
     details: e.description ?? "",
     location: e.location ?? "",
   });
+  // The times are UTC; ctz tells Google the event's own zone (time zones, 2026-12-21).
+  if (e.time_zone && safeTimeZone(e.time_zone) !== "UTC") params.set("ctz", e.time_zone);
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
@@ -153,8 +164,10 @@ function nthWeekdayOf(year: number, month: number, n: number, weekday: number, t
 }
 
 /** Plain words for a repeat, e.g. "Monthly on the 2nd Tuesday until 2027-06-30". */
-export function describeRepeat(rule: string, startsAt: string, until: string | null): string {
-  const start = new Date(startsAt);
+export function describeRepeat(rule: string, startsAt: string, until: string | null, timeZone?: string | null): string {
+  // The weekday in the event's own zone (a 9 p.m. Toronto meeting is the next day in UTC).
+  const start = timeZone ? new Date(`${utcToZonedWallTime(startsAt, timeZone)}:00Z`) : new Date(startsAt);
+  if (Number.isNaN(start.getTime())) return "";
   let what = "";
   if (rule === "weekly") what = `Weekly on ${WEEKDAYS[start.getUTCDay()]}s`;
   else if (rule === "biweekly") what = `Every 2 weeks on ${WEEKDAYS[start.getUTCDay()]}s`;
@@ -168,15 +181,23 @@ export function describeRepeat(rule: string, startsAt: string, until: string | n
 /**
  * Start and end times of every meeting in a series, the first one included. `until` is a date
  * (YYYY-MM-DD); meetings starting on that day still count. Capped at MAX_OCCURRENCES.
+ * Times are UTC instants. With `timeZone`, the series keeps the same local time of day in that
+ * zone (so a 2 p.m. Toronto meeting stays at 2 p.m. across daylight-saving changes) and weekdays
+ * and the end date are read in that zone.
  */
 export function repeatOccurrences(
   startsAt: string,
   endsAt: string | null,
   rule: RepeatRule,
   until: string,
+  timeZone: string = "UTC",
 ): { startsAt: string; endsAt: string | null }[] {
-  const first = new Date(startsAt);
-  const length = endsAt ? Date.parse(endsAt) - first.getTime() : null;
+  const zone = safeTimeZone(timeZone);
+  const realLength = endsAt ? Date.parse(endsAt) - Date.parse(startsAt) : null;
+  // Work in "wall clock as if UTC" time, then turn each meeting back into a real instant.
+  const first = new Date(wallToFakeUtcMs(utcToZonedWallTime(startsAt, zone)) + (Date.parse(startsAt) % 60000));
+  const toReal = (fakeMs: number) => (zone === "UTC" ? fakeMs : fakeUtcMsToInstant(fakeMs, zone));
+  const length = realLength;
   const lastMs = Date.parse(`${until.slice(0, 10)}T23:59:59Z`);
   const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
   const { n, weekday } = nthWeekday(first);
@@ -189,7 +210,8 @@ export function repeatOccurrences(
       d = new Date(first.getTime() + i * (rule === "weekly" ? 7 : 14) * 86400000);
     }
     if (d.getTime() > lastMs) break;
-    out.push({ startsAt: iso(d), endsAt: length === null ? null : iso(new Date(d.getTime() + length)) });
+    const real = toReal(d.getTime());
+    out.push({ startsAt: iso(new Date(real)), endsAt: length === null ? null : iso(new Date(real + length)) });
   }
   return out;
 }

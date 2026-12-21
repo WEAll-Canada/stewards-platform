@@ -72,14 +72,18 @@ test("3.2, 3.3, 3.8: a member sees photos with roles, On this page links and the
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/knowledge-building");
 
-  const members = page.locator("#members .member");
+  // 2026-12-21: members are no longer listed in a side column. The faces in the header open a
+  // members pop-up with photos and roles; picking a person shows their profile beside the list.
+  await expect(page.locator("[data-member-faces] img").first()).toBeVisible();
+  await page.locator("[data-open-members]").click();
+  const popup = page.locator("[data-members-popup]");
+  const members = popup.locator(".member");
   expect(await members.count()).toBeGreaterThan(0);
   await expect(members.first().locator("img")).toBeVisible();
   await expect(members.first().locator(".member__roles")).not.toBeEmpty();
-
-  // A name opens the same profile pop-up.
-  await page.locator("#members button.member").first().click();
-  await expect(page.locator("[data-profile-popup]")).toBeVisible();
+  await popup.locator("button.member").first().click();
+  await expect(popup.locator("[data-member-panel-body]")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Invite a steward" })).toBeVisible();
   await page.keyboard.press("Escape");
 
   // "On this page" links point at sections that exist.
@@ -89,14 +93,16 @@ test("3.2, 3.3, 3.8: a member sees photos with roles, On this page links and the
   for (const href of hrefs) await expect(page.locator(href!)).toHaveCount(1);
 
   await expect(toc.getByRole("link", { name: /Terms of Reference/ })).toHaveAttribute("href", /\/stewards\/commons\/\d+/);
-  await expect(page.getByRole("button", { name: "Invite a steward" })).toBeVisible();
 });
 
 test("3.6: a non-member sees no add, edit, invite or log controls on a circle page", async ({ page }) => {
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/liberating-tools");
   await expect(page.getByRole("heading", { name: "Liberating Tools", level: 1 })).toBeVisible();
-  await expect(page.locator("#members .member").first()).toBeVisible();
+  // Everyone who can see the circle can open its members pop-up.
+  await page.locator("[data-open-members]").click();
+  await expect(page.locator("[data-members-popup] .member").first()).toBeVisible();
+  await page.keyboard.press("Escape");
 
   await expect(page.getByRole("link", { name: "Edit page" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Invite a steward" })).toHaveCount(0);
@@ -116,7 +122,7 @@ test("Q2.9: every circle shows at most one Delegate, Facilitator and Secretary (
     await page.goto(href);
     // Only a circle's own roles count (Central Circle also lists "via <circle> · Leader").
     const roles = await page
-      .locator("#members .member__roles")
+      .locator("[data-members-popup] .member__roles")
       .evaluateAll((els) => els.map((el) => (el.textContent ?? "").split("via ")[0]));
     for (const role of ["Delegate", "Facilitator", "Secretary"]) {
       const holders = roles.filter((r) => new RegExp(`\\b${role}\\b`).test(r)).length;

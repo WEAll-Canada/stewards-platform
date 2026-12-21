@@ -1,5 +1,6 @@
 import "./sample-data";
 import { expect, test } from "@playwright/test";
+import { PODS_ENABLED } from "../src/lib/features";
 
 // Roadmap Phase 7 (src/docs/ROADMAP.md): meeting notes made from events.
 // Decisions: Q7.1 / Q4.8 (made when the meeting starts), Q7.2 (circle's template for the event type,
@@ -120,6 +121,7 @@ test("7.5: members add notes for a meeting that wasn't scheduled; others can't",
 });
 
 test("Q7.4: pod meetings get Loose notes kept with the pod; pod members edit", async ({ request }) => {
+  test.skip(!PODS_ENABLED, "Pods are hidden for now");
   const noah = await login(request, "noah@demo.weall.local");
   const events = await (await getPage(request, noah, "/stewards/events")).text();
   const m = events.match(/id="event-535"[\s\S]*?href="\/stewards\/meetings\/(\d+)"/);

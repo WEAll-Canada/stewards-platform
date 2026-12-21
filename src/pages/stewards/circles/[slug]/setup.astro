@@ -1,29 +1,28 @@
 ---
-// New-circle setup (Roadmap 4.3–4.5). Steps in order: welcome statement → Purpose/Aim and Domain
-// (required) → members and roles → other elements (add-ons and the meeting notes template) →
-// name and page details. Each step saves on its own. "Finish setup" stays off until the minimum
-// from Q4.2 is in place: name, Aims, Domain, a Leader and a parent circle (Central by default).
-// A new circle's first Purpose/Aim & Domain go through the parent circle's approval (Q4.3).
+// New-circle setup (Roadmap 4.3–4.5; client revisions 2026-12-21). Steps in order: welcome
+// statement → About this circle → members and roles → widgets (and the meeting notes templates) →
+// circle details. Each step saves on its own. "Finish setup" stays off until the minimum is in
+// place: a name and a Leader (Subcircle of is Central Circle by default). Purpose/Aim & Domain is
+// retired; About this circle has two trust-based approval boxes instead.
 import Base from "../../../../layouts/Base.astro";
 import WeAllCircle from "../../../../components/WeAllCircle.astro";
 import CircleColorSelect from "../../../../components/CircleColorSelect.astro";
 import CircleRolesManager from "../../../../components/CircleRolesManager.astro";
 import RichTextEditor from "../../../../components/RichTextEditor.astro";
 import { currentUser, hasRole } from "../../../../lib/auth";
-import { OPTIONAL_ELEMENTS } from "../../../../lib/circle-elements";
+import { HOW_TO_JOIN_SAMPLE, WIDGETS, aboutDraftLabel, orderedWidgets, textWidgetHtml } from "../../../../lib/circle-elements";
+import { richTextToPlain } from "../../../../lib/rich-text";
 import { getAvailableCircleColors, normalizeCircleColorToken } from "../../../../lib/circle-colors";
 import { circleTemplates } from "../../../../lib/meeting-notes";
 import {
-  aimsDomainApproverCircle,
-  canApproveAimsDomain,
   circleSetupMissing,
-  getAimsDomain,
   getCircleBySlug,
   getCircleFamily,
   listMeetingTemplates,
   listActiveStewardsSimple,
   listCircleElements,
   listCircleMembers,
+  listRemovedCircleElementKeys,
   listUsedCircleColorTokens,
 } from "../../../../lib/db";
 
@@ -46,13 +45,22 @@ const availableColors = getAvailableCircleColors(usedColors, circle.color_token)
 const isCentral = circle.slug === "central";
 const family = await getCircleFamily(circle.id);
 const parentName = isCentral ? null : family.parent?.name ?? "Central Circle";
-const aimsDomain = await getAimsDomain(circle.id);
-const adDraft = aimsDomain.pending ?? aimsDomain.approved;
-const selfApproves = await canApproveAimsDomain(circle.id, { id: user.id, isAdmin });
-const approver = await aimsDomainApproverCircle(circle.id);
+const aboutDraft = aboutDraftLabel({
+  circleName: circle.name,
+  parentName,
+  approvedByCircle: !!circle.about_approved_circle,
+  approvedByParent: !!circle.about_approved_parent,
+});
 const members = await listCircleMembers(circle.id);
 const stewards = await listActiveStewardsSimple();
 const elements = await listCircleElements(circle.id);
+const pageWidgets = orderedWidgets(elements, await listRemovedCircleElementKeys(circle.id));
+const onPage = new Set(pageWidgets.map((w) => w.key));
+// The welcome statement is a Text / Photo widget named "Welcome" at the top of the widgets.
+const welcomeKey = pageWidgets.find((w) => w.type === "text" && w.label === "Welcome")?.key ?? "";
+const welcomeRow = welcomeKey ? elements.get(welcomeKey) : undefined;
+const welcomeText = welcomeRow ? richTextToPlain(textWidgetHtml(welcomeKey, welcomeRow, circle.welcome_note)) : "";
+const widgetChoices = WIDGETS.filter((w) => w.type !== "text");
 const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
 const missing = await circleSetupMissing(circle.id);
 const leader = members.find((m) => m.direct && m.roles.some((r) => r.role === "leader"));
@@ -61,14 +69,8 @@ const circleUrl = `/stewards/circles/${circle.slug}`;
 
 const checklist = [
   { label: "Name", ok: circle.name.trim() !== "", note: circle.name, step: "step-details" },
-  {
-    label: "Purpose/Aim and Domain",
-    ok: !!adDraft,
-    note: aimsDomain.approved ? "approved" : aimsDomain.pending ? "written, waiting for approval" : "not written yet",
-    step: "step-aims",
-  },
   { label: "A Leader", ok: !!leader, note: leader ? leader.display_name : "nobody yet", step: "step-members" },
-  { label: "Parent circle", ok: true, note: parentName ?? "none (Central Circle is the top circle)", step: null },
+  { label: "Subcircle of", ok: true, note: parentName ?? "none (Central Circle is the top circle)", step: null },
 ];
 ---
 <Base title={`Set up ${circle.name}`} active="circles" user={user}>
@@ -105,53 +107,45 @@ const checklist = [
       </ul>
       <ol class="step-links">
         <li><a href="#step-welcome">Welcome statement</a></li>
-        <li><a href="#step-aims">Purpose/Aim and Domain</a></li>
+        <li><a href="#step-about">About this circle</a></li>
         <li><a href="#step-members">Members and roles</a></li>
-        <li><a href="#step-elements">Other elements</a></li>
-        <li><a href="#step-details">Name and page details</a></li>
+        <li><a href="#step-elements">Widgets</a></li>
+        <li><a href="#step-details">Circle details</a></li>
       </ol>
     </aside>
 
     <div class="setup-steps" data-slug={circle.slug} data-circle-id={circle.id}>
       <section class="setup-step" id="step-welcome" aria-labelledby="step-welcome-h">
         <h2 id="step-welcome-h"><span class="step-num">1</span> Welcome statement <span class="optional">optional</span></h2>
-        <p class="meta">A warm welcome or current news, shown at the top of the circle page.</p>
-        <form class="stack" data-step-form="welcome">
+        <p class="meta">A warm welcome or current news, shown on the circle page as a “Welcome” widget.</p>
+        <form class="stack" data-step-form="welcome" data-welcome-key={welcomeKey}>
           <label>
             <span class="visually-hidden">Welcome statement</span>
-            <textarea name="text" rows="4" maxlength="4000" placeholder="Welcome! We’re the circle that…">{circle.welcome_note}</textarea>
+            <textarea name="text" rows="4" maxlength="4000" placeholder="Welcome! We’re the circle that…">{welcomeText}</textarea>
           </label>
           <div class="step-actions">
             <button class="btn btn--primary" type="submit">Save and continue</button>
-            <a class="btn btn--quiet" href="#step-aims">Skip</a>
+            <a class="btn btn--quiet" href="#step-about">Skip</a>
           </div>
           <p class="form-status" data-step-status role="status"></p>
         </form>
       </section>
 
-      <section class="setup-step" id="step-aims" aria-labelledby="step-aims-h">
-        <h2 id="step-aims-h"><span class="step-num">2</span> Purpose/Aim and Domain <span class="required">required</span></h2>
-        {aimsDomain.approved && !aimsDomain.pending && <p class="meta">Approved. You can still change them here.</p>}
-        {aimsDomain.pending && (
-          <p class="meta">
-            Written and waiting for approval by {approver && approver.id !== circle.id ? `a named role of ${approver.name}` : "a named role"} or an admin.
-            Until then the circle shows as “Waiting for approval”.
-          </p>
-        )}
-        {!adDraft && (
-          <p class="meta">
-            {selfApproves
-              ? "Because you can approve them yourself, they go live as soon as you save."
-              : `After you save, ${approver && approver.id !== circle.id ? `a named role of ${approver.name}` : "a named role"} or an admin approves them. Until then the circle shows as “Waiting for approval”.`}
-          </p>
-        )}
-        <form class="stack" data-step-form="aims">
-          <div class="ad-pair">
-            <RichTextEditor name="aims" label="Purpose/Aim" help="What do we want to accomplish?" value={adDraft?.aims_html ?? ""} />
-            <RichTextEditor name="domain" label="Domain" help="What are the areas of activity?" value={adDraft?.domain_html ?? ""} />
-          </div>
+      <section class="setup-step" id="step-about" aria-labelledby="step-about-h">
+        <h2 id="step-about-h"><span class="step-num">2</span> About this circle <span class="optional">optional</span></h2>
+        <p class="meta">
+          Shown on the circle page under “About this circle”. It starts with headings to fill in. Until both boxes are ticked,
+          the page shows “{aboutDraft ?? "Draft"}”.
+        </p>
+        <form class="stack" data-step-form="about">
+          <RichTextEditor name="aboutHtml" label="About this circle" value={circle.about_html} />
+          <label class="check"><input type="checkbox" name="aboutApprovedCircle" checked={!!circle.about_approved_circle} /> Approved by this circle</label>
+          {!isCentral && (
+            <label class="check"><input type="checkbox" name="aboutApprovedParent" checked={!!circle.about_approved_parent} /> Approved by parent circle ({parentName})</label>
+          )}
           <div class="step-actions">
             <button class="btn btn--primary" type="submit">Save and continue</button>
+            <a class="btn btn--quiet" href="#step-members">Skip</a>
           </div>
           <p class="form-status" data-step-status role="status"></p>
         </form>
@@ -172,29 +166,28 @@ const checklist = [
       </section>
 
       <section class="setup-step" id="step-elements" aria-labelledby="step-elements-h">
-        <h2 id="step-elements-h"><span class="step-num">4</span> Other elements <span class="optional">optional</span></h2>
+        <h2 id="step-elements-h"><span class="step-num">4</span> Widgets <span class="optional">optional</span></h2>
         <p class="meta">
-          Every circle already has the standard elements: Purpose/Aim and Domain, Members and roles, Meetings and events,
-          Meeting notes, Agenda, Decision log, Resources, How to join, Terms of Reference and Parent circle.
-          Pick any other sociocratic elements that help define this circle. You fill them in on the Edit page.
+          Widgets sit below the circle details on the circle page. Meetings &amp; events, Meeting notes, Decision log and
+          Resources are there unless you remove them. Add Text / Photo widgets, and change the order, on the Edit page.
         </p>
         <form data-step-form="elements">
           <fieldset class="element-grid">
-            <legend class="visually-hidden">Add-on elements</legend>
-            {OPTIONAL_ELEMENTS.filter((e) => e.key !== "welcome").map((e) => (
+            <legend class="visually-hidden">Widgets</legend>
+            {widgetChoices.map((w) => (
               <label class="element-option">
-                <input type="checkbox" name="elements" value={e.key} checked={elements.has(e.key)} disabled={elements.has(e.key)} />
+                <input type="checkbox" name="elements" value={w.type} checked={onPage.has(w.type)} disabled={onPage.has(w.type) || w.comingSoon} />
                 <span>
-                  <strong>{e.label}</strong>
-                  {e.kind === "soon" && <span class="soon-tag">coming soon</span>}
-                  {elements.has(e.key) && <span class="soon-tag">added</span>}
-                  <span class="meta">{e.help}</span>
+                  <strong>{w.label}</strong>
+                  {w.comingSoon && <span class="soon-tag">coming soon</span>}
+                  {onPage.has(w.type) && <span class="soon-tag">on the page</span>}
+                  <span class="meta">{w.help}</span>
                 </span>
               </label>
             ))}
           </fieldset>
           <div class="step-actions">
-            <button class="btn btn--primary" type="submit">Add the ticked elements</button>
+            <button class="btn btn--primary" type="submit">Add the ticked widgets</button>
           </div>
           <p class="form-status" data-step-status role="status"></p>
         </form>
@@ -215,7 +208,7 @@ const checklist = [
       </section>
 
       <section class="setup-step" id="step-details" aria-labelledby="step-details-h">
-        <h2 id="step-details-h"><span class="step-num">5</span> Name and page details</h2>
+        <h2 id="step-details-h"><span class="step-num">5</span> Circle details</h2>
         <form class="stack" data-step-form="details">
           <label>
             Circle name
@@ -227,7 +220,7 @@ const checklist = [
           </label>
           <label>
             How to join (shown when stewards click “How to join”)
-            <textarea name="howToJoin" rows="4" maxlength="4000" placeholder="Explain how stewards can get involved, meeting times, or what skills help most…">{circle.how_to_join}</textarea>
+            <textarea name="howToJoin" rows="4" maxlength="4000">{circle.how_to_join.trim() || HOW_TO_JOIN_SAMPLE}</textarea>
           </label>
           <CircleColorSelect availableColors={availableColors} selectedToken={variant} />
 
@@ -548,38 +541,45 @@ const checklist = [
     async welcome(form, status) {
       const text = String(new FormData(form).get("text") ?? "");
       if (!text.trim()) {
-        document.getElementById("step-aims")?.scrollIntoView({ block: "start" });
+        document.getElementById("step-about")?.scrollIntoView({ block: "start" });
         return;
       }
       status.textContent = "Saving…";
-      const added = await post("/api/circles/elements", { action: "add", slug, key: "welcome" });
-      const saved = added.ok && (await post("/api/circles/elements", { action: "save", slug, key: "welcome", text }));
-      if (saved && saved.ok) return reloadAt("step-aims");
+      const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const html = text.trim().split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
+      let key = form.dataset.welcomeKey ?? "";
+      const added = key
+        ? { ok: true, data: {} as Record<string, any> }
+        : await post("/api/circles/elements", { action: "add", slug, key: "text", title: "Welcome" });
+      if (!key) key = added.data.key ?? "";
+      const saved = added.ok && (await post("/api/circles/elements", { action: "save", slug, key, title: "Welcome", html }));
+      if (saved && saved.ok) return reloadAt("step-about");
       status.textContent = (saved && saved.data.error) || added.data.error || "Couldn’t save the welcome statement.";
     },
-    async aims(form, status) {
+    async about(form, status) {
       const fields = new FormData(form);
       status.textContent = "Saving…";
-      const res = await post("/api/circles/aims-domain", {
-        action: "propose",
-        circleId,
-        aims: fields.get("aims"),
-        domain: fields.get("domain"),
-      });
+      const payload: Record<string, unknown> = {
+        slug,
+        aboutHtml: fields.get("aboutHtml"),
+        aboutApprovedCircle: fields.get("aboutApprovedCircle") === "on",
+      };
+      if (form.querySelector("[name=aboutApprovedParent]")) payload.aboutApprovedParent = fields.get("aboutApprovedParent") === "on";
+      const res = await post("/api/circles/update", payload);
       if (res.ok) return reloadAt("step-members");
-      status.textContent = res.data.error ?? "Couldn’t save Purpose/Aim and Domain.";
+      status.textContent = res.data.error ?? "Couldn’t save About this circle.";
     },
     async elements(form, status) {
       const keys = new FormData(form).getAll("elements").map(String);
       if (keys.length === 0) {
-        status.textContent = "Tick the elements you want to add first.";
+        status.textContent = "Tick the widgets you want to add first.";
         return;
       }
       status.textContent = "Adding…";
       for (const key of keys) {
         const res = await post("/api/circles/elements", { action: "add", slug, key });
         if (!res.ok) {
-          status.textContent = res.data.error ?? "Couldn’t add that element.";
+          status.textContent = res.data.error ?? "Couldn’t add that widget.";
           return;
         }
       }

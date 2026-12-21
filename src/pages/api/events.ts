@@ -10,6 +10,7 @@ import {
   isRepeatRule,
   repeatOccurrences,
 } from "../../lib/events";
+import { formTimeToUtc, isValidTimeZone, utcToZonedWallTime } from "../../lib/timezones";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
@@ -30,9 +31,17 @@ export const POST: APIRoute = async ({ request }) => {
   const body = (input ?? {}) as Record<string, unknown>;
   const title = String(body.title ?? "").trim();
   const description = String(body.description ?? "").trim();
-  const startsAt = String(body.startsAt ?? "").trim();
+  // Time zones (2026-12-21): the form sends wall-clock times ("2026-12-21T14:00") and the zone
+  // they were typed in; they are stored as UTC. Times that already end in "Z" are kept as is.
+  const timeZoneRaw = String(body.timeZone ?? "").trim() || "UTC";
+  if (!isValidTimeZone(timeZoneRaw)) {
+    return Response.json({ error: "Choose a valid time zone." }, { status: 400 });
+  }
+  const timeZone = timeZoneRaw;
+  const startsAtRaw = String(body.startsAt ?? "").trim();
   const endsAtRaw = String(body.endsAt ?? "").trim();
-  const endsAt = endsAtRaw || null;
+  const startsAt = startsAtRaw ? (formTimeToUtc(startsAtRaw, timeZone) ?? "invalid") : "";
+  const endsAt = endsAtRaw ? (formTimeToUtc(endsAtRaw, timeZone) ?? "invalid") : null;
   const location = String(body.location ?? "").trim();
   const visibility = String(body.visibility ?? "");
   const podId = body.podId == null || body.podId === "" ? null : Number(body.podId);
@@ -89,13 +98,14 @@ export const POST: APIRoute = async ({ request }) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(repeatUntil) || Number.isNaN(Date.parse(repeatUntil))) {
       return Response.json({ error: "Choose the date the repeats end." }, { status: 400 });
     }
-    if (repeatUntil < startsAt.slice(0, 10)) {
+    // The end date is a date in the event's own zone.
+    if (repeatUntil < utcToZonedWallTime(startsAt, timeZone).slice(0, 10)) {
       return Response.json({ error: "The repeats must end after the first meeting." }, { status: 400 });
     }
     if (Date.parse(repeatUntil) - Date.parse(startsAt) > MAX_REPEAT_DAYS * 86400000) {
       return Response.json({ error: "Repeats can run for up to two years." }, { status: 400 });
     }
-    const all = repeatOccurrences(startsAt, endsAt, repeatRule, repeatUntil);
+    const all = repeatOccurrences(startsAt, endsAt, repeatRule, repeatUntil, timeZone);
     if (all.length >= MAX_OCCURRENCES) {
       return Response.json(
         { error: `That would make more than ${MAX_OCCURRENCES - 1} meetings. Choose an earlier end date.` },
@@ -110,6 +120,7 @@ export const POST: APIRoute = async ({ request }) => {
     description: description.slice(0, 4000),
     startsAt,
     endsAt,
+    timeZone,
     location: location.slice(0, 200),
     visibility,
     eventType,

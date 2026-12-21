@@ -1,4 +1,7 @@
 ---
+// A circle's page (client revisions 2026-12-21). At the top: the circle's details (name, one-line
+// purpose, colour mark, Created, Subcircle of, status, members' faces, How to join) and "About this
+// circle". Below: the widgets the circle chose, in its order (src/lib/circle-elements.ts).
 import { markOnboardingStep } from "../../../lib/db";
 import PersonName from "../../../components/PersonName.astro";
 import Base from "../../../layouts/Base.astro";
@@ -10,17 +13,21 @@ import ForumCreateDialog from "../../../components/ForumCreateDialog.astro";
 import { CHAT_LABEL_MAX, CHAT_LINKS_MAX, FORUM_VISIBILITY_LABELS, chatServiceName } from "../../../lib/forums";
 import { agendaHref, decisionsHref, quadrantLabel, quadrantOf, sortByPriority } from "../../../lib/agenda";
 import "../../../styles/agenda.css";
-import RichTextEditor from "../../../components/RichTextEditor.astro";
 import WeAllCircle from "../../../components/WeAllCircle.astro";
 import { resolveAvatarSrc } from "../../../lib/avatars";
 import { currentUser, hasRole } from "../../../lib/auth";
-import { formatElementDate, layoutRows, optionalElement, orderedUnits, reviewIsDue } from "../../../lib/circle-elements";
+import {
+  HOW_TO_JOIN_SAMPLE,
+  aboutDraftLabel,
+  formatElementDate,
+  layoutRows,
+  orderedWidgets,
+  textWidgetHtml,
+  widgetDef,
+} from "../../../lib/circle-elements";
 import { NAMED_ROLE_LABELS, formatTermDate, termHasEnded } from "../../../lib/circle-roles";
 import {
   listMeetingTemplates,
-  aimsDomainApproverCircle,
-  canApproveAimsDomain,
-  getAimsDomain,
   getCircleBySlug,
   getCircleFamily,
   getCoreResource,
@@ -35,6 +42,7 @@ import {
   listCircleMeetingNotes,
   listEventsForUser,
   listProfileCards,
+  listRemovedCircleElementKeys,
   listUserCircles,
 } from "../../../lib/db";
 import { profilePopupData, profilePopupJson, roleText } from "../../../lib/profile-popup";
@@ -51,31 +59,42 @@ const slug = Astro.params.slug ?? "";
 const circle = await getCircleBySlug(slug, user.id);
 if (!circle) return Astro.redirect("/stewards/circles");
 
-const myCircles = await listUserCircles(user.id);
-const members = await listCircleMembers(circle.id);
-await ensureDueRevisits();
-const decisions = await listCircleDecisions(circle.id);
+const isAdmin = hasRole(user, "admin");
+// The page's data, fetched side by side rather than one after another (decisions and agenda
+// wait for any due revisits to be queued first).
+const [myCircles, members, [decisions, agendaItems], meetingTemplates, allMeetingNotes, family, elements, removedWidgets, allCircleForums, userEvents] =
+  await Promise.all([
+    listUserCircles(user.id),
+    listCircleMembers(circle.id),
+    ensureDueRevisits().then(() => Promise.all([listCircleDecisions(circle.id), listAgendaItems(circle.id)])),
+    listMeetingTemplates(circle.id),
+    listCircleMeetingNotes(circle.id),
+    getCircleFamily(circle.id),
+    listCircleElements(circle.id),
+    listRemovedCircleElementKeys(circle.id),
+    listCircleForums(circle.id),
+    listEventsForUser(user.id),
+  ]);
 // Agenda (Roadmap 8.1): open items by priority; members see how many suggestions are waiting.
-const agendaItems = await listAgendaItems(circle.id);
 const agendaOpen = sortByPriority(agendaItems.filter((i) => i.status === "open"));
 const agendaSuggested = agendaItems.filter((i) => i.status === "suggested");
-const canContribute = !!circle.membership || hasRole(user, "admin");
-// Meeting notes templates (Roadmap 4.4, Q4.8): listed in the Meeting notes section. Members and
-// admins (who can see the circle's Commons) get links to them.
-const notesTemplates = circleTemplates(await listMeetingTemplates(circle.id));
+const canContribute = !!circle.membership || isAdmin;
+// Circle details and widgets: members who hold a role in this circle, and site admins.
+const canEdit = circle.membership === "lead" || isAdmin;
+// Meeting notes templates (Roadmap 4.4, Q4.8): listed in the Meeting notes widget.
+const notesTemplates = circleTemplates(meetingTemplates);
 const templatesHref = `/stewards/commons/templates/${circle.slug}`;
 // Meeting notes (Roadmap 7.5): newest meeting first. Members and admins see all of them; other
 // stewards only notes for all stewards (7.3). ?notes=<id> picks which one is shown.
-const meetingNotes = (await listCircleMeetingNotes(circle.id)).filter(
+const meetingNotes = allMeetingNotes.filter(
   (n) => canContribute || n.visibility === "stewards",
 );
 const wantedNotes = Number(Astro.url.searchParams.get("notes")) || 0;
 const shownNotes = meetingNotes.find((n) => n.id === wantedNotes) ?? meetingNotes[0] ?? null;
 const todayDate = new Date().toISOString().slice(0, 10);
-const canEdit = circle.membership === "lead" || hasRole(user, "admin");
 const agendaWaiting = canContribute ? agendaSuggested.length : 0;
 const memberIds = new Set(members.map((m) => m.user_id));
-const family = await getCircleFamily(circle.id);
+const isCentral = circle.slug === "central";
 const myRoles = members.find((m) => m.user_id === user.id)?.roles ?? [];
 const myRoleText = myRoles.length
   ? myRoles.map((r) => NAMED_ROLE_LABELS[r.role]).join(" & ")
@@ -89,125 +108,158 @@ const endedTerms = canEdit
         .map((r) => ({ name: m.display_name, role: NAMED_ROLE_LABELS[r.role], ended: r.term_ends_on! })),
     )
   : [];
-const inviteCandidates = canContribute
-  ? (await listActiveStewardsSimple()).filter((s) => !memberIds.has(s.id))
-  : [];
-// Sociocratic elements (Roadmap Phase 4, Q4.1, Q4.7). Standard clusters are on every circle:
-// Purpose/Aim & Domain (with the ToR link below), Meetings & events beside Meeting notes, Agenda beside
-// Decision log, and Resources. Optional add-ons show once added (Welcome included, Q4.5), in the
-// order the circle chose; add-ons can sit side by side. Parent circle sits under the name.
-const elements = await listCircleElements(circle.id);
-// Forum (Roadmap 9.1, 9.6; Q9.1, Q9.2): the circle's boards this person can open, and its outside
-// group chat links (members and admins only, since they're invite links).
-const circleForums = (await listCircleForums(circle.id)).filter((f) => canContribute || f.visibility === "stewards");
-const circleChatLinks = canContribute ? await listChatLinks({ circleId: circle.id }) : [];
-const showWelcome = elements.has("welcome") && circle.welcome_note.trim() !== "";
-const addOnVisible = (key: string) => {
-  const e = optionalElement(key);
+const [inviteStewards, circleChatLinks, profileCards, tor] = await Promise.all([
+  canContribute ? listActiveStewardsSimple() : Promise.resolve([]),
+  canContribute ? listChatLinks({ circleId: circle.id }) : Promise.resolve([]),
+  listProfileCards(members.map((m) => m.user_id)),
+  // Terms of Reference link (Roadmap 3.8): the built-in "ToR & Decision Log" resource,
+  // which only circle members and admins can open.
+  canContribute ? getCoreResource(circle.id, "tor_decisions") : Promise.resolve(null),
+]);
+const inviteCandidates = inviteStewards.filter((s) => !memberIds.has(s.id));
+
+// About this circle: everyone who can see the circle sees it, with "Draft – pending … approval"
+// until both boxes are ticked (trust-based; Central Circle has no parent).
+const parentName = isCentral ? null : family.parent?.name ?? "Central Circle";
+const aboutDraft = aboutDraftLabel({
+  circleName: circle.name,
+  parentName,
+  approvedByCircle: !!circle.about_approved_circle,
+  approvedByParent: !!circle.about_approved_parent,
+});
+const aboutHtml = cleanRichText(circle.about_html);
+const howToJoin = circle.how_to_join.trim() || HOW_TO_JOIN_SAMPLE;
+
+// Widgets, in the order the circle chose; widgets can sit side by side.
+// Forum (Roadmap 9.1, 9.6): the circle's boards this person can open, and its outside group chat
+// links (members and admins only, since they're invite links).
+const circleForums = allCircleForums.filter((f) => canContribute || f.visibility === "stewards");
+const textHtml = (key: string) => {
   const row = elements.get(key);
-  if (!e || !row) return false;
-  if (key === "welcome") return showWelcome || canEdit;
-  if (e.kind === "forum") return canContribute || circleForums.length > 0;
-  // Empty add-ons only show to people who can fill them in.
-  return canEdit || e.kind === "soon" || (e.kind === "date" ? !!row.value_date : row.body_html.trim() !== "");
+  return row ? cleanRichText(textWidgetHtml(key, row, circle.welcome_note)) : "";
 };
-const units = orderedUnits(elements).filter((u) => u.locked || addOnVisible(u.key));
-// Units sharing a row sit side by side: each gets a share of the 6-column grid (Q4.7).
-const spanOf = new Map(layoutRows(units).flatMap((row) => row.map((u) => [u.key, 6 / row.length] as const)));
+const widgets = orderedWidgets(elements, removedWidgets).filter((w) => {
+  if (w.type === "forum") return canContribute || circleForums.length > 0;
+  // Empty Text / Photo widgets only show to people who can fill them in.
+  if (w.type === "text") return canEdit || textHtml(w.key) !== "";
+  return true;
+});
+// Widgets sharing a row sit side by side: each gets a share of the 6-column grid.
+const spanOf = new Map(layoutRows(widgets).flatMap((row) => row.map((u) => [u.key, 6 / row.length] as const)));
 const span = (key: string) => spanOf.get(key) ?? 6;
-const unitId = (key: string) =>
-  ({ welcome: "welcome", aims_domain: "aims-domain", meetings: "meetings", agenda_decisions: "agenda-decisions", resources: "resources" })[key] ??
+const widgetId = (key: string, type: string) =>
+  ({ events: "events", meeting_notes: "meeting-notes", decisions: "agenda-decisions", resources: "resources", forum: "el-forum" })[type] ??
   `el-${key}`;
-const relatedEvents = (await listEventsForUser(user.id))
+const relatedEvents = userEvents
   .filter((e) => e.circle_name === circle.name && !e.cancelled_at)
   .slice(0, 5);
+const addEventHref = `/stewards/events?new=1&circle=${encodeURIComponent(circle.slug)}`;
 
 const variant = circle.color_token;
 
-// Member list with photos; each opens the profile pop-up (Roadmap 3.2).
-const profileCards = await listProfileCards(members.map((m) => m.user_id));
+// Members: up to 8 faces in the header, then "+N more". The faces open a pop-up listing everyone
+// with their roles; picking a person shows their profile beside the list, with a message button.
+const FACES_SHOWN = 8;
 const memberRows = members.map((m) => {
   const card = profileCards.get(m.user_id);
   const role = roleText(m.roles.map((r) => r.role), m.via);
-  return { m, card, popup: card ? profilePopupJson(profilePopupData(card, role, user.id)) : null };
+  return {
+    m,
+    role,
+    avatar: resolveAvatarSrc(card?.avatar_url ?? m.avatar_url, m.display_name),
+    profile: card ? profilePopupJson(profilePopupData(card, role, user.id)) : null,
+  };
 });
+const faces = memberRows.slice(0, FACES_SHOWN);
+const moreFaces = Math.max(0, memberRows.length - FACES_SHOWN);
 
-// Terms of Reference link (Roadmap 3.8): the built-in "ToR & Decision Log" resource,
-// which only circle members and admins can open.
-const tor = canContribute ? await getCoreResource(circle.id, "tor_decisions") : null;
-
-// Purpose/Aim & Domain (Roadmap 3.4). Everyone sees the approved version; members and approvers also
-// see a change waiting for approval. Approvers: the parent circle's named roles, or admins (Q3.1, Q3.2).
-const aimsDomain = await getAimsDomain(circle.id);
-const canApproveAd = await canApproveAimsDomain(circle.id, { id: user.id, isAdmin: hasRole(user, "admin") });
-const adApprover = await aimsDomainApproverCircle(circle.id);
-const adApproverText = adApprover
-  ? adApprover.id === circle.id
-    ? `${adApprover.name}’s named roles or an admin`
-    : `a named role of ${adApprover.name} or an admin`
-  : "an admin";
-const showAdPending = !!aimsDomain.pending && (canContribute || canApproveAd);
-const adDraft = aimsDomain.pending ?? aimsDomain.approved;
-const shortDate = (iso: string | null) => (iso ? formatTermDate(iso.slice(0, 10)) : "");
-// A new circle shows "Waiting for approval" until its first Purpose/Aim & Domain are approved (Q4.3).
-const waitingForApproval = !aimsDomain.approved && !!aimsDomain.pending;
 
 // "On this page" jump links (Roadmap 3.3), in page order.
-const toc = units
-  .filter((u) => u.key !== "welcome" || showWelcome)
-  .map((u) => ({
-    id: unitId(u.key),
-    label: u.key === "welcome" ? "Welcome" : u.key === "aims_domain" ? "Purpose/Aim & Domain" : u.label,
-  }));
-const soonNote = (what: string) => `Coming soon: ${what}.`;
+const toc = [
+  { id: "about", label: "About this circle" },
+  ...widgets.map((w) => ({ id: widgetId(w.key, w.type), label: w.label })),
+];
+const envelopeSvg =
+  '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M3 6h18v12H3z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="m3 7 9 7 9-7"/></svg>';
 ---
 <Base title={circle.name} active="circles" user={user}>
   <CirclesSubnav active={circle.slug} myCircles={myCircles} />
 
-  <header class="circle-hero">
+  <header class="circle-hero" data-circle-details>
     <WeAllCircle variant={variant} size={64} animate={true} dormant={circle.status === "dormant"} />
     <div>
       <div class="circle-hero__title">
         <h1>{circle.name}</h1>
-        {waitingForApproval && (
-          <span class="waiting-tag" title={`Its Purpose/Aim and Domain are waiting for approval by ${adApproverText}`}>Waiting for approval</span>
-        )}
         {canEdit && (
           <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit`}>Edit page</a>
         )}
       </div>
       <p class="parent-line created-line" data-circle-created>Created: <time datetime={circle.created_on}>{formatElementDate(circle.created_on)}</time></p>
-      {family.parent && (
-        <p class="parent-line">Part of: <a href={`/stewards/circles/${family.parent.slug}`}>{family.parent.name}</a></p>
+      {family.parent && !isCentral && (
+        <p class="parent-line" data-circle-parent>Subcircle of: <a href={`/stewards/circles/${family.parent.slug}`}>{family.parent.name}</a></p>
       )}
       <p class="lede">{circle.description}</p>
+      <div class="member-faces" id="members">
+        <button
+          type="button"
+          class="member-faces__btn"
+          data-open-members
+          aria-haspopup="dialog"
+          aria-label={`${circle.member_count} members: see everyone`}
+        >
+          <span class="member-faces__count">{circle.member_count} members</span>
+          {faces.length > 0 && (
+            <span class="member-faces__stack" data-member-faces>
+              {faces.map((f) => (
+                <img src={f.avatar} alt="" width="32" height="32" loading="lazy" decoding="async" title={f.m.display_name} />
+              ))}
+            </span>
+          )}
+          {moreFaces > 0 && <span class="member-faces__more" data-faces-more>+{moreFaces} more</span>}
+        </button>
+      </div>
       <p class="meta">
-        {circle.member_count} members
-        {circle.status === "dormant" && " · dormant"}
+        <span data-circle-status>{circle.status === "dormant" ? "Inactive" : "Active"}</span>
         {myRoleText && ` · you are ${/^[AEIOU]/.test(myRoleText) ? "an" : "a"} ${myRoleText}`}
       </p>
       {family.children.length > 0 && (
         <p class="family">
-          {(
-            <span>
-              Sub-circles:{" "}
-              {family.children.map((c, i) => (
-                <>
-                  {i > 0 && ", "}
-                  <a href={`/stewards/circles/${c.slug}`}>{c.name}</a>
-                </>
-              ))}
-            </span>
-          )}
+          Subcircles:{" "}
+          {family.children.map((c, i) => (
+            <>
+              {i > 0 && ", "}
+              <a href={`/stewards/circles/${c.slug}`}>{c.name}</a>
+            </>
+          ))}
         </p>
+      )}
+      {!circle.membership && (
+        <div class="join-row">
+          {circle.pending_request ? (
+            <p class="note">Your join request is pending approval.</p>
+          ) : (
+            <button class="btn btn--accent" type="button" id="how-to-join-btn">How to join</button>
+          )}
+        </div>
       )}
     </div>
   </header>
 
+  {!circle.membership && (
+    <dialog id="how-to-join-dialog" class="circle-dialog popup popup--small">
+      <h2>How to join {circle.name}</h2>
+      <p class="htj-body" data-how-to-join-text>{howToJoin}</p>
+      <div class="dialog-actions">
+        <a class="btn btn--primary" href="/stewards/commons/how-to-join">Read the joining guide</a>
+        <button class="btn btn--quiet" type="button" id="htj-close-btn">Close</button>
+      </div>
+    </dialog>
+  )}
+
   {canEdit && circle.setup_completed === 0 && (
     <section class="circle-notice">
       <p>
-        This circle hasn’t finished its setup yet. It needs Purpose/Aim and Domain and a Leader.{" "}
+        This circle hasn’t finished its setup yet. It needs a Leader.{" "}
         <a class="btn btn--primary" href={`/stewards/circles/${circle.slug}/setup`}>Complete circle setup →</a>
       </p>
     </section>
@@ -225,482 +277,336 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     </section>
   )}
 
-  {!circle.membership && (
-    <section class="circle-section">
-      {circle.pending_request ? (
-        <p class="note">Your join request is pending approval.</p>
-      ) : circle.status === "active" ? (
-        <button class="btn btn--accent" type="button" id="how-to-join-btn">
-          How to join
-        </button>
-      ) : (
-        <p class="note">This circle is dormant and not open for joins.</p>
-      )}
-      <p id="join-status" role="status"></p>
-
-      <dialog id="how-to-join-dialog" class="circle-dialog popup popup--small">
-        <h2>How to join {circle.name}</h2>
-        <p class="htj-body">
-          {circle.how_to_join.trim() ||
-            "Circles grow by invitation. Reach out to a circle lead to learn about joining."}
-        </p>
-        <div class="dialog-actions">
-          <a class="btn btn--primary" href="/stewards/commons/how-to-join">Read the joining guide</a>
-          <button class="btn btn--quiet" type="button" id="htj-close-btn">Close</button>
-        </div>
-      </dialog>
-    </section>
-  )}
-
   <div class="circle-layout">
     <aside class="circle-side">
-      {(
-        <section class="circle-section" id="members" aria-labelledby="members-heading">
-          <h2 id="members-heading">Members</h2>
-          {memberRows.length === 0 ? (
-            <p class="meta">No members yet.</p>
-          ) : (
-            <ul class="member-list">
-              {memberRows.map(({ m, card, popup }) => {
-                const avatar = resolveAvatarSrc(card?.avatar_url ?? m.avatar_url, m.display_name);
-                const details = (
-                  <>
-                    <img src={avatar} alt="" width="40" height="40" loading="lazy" decoding="async" />
-                    <span class="member__text">
-                      <span class="member__name">{m.display_name}</span>
-                      <span class="member__roles">
-                        {m.roles.length === 0 && m.via.length === 0 && "Member"}
-                        {m.roles.map((r, i) => (
-                          <>
-                            {i > 0 && " · "}
-                            {NAMED_ROLE_LABELS[r.role]}
-                            {r.term_ends_on && (
-                              <span class:list={["term", { "term--ended": termHasEnded(r.term_ends_on) }]}>
-                                {termHasEnded(r.term_ends_on)
-                                  ? ` (term ended ${formatTermDate(r.term_ends_on)})`
-                                  : ` (until ${formatTermDate(r.term_ends_on)})`}
-                              </span>
-                            )}
-                          </>
-                        ))}
-                        {m.via.length > 0 && (
-                          <span class="via">
-                            {m.roles.length > 0 && " · "}
-                            {roleText([], m.via)}
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                  </>
-                );
-                return (
-                  <li>
-                    {popup ? (
-                      <button type="button" class="member" data-profile={popup}>
-                        {details}
-                      </button>
-                    ) : (
-                      <div class="member">{details}</div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {canContribute && inviteCandidates.length > 0 && (
-            <button class="btn btn--quiet invite-open" type="button" id="invite-open">
-              Invite a steward
-            </button>
-          )}
-        </section>
-      )}
-
-      {(toc.length > 0 || tor) && (
-        <nav class="circle-toc" aria-label="On this page">
-          <h2>On this page</h2>
-          <ul>
-            {toc.map((t) => (
-              <li><a href={`#${t.id}`}>{t.label}</a></li>
-            ))}
-          </ul>
-          {tor && (
-            <p class="tor-link">
-              <a href={`/stewards/commons/${tor.id}`}>Terms of Reference →</a>
-            </p>
-          )}
-        </nav>
-      )}
+      <nav class="circle-toc" aria-label="On this page">
+        <h2>On this page</h2>
+        <ul>
+          {toc.map((t) => (
+            <li><a href={`#${t.id}`}>{t.label}</a></li>
+          ))}
+        </ul>
+        {tor && (
+          <p class="tor-link">
+            <a href={`/stewards/commons/${tor.id}`}>Terms of Reference →</a>
+          </p>
+        )}
+      </nav>
     </aside>
 
     <div class="circle-main">
-      {units.map((u) =>
-            u.key === "welcome" ? (
-        <>
-          {showWelcome ? (
-            <section class="circle-section circle-welcome" id="welcome" aria-labelledby="welcome-heading" data-span={span(u.key)}>
-              <h2 id="welcome-heading">Welcome</h2>
-              <p class="welcome">{circle.welcome_note}</p>
-            </section>
-          ) : (
-            <section class="circle-section circle-welcome circle-welcome--empty" id="welcome" data-span={span(u.key)}>
-              <p class="meta">
-                No welcome statement yet.{" "}
-                <a href={`/stewards/circles/${circle.slug}/edit#el-welcome`}>Add one</a> to greet visitors to this page.
-              </p>
-            </section>
-          )}
-        </>
-            ) : u.key === "aims_domain" ? (
-      <section class="circle-section aims-domain" id="aims-domain" aria-labelledby="aims-domain-heading">
+      <section class="circle-section circle-about" id="about" aria-labelledby="about-heading" data-circle-about>
         <div class="section-head">
-          <h2 id="aims-domain-heading">Purpose/Aim &amp; Domain</h2>
-          {canContribute && (
-            <button class="btn btn--quiet" type="button" id="ad-edit-open">
-              {aimsDomain.approved || aimsDomain.pending ? "Propose a change" : "Add Purpose/Aim & Domain"}
-            </button>
+          <h2 id="about-heading">
+            About this circle
+            {aboutDraft && <em class="about-draft" data-about-draft>{aboutDraft}</em>}
+          </h2>
+          {canEdit && (
+            <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit#about`}>Edit</a>
           )}
         </div>
-        {aimsDomain.approved ? (
-          <>
-            <div class="ad-grid" data-ad-approved>
-              <div>
-                <h3>Purpose/Aim</h3>
-                <p class="ad-help">What do we want to accomplish?</p>
-                <div class="rich-text" set:html={cleanRichText(aimsDomain.approved.aims_html)} />
-              </div>
-              <div>
-                <h3>Domain</h3>
-                <p class="ad-help">What are the areas of activity?</p>
-                <div class="rich-text" set:html={cleanRichText(aimsDomain.approved.domain_html)} />
-              </div>
-            </div>
-            <p class="meta">
-              Approved {shortDate(aimsDomain.approved.reviewed_at)}
-              {aimsDomain.approved.reviewed_by_name && ` by ${aimsDomain.approved.reviewed_by_name}`}
-            </p>
-          </>
+        {aboutHtml ? (
+          <div class="rich-text" set:html={aboutHtml} />
         ) : (
-          <p class="meta">No Purpose/Aim &amp; Domain agreed yet.</p>
-        )}
-
-        {showAdPending && aimsDomain.pending && (
-          <div class="ad-pending" data-ad-pending>
-            <p>
-              <strong>Proposed change pending approval.</strong>{" "}
-              {aimsDomain.pending.proposed_by_name} proposed it on {shortDate(aimsDomain.pending.proposed_at)}.
-              It needs approval by {adApproverText}.
-            </p>
-            <details open={canApproveAd}>
-              <summary>{canApproveAd ? "Proposed text" : "See the proposed text"}</summary>
-              <div class="ad-grid">
-                <div>
-                  <h3>Purpose/Aim (proposed)</h3>
-                  <div class="rich-text" set:html={cleanRichText(aimsDomain.pending.aims_html)} />
-                </div>
-                <div>
-                  <h3>Domain (proposed)</h3>
-                  <div class="rich-text" set:html={cleanRichText(aimsDomain.pending.domain_html)} />
-                </div>
-              </div>
-            </details>
-            {canApproveAd && (
-              <>
-              <form class="ad-review" id="ad-review" data-version-id={aimsDomain.pending.id}>
-                <label>
-                  Note <span class="meta">(optional; shown to the circle if you decline)</span>
-                  <input name="note" maxlength="1000" />
-                </label>
-                <div class="dialog-actions">
-                  <button class="btn btn--primary" type="submit" value="approve">Approve</button>
-                  <button class="btn btn--quiet" type="submit" value="decline">Decline</button>
-                </div>
-                <p class="form-status" data-ad-review-status role="status"></p>
-              </form>
-              {/* Inline, right after the form, so Approve works even if it's clicked before the page's
-                  other scripts have loaded (otherwise the browser just reloads the page). */}
-              <script is:inline>
-                (() => {
-                  const form = document.getElementById("ad-review");
-                  if (!form) return;
-                  form.addEventListener("submit", async (event) => {
-                    event.preventDefault();
-                    const action = event.submitter && event.submitter.value === "decline" ? "decline" : "approve";
-                    const statusEl = form.querySelector("[data-ad-review-status]");
-                    if (statusEl) statusEl.textContent = action === "approve" ? "Approving…" : "Declining…";
-                    const res = await fetch("/api/circles/aims-domain", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({
-                        action,
-                        versionId: Number(form.dataset.versionId),
-                        note: new FormData(form).get("note"),
-                      }),
-                    });
-                    const json = await res.json().catch(() => ({}));
-                    if (!res.ok) {
-                      if (statusEl) statusEl.textContent = json.error || "Something went wrong.";
-                      return;
-                    }
-                    location.hash = "aims-domain";
-                    location.reload();
-                  });
-                })();
-              </script>
-              </>
-            )}
-          </div>
-        )}
-
-        {aimsDomain.declined && canContribute && (
-          <p class="note ad-declined">
-            The last proposed change was declined
-            {aimsDomain.declined.reviewed_by_name && ` by ${aimsDomain.declined.reviewed_by_name}`} on{" "}
-            {shortDate(aimsDomain.declined.reviewed_at)}
-            {aimsDomain.declined.review_note ? `: “${aimsDomain.declined.review_note}”` : "."}
-          </p>
-        )}
-        {tor && (
-          <p class="tor-link tor-link--under-ad">
-            <a href={`/stewards/commons/${tor.id}`}>Read the full Terms of Reference →</a>
-          </p>
+          <p class="meta">Nothing written yet.</p>
         )}
       </section>
-            ) : u.key === "meetings" ? (
-              <div class="cluster" id="meetings" data-span="6">
-        <section class="circle-section" id="events" aria-labelledby="events-heading">
-          <h2 id="events-heading">Meetings &amp; events</h2>
-          {relatedEvents.length === 0 ? (
-            <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
-          ) : (
-            <ul class="event-list">
-              {relatedEvents.map((e) => (
-                <li>
-                  <time datetime={e.starts_at}>{e.starts_at.slice(0, 10)}</time>
-                  <div>
-                    <a href={`/stewards/events#event-${e.id}`}>{e.title}</a>
-                    {e.location && <div class="meta">{e.location}</div>}
-                    {e.notes_id && <div class="meta"><a href={`/stewards/meetings/${e.notes_id}`}>Meeting notes →</a></div>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      <section class="circle-section" id="meeting-notes" aria-labelledby="meeting-notes-heading">
-        <h2 id="meeting-notes-heading">Meeting notes</h2>
-        <div class="notes-bar">
-          {meetingNotes.length > 0 && (
-            <label class="notes-picker">
-              Meeting
-              <select data-notes-picker>
-                {meetingNotes.map((n) => (
-                  <option value={String(n.id)} selected={n.id === shownNotes?.id}>
-                    {n.meeting_date} · {n.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {canContribute && (
-            <button type="button" class="btn btn--accent notes-add" data-open-add-notes aria-label="Add notes for a meeting that wasn’t scheduled">
-              + Add notes
-            </button>
-          )}
-        </div>
-        {meetingNotes.length === 0 ? (
-          <p class="meta" data-no-notes>
-            No meeting notes yet. Notes are made automatically from the circle’s template when each scheduled meeting starts.
-            {canContribute && " Use + Add notes for a meeting that wasn’t scheduled."}
-          </p>
-        ) : (
-          meetingNotes.map((n) => (
-            <div class="notes-preview" data-notes-preview={n.id} hidden={n.id !== shownNotes?.id}>
-              <p class="meta">
-                {MEETING_TYPE_LABELS[n.meeting_type]} · {NOTES_VISIBILITY_LABELS[n.visibility]}
-                {n.updated_by_name && ` · last edited by ${n.updated_by_name}`}
-              </p>
-              <div class="rich-text notes-preview__body" set:html={cleanRichText(n.body_html)} />
-              <p><a href={`/stewards/meetings/${n.id}`} data-open-notes>{canContribute ? "Open and edit these notes →" : "Open these notes →"}</a></p>
-            </div>
-          ))
-        )}
-        <h3 class="templates-heading">Templates</h3>
-        <ul class="template-list">
-          {notesTemplates.map((t) => (
-            <li>
-              {canContribute ? (
-                <a href={`${templatesHref}#${t.kind === "custom" ? `template-${t.id}` : `template-${t.kind}`}`}>{t.label}</a>
-              ) : (
-                t.label
+
+      {widgets.map((w) =>
+        w.type === "events" ? (
+          <section class="circle-section widget" id="events" aria-labelledby="events-heading" data-span={span(w.key)} data-widget={w.key}>
+            <div class="section-head">
+              <h2 id="events-heading">{w.label}</h2>
+              {canContribute && (
+                <a class="btn btn--quiet" href={addEventHref} data-add-circle-event>Add meeting/event</a>
               )}
-              {t.kind !== "custom" && !t.usesStandard && <span class="meta"> · this circle’s own version</span>}
-            </li>
-          ))}
-        </ul>
-        {canContribute && <p class="meta"><a href={templatesHref}>See or change the templates →</a></p>}
-      </section>
-              </div>
-            ) : u.key === "agenda_decisions" ? (
-              <div class="cluster" id="agenda-decisions" data-span="6">
-      <section class="circle-section" id="agenda" aria-labelledby="agenda-heading">
-        <h2 id="agenda-heading">Agenda</h2>
-        {agendaOpen.length === 0 ? (
-          <p class="meta">Nothing on the agenda right now.</p>
-        ) : (
-          <ul class="agenda-mini" data-agenda-mini>
-            {agendaOpen.slice(0, 5).map((i) => (
-              <li>
-                <span class={`priority-tag priority-tag--${quadrantOf(i)}`}>{quadrantLabel(i)}</span>
-                <a href={agendaHref(circle.slug, i.id)}>{i.title}</a>
-              </li>
-            ))}
-          </ul>
-        )}
-        {agendaOpen.length > 5 && <p class="meta">and {agendaOpen.length - 5} more.</p>}
-        {agendaWaiting > 0 && (
-          <p class="meta" data-agenda-waiting>
-            {agendaWaiting === 1 ? "1 suggestion is" : `${agendaWaiting} suggestions are`} waiting for approval.
-          </p>
-        )}
-        <div class="dir-actions">
-          {canContribute && (
-            <button type="button" class="btn btn--quiet" data-open-agenda-add>{canEdit ? "+ Add to agenda" : "+ Suggest an item"}</button>
-          )}
-          <a href={agendaHref(circle.slug)}>Open the agenda →</a>
-        </div>
-      </section>
-        <section class="circle-section" id="decisions" aria-labelledby="decisions-heading">
-          <h2 id="decisions-heading">Decision log</h2>
-          {decisions.length === 0 ? (
-            <p class="meta">No decisions recorded yet.</p>
-          ) : (
-            <ul class="resource-list">
-              {decisions.slice(0, 5).map((d) => (
+            </div>
+            {relatedEvents.length === 0 ? (
+              <p class="meta">No circle events yet. <a href="/stewards/events">Browse all events</a>.</p>
+            ) : (
+              <ul class="event-list">
+                {relatedEvents.map((e) => (
+                  <li>
+                    <time datetime={e.starts_at}>{e.starts_at.slice(0, 10)}</time>
+                    <div>
+                      <a href={`/stewards/events#event-${e.id}`}>{e.title}</a>
+                      {e.location && <div class="meta">{e.location}</div>}
+                      {e.notes_id && <div class="meta"><a href={`/stewards/meetings/${e.notes_id}`}>Meeting notes →</a></div>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        ) : w.type === "meeting_notes" ? (
+          <section class="circle-section widget" id="meeting-notes" aria-labelledby="meeting-notes-heading" data-span={span(w.key)} data-widget={w.key}>
+            <h2 id="meeting-notes-heading">{w.label}</h2>
+            <div class="notes-bar">
+              {meetingNotes.length > 0 && (
+                <label class="notes-picker">
+                  Meeting
+                  <select data-notes-picker>
+                    {meetingNotes.map((n) => (
+                      <option value={String(n.id)} selected={n.id === shownNotes?.id}>
+                        {n.meeting_date} · {n.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {canContribute && (
+                <button type="button" class="btn btn--accent notes-add" data-open-add-notes aria-label="Add notes for a meeting that wasn’t scheduled">
+                  + Add notes
+                </button>
+              )}
+            </div>
+            {meetingNotes.length === 0 ? (
+              <p class="meta" data-no-notes>
+                No meeting notes yet. Notes are made automatically from the circle’s template when each scheduled meeting starts.
+                {canContribute && " Use + Add notes for a meeting that wasn’t scheduled."}
+              </p>
+            ) : (
+              meetingNotes.map((n) => (
+                <div class="notes-preview" data-notes-preview={n.id} hidden={n.id !== shownNotes?.id}>
+                  <p class="meta">
+                    {MEETING_TYPE_LABELS[n.meeting_type]} · {NOTES_VISIBILITY_LABELS[n.visibility]}
+                    {n.updated_by_name && ` · last edited by ${n.updated_by_name}`}
+                  </p>
+                  <div class="rich-text notes-preview__body" set:html={cleanRichText(n.body_html)} />
+                  <p><a href={`/stewards/meetings/${n.id}`} data-open-notes>{canContribute ? "Open and edit these notes →" : "Open these notes →"}</a></p>
+                </div>
+              ))
+            )}
+            <h3 class="templates-heading">Templates</h3>
+            <ul class="template-list">
+              {notesTemplates.map((t) => (
                 <li>
-                  <a href={decisionsHref(circle.slug, d.id)}><strong>{d.title}</strong></a>
-                  <div class="meta">
-                    Decided {d.decided_at.slice(0, 10)} · logged by <PersonName id={d.created_by} name={d.created_by_name} />
-                    {d.revisit_on && ` · revisit ${d.revisit_on}`}
-                  </div>
-                  {d.detail && <p>{d.detail}</p>}
+                  {canContribute ? (
+                    <a href={`${templatesHref}#${t.kind === "custom" ? `template-${t.id}` : `template-${t.kind}`}`}>{t.label}</a>
+                  ) : (
+                    t.label
+                  )}
+                  {t.kind !== "custom" && !t.usesStandard && <span class="meta"> · this circle’s own version</span>}
                 </li>
               ))}
             </ul>
-          )}
-          <div class="dir-actions">
-            {canEdit && (
-              <button type="button" class="btn btn--quiet" data-open-decision>Insert decision</button>
-            )}
-            <a href={decisionsHref(circle.slug)}>{decisions.length > 5 ? `See all ${decisions.length} decisions →` : "Open the decision log →"}</a>
-          </div>
-        </section>
-              </div>
-            ) : u.key === "resources" ? (
-        <section class="circle-section" id="resources" aria-label="Resources">
-          {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
-          {/* Members see everything; other stewards see what the circle shares with all stewards (Roadmap 6.2). */}
-          <CircleResources
-            circle={circle}
-            userId={user.id}
-            canReview={canEdit}
-            toolbar={true}
-            memberView={canContribute}
-            folderId={Number(Astro.url.searchParams.get("folder")) || null}
-            rootHref={`/stewards/circles/${circle.slug}`}
-            anchor="#resources"
-          />
-        </section>
-            ) : (
-        (() => {
-          const e = optionalElement(u.key)!;
-          const row = elements.get(u.key)!;
-          return e.kind === "forum" ? (
-            <section class="circle-section circle-forum" id="el-forum" aria-labelledby="el-forum-heading" data-span={span(u.key)} data-circle-forum>
-              <div class="section-head">
-                <h2 id="el-forum-heading">{e.label}</h2>
-                {canContribute && (
-                  <button type="button" class="btn btn--quiet" data-open-forum-create data-circle-id={circle.id}>+ New forum</button>
-                )}
-              </div>
-              <p class="ad-help">{e.help}</p>
-              {circleForums.length === 0 ? (
-                <p class="meta">No forums yet.{canContribute && " Any member can start one."}</p>
+            {canContribute && <p class="meta"><a href={templatesHref}>See or change the templates →</a></p>}
+          </section>
+        ) : w.type === "decisions" ? (
+          <div class="cluster widget" id="agenda-decisions" data-span={span(w.key)} data-widget={w.key}>
+            <section class="circle-section" id="decisions" aria-labelledby="decisions-heading">
+              <h2 id="decisions-heading">{w.label}</h2>
+              {decisions.length === 0 ? (
+                <p class="meta">No decisions recorded yet.</p>
               ) : (
-                <ul class="circle-forums">
-                  {circleForums.map((f) => (
-                    <li data-circle-forum-item={f.id}>
-                      <a href={`/stewards/forums/${f.id}`}>{f.title}</a>
-                      <span class="meta">
-                        {" "}· {f.thread_count} thread{f.thread_count === 1 ? "" : "s"} · {FORUM_VISIBILITY_LABELS[f.visibility]}
-                        {f.archived_at && " · archived"}
-                      </span>
+                <ul class="resource-list">
+                  {decisions.slice(0, 5).map((d) => (
+                    <li>
+                      <a href={decisionsHref(circle.slug, d.id)}><strong>{d.title}</strong></a>
+                      <div class="meta">
+                        Decided {d.decided_at.slice(0, 10)} · logged by <PersonName id={d.created_by} name={d.created_by_name} />
+                        {d.revisit_on && ` · revisit ${d.revisit_on}`}
+                      </div>
+                      {d.detail && <p>{d.detail}</p>}
                     </li>
                   ))}
                 </ul>
               )}
-              {canContribute && (circleChatLinks.length > 0 || canEdit) && (
-                <div class="circle-chats" data-circle-chats>
-                  <h3>Outside group chats</h3>
-                  {circleChatLinks.length === 0 ? (
-                    <p class="meta">None listed yet. Add the invite link if the circle also has a WhatsApp, Signal or other group chat.</p>
-                  ) : (
-                    <ul class="circle-forums">
-                      {circleChatLinks.map((l) => (
-                        <li>
-                          <a href={l.url} target="_blank" rel="noopener noreferrer"><strong>{chatServiceName(l.url)}</strong> · {l.label}</a>
-                          {canEdit && (
-                            <button type="button" class="link-btn" data-remove-circle-chat={l.id} aria-label={`Remove ${l.label}`}>Remove</button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {canEdit && circleChatLinks.length < CHAT_LINKS_MAX && (
-                    <form class="circle-chats__add" data-circle-chat-form data-circle-id={circle.id}>
-                      <label>Invite link <input name="url" type="url" required placeholder="https://signal.group/…" /></label>
-                      <label>Name <span class="meta">(optional)</span> <input name="label" maxlength={CHAT_LABEL_MAX} /></label>
-                      <button type="submit" class="btn btn--quiet">Add link</button>
-                      <p role="status" class="form-error" data-circle-chat-status></p>
-                    </form>
-                  )}
-                </div>
+              <div class="dir-actions">
+                {canEdit && (
+                  <button type="button" class="btn btn--quiet" data-open-decision>Insert decision</button>
+                )}
+                <a href={decisionsHref(circle.slug)}>{decisions.length > 5 ? `See all ${decisions.length} decisions →` : "Open the decision log →"}</a>
+              </div>
+            </section>
+            <section class="circle-section" id="agenda" aria-labelledby="agenda-heading">
+              <h2 id="agenda-heading">Agenda</h2>
+              {agendaOpen.length === 0 ? (
+                <p class="meta">Nothing on the agenda right now.</p>
+              ) : (
+                <ul class="agenda-mini" data-agenda-mini>
+                  {agendaOpen.slice(0, 5).map((i) => (
+                    <li>
+                      <span class={`priority-tag priority-tag--${quadrantOf(i)}`}>{quadrantLabel(i)}</span>
+                      <a href={agendaHref(circle.slug, i.id)}>{i.title}</a>
+                    </li>
+                  ))}
+                </ul>
               )}
+              {agendaOpen.length > 5 && <p class="meta">and {agendaOpen.length - 5} more.</p>}
+              {agendaWaiting > 0 && (
+                <p class="meta" data-agenda-waiting>
+                  {agendaWaiting === 1 ? "1 suggestion is" : `${agendaWaiting} suggestions are`} waiting for approval.
+                </p>
+              )}
+              <div class="dir-actions">
+                {canContribute && (
+                  <button type="button" class="btn btn--quiet" data-open-agenda-add>{canEdit ? "+ Add to agenda" : "+ Suggest an item"}</button>
+                )}
+                <a href={agendaHref(circle.slug)}>Open the agenda →</a>
+              </div>
             </section>
-          ) : e.kind === "soon" ? (
-            <section class="circle-section circle-soon" id={`el-${e.key}`} aria-labelledby={`el-${e.key}-heading`} data-span={span(u.key)}>
-              <h2 id={`el-${e.key}-heading`}>{e.label}</h2>
-              <p class="meta">{soonNote(e.help.replace(/\.$/, "").toLowerCase())}</p>
-            </section>
-          ) : (
-        <section class="circle-section circle-element" id={`el-${e.key}`} aria-labelledby={`el-${e.key}-heading`} data-span={span(u.key)}>
-          <div class="section-head">
-            <h2 id={`el-${e.key}-heading`}>{e.label}</h2>
-            {canEdit && (
-              <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit#el-${e.key}`}>Edit</a>
-            )}
           </div>
-          <p class="ad-help">{e.help}</p>
-          {e.kind === "date" ? (
-            row.value_date ? (
-              <p class:list={["review-date", { "review-date--due": reviewIsDue(row.value_date) }]}>
-                {formatElementDate(row.value_date)}
-                {reviewIsDue(row.value_date) && " · review is due"}
-              </p>
+        ) : w.type === "resources" ? (
+          <section class="circle-section widget" id="resources" aria-label="Resources" data-span={span(w.key)} data-widget={w.key}>
+            {circle.resources_blurb && <p class="meta resources-blurb">{circle.resources_blurb}</p>}
+            {/* Members see everything; other stewards see what the circle shares with all stewards (Roadmap 6.2). */}
+            <CircleResources
+              circle={circle}
+              userId={user.id}
+              canReview={canEdit}
+              toolbar={true}
+              memberView={canContribute}
+              folderId={Number(Astro.url.searchParams.get("folder")) || null}
+              rootHref={`/stewards/circles/${circle.slug}`}
+              anchor="#resources"
+            />
+          </section>
+        ) : w.type === "forum" ? (
+          <section class="circle-section circle-forum widget" id="el-forum" aria-labelledby="el-forum-heading" data-span={span(w.key)} data-circle-forum data-widget={w.key}>
+            <div class="section-head">
+              <h2 id="el-forum-heading">{w.label}</h2>
+              {canContribute && (
+                <button type="button" class="btn btn--quiet" data-open-forum-create data-circle-id={circle.id}>+ Start a thread</button>
+              )}
+            </div>
+            <p class="ad-help">{widgetDef("forum")?.help}</p>
+            {circleForums.length === 0 ? (
+              <p class="meta">No threads yet.{canContribute && " Any member can start one."}</p>
             ) : (
-              <p class="meta">No date set yet.</p>
-            )
-          ) : row.body_html.trim() ? (
-            <div class="rich-text" set:html={cleanRichText(row.body_html)} />
-          ) : (
-            <p class="meta">Not filled in yet.</p>
-          )}
-        </section>
-          );
-        })()
-            ),
+              <ul class="circle-forums">
+                {circleForums.map((f) => (
+                  <li data-circle-forum-item={f.id}>
+                    <a href={`/stewards/forums/${f.id}`}>{f.title}</a>
+                    <span class="meta">
+                      {" "}· {f.thread_count} thread{f.thread_count === 1 ? "" : "s"} · {FORUM_VISIBILITY_LABELS[f.visibility]}
+                      {f.archived_at && " · archived"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canContribute && (circleChatLinks.length > 0 || canEdit) && (
+              <div class="circle-chats" data-circle-chats>
+                <h3>Outside group chats</h3>
+                {circleChatLinks.length === 0 ? (
+                  <p class="meta">None listed yet. Add the invite link if the circle also has a WhatsApp, Signal or other group chat.</p>
+                ) : (
+                  <ul class="circle-forums">
+                    {circleChatLinks.map((l) => (
+                      <li>
+                        <a href={l.url} target="_blank" rel="noopener noreferrer"><strong>{chatServiceName(l.url)}</strong> · {l.label}</a>
+                        {canEdit && (
+                          <button type="button" class="link-btn" data-remove-circle-chat={l.id} aria-label={`Remove ${l.label}`}>Remove</button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {canEdit && circleChatLinks.length < CHAT_LINKS_MAX && (
+                  <form class="circle-chats__add" data-circle-chat-form data-circle-id={circle.id}>
+                    <label>Invite link <input name="url" type="url" required placeholder="https://signal.group/…" /></label>
+                    <label>Name <span class="meta">(optional)</span> <input name="label" maxlength={CHAT_LABEL_MAX} /></label>
+                    <button type="submit" class="btn btn--quiet">Add link</button>
+                    <p role="status" class="form-error" data-circle-chat-status></p>
+                  </form>
+                )}
+              </div>
+            )}
+          </section>
+        ) : (
+          <section class="circle-section circle-element widget" id={`el-${w.key}`} aria-labelledby={`el-${w.key}-heading`} data-span={span(w.key)} data-widget={w.key}>
+            <div class="section-head">
+              <h2 id={`el-${w.key}-heading`}>{w.label}</h2>
+              {canEdit && (
+                <a class="btn btn--quiet" href={`/stewards/circles/${circle.slug}/edit#el-${w.key}`}>Edit</a>
+              )}
+            </div>
+            {textHtml(w.key) ? (
+              <div class="rich-text" set:html={textHtml(w.key)} />
+            ) : (
+              <p class="meta">Nothing written yet.</p>
+            )}
+          </section>
+        ),
       )}
     </div>
   </div>
+
+  <dialog class="popup popup--wide members-popup" data-members-popup aria-labelledby="members-popup-title">
+    <div class="members-popup__head">
+      <h2 id="members-popup-title">Members of {circle.name}</h2>
+      <button type="button" class="btn btn--quiet" data-members-close>Close</button>
+    </div>
+    <div class="members-popup__body">
+      {memberRows.length === 0 ? (
+        <p class="meta">No members yet.</p>
+      ) : (
+        <ul class="member-list" data-members-list>
+          {memberRows.map(({ m, role, avatar, profile }) => {
+            const details = (
+              <>
+                <img src={avatar} alt="" width="40" height="40" loading="lazy" decoding="async" />
+                <span class="member__text">
+                  <span class="member__name">{m.display_name}</span>
+                  <span class="member__roles">
+                    {role}
+                    {m.roles
+                      .filter((r) => r.term_ends_on)
+                      .map((r) => (
+                        <span class:list={["term", { "term--ended": termHasEnded(r.term_ends_on) }]}>
+                          {termHasEnded(r.term_ends_on)
+                            ? ` · ${NAMED_ROLE_LABELS[r.role]} term ended ${formatTermDate(r.term_ends_on!)}`
+                            : ` · ${NAMED_ROLE_LABELS[r.role]} until ${formatTermDate(r.term_ends_on!)}`}
+                        </span>
+                      ))}
+                  </span>
+                </span>
+              </>
+            );
+            return (
+              <li>
+                {profile ? (
+                  <button type="button" class="member" data-member-card={profile} aria-controls="member-panel">
+                    {details}
+                  </button>
+                ) : (
+                  <div class="member">{details}</div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <aside class="member-panel" id="member-panel" data-member-panel aria-live="polite">
+        <p class="meta" data-member-panel-empty>Pick a person to see their profile.</p>
+        <div data-member-panel-body hidden>
+          <div class="member-panel__head">
+            <img data-mpanel-avatar alt="" width="64" height="64" />
+            <div>
+              <h3 data-mpanel-name></h3>
+              <p class="member-panel__role" data-mpanel-role></p>
+              <p class="meta" data-mpanel-regions></p>
+            </div>
+            <button type="button" class="envelope-btn" data-member-message title="Send a message" aria-label="Send a message" set:html={envelopeSvg} />
+          </div>
+          <div data-mpanel-interests-wrap>
+            <h4>Interests</h4>
+            <ul class="member-panel__chips" data-mpanel-interests></ul>
+          </div>
+          <div data-mpanel-about-wrap>
+            <h4>About</h4>
+            <p class="member-panel__about" data-mpanel-about></p>
+          </div>
+        </div>
+      </aside>
+    </div>
+    {canContribute && inviteCandidates.length > 0 && (
+      <p class="members-popup__foot">
+        <button class="btn btn--quiet" type="button" id="invite-open">Invite a steward</button>
+      </p>
+    )}
+  </dialog>
 
   {canContribute && inviteCandidates.length > 0 && (
     <dialog id="invite-dialog" class="circle-dialog popup popup--small">
@@ -724,37 +630,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
           <button class="btn btn--quiet" type="button" id="invite-close">Close</button>
         </div>
         <p class="form-status" data-invite-status role="status"></p>
-      </form>
-    </dialog>
-  )}
-
-  {canContribute && (
-    <dialog id="ad-dialog" class="circle-dialog popup popup--wide">
-      <form id="ad-form" class="inline-form inline-form--dialog" data-circle-id={circle.id}>
-        <h2>Purpose/Aim &amp; Domain of {circle.name}</h2>
-        <RichTextEditor
-          name="aims"
-          label="Purpose/Aim"
-          help="What do we want to accomplish?"
-          value={adDraft?.aims_html ?? ""}
-        />
-        <RichTextEditor
-          name="domain"
-          label="Domain"
-          help="What are the areas of activity?"
-          value={adDraft?.domain_html ?? ""}
-        />
-        <p class="meta">
-          {canApproveAd
-            ? "You can approve this yourself, so your change goes live straight away."
-            : `Your change shows once ${adApproverText} approves it. Until then, the page keeps the last approved version.`}
-          {!canApproveAd && aimsDomain.pending && " This replaces the change already waiting."}
-        </p>
-        <div class="dialog-actions">
-          <button class="btn btn--primary" type="submit">{canApproveAd ? "Save" : "Propose change"}</button>
-          <button class="btn btn--quiet" type="button" id="ad-close">Cancel</button>
-        </div>
-        <p class="form-status" data-ad-status role="status"></p>
       </form>
     </dialog>
   )}
@@ -792,7 +667,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
 </Base>
 
 <script>
-  // Outside group chat links on the circle's Forum section (Roadmap 9.6).
+  // Outside group chat links on the circle's Forum widget (Roadmap 9.6).
   const chatForm = document.querySelector<HTMLFormElement>("[data-circle-chat-form]");
   const postForum = (payload: Record<string, unknown>) =>
     fetch("/api/forums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -850,6 +725,119 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   });
 </script>
 
+<script>
+  // Members pop-up: the faces in the header open a list of everyone with their roles. Picking a
+  // person shows their profile on the right, with an envelope that starts a message to them
+  // (the site-wide message pop-up, src/components/MessagePopup.astro).
+  type MemberProfile = {
+    id: number;
+    name: string;
+    role: string;
+    regions: string;
+    interests: string[];
+    about: string;
+    canMessage: boolean;
+  };
+  const membersDialog = document.querySelector<HTMLDialogElement>("[data-members-popup]");
+  if (membersDialog) {
+    const panelEmpty = membersDialog.querySelector<HTMLElement>("[data-member-panel-empty]")!;
+    const panelBody = membersDialog.querySelector<HTMLElement>("[data-member-panel-body]")!;
+    const avatar = membersDialog.querySelector<HTMLImageElement>("[data-mpanel-avatar]")!;
+    const nameEl = membersDialog.querySelector<HTMLElement>("[data-mpanel-name]")!;
+    const roleEl = membersDialog.querySelector<HTMLElement>("[data-mpanel-role]")!;
+    const regionsEl = membersDialog.querySelector<HTMLElement>("[data-mpanel-regions]")!;
+    const interestsWrap = membersDialog.querySelector<HTMLElement>("[data-mpanel-interests-wrap]")!;
+    const interestsEl = membersDialog.querySelector<HTMLElement>("[data-mpanel-interests]")!;
+    const aboutWrap = membersDialog.querySelector<HTMLElement>("[data-mpanel-about-wrap]")!;
+    const aboutEl = membersDialog.querySelector<HTMLElement>("[data-mpanel-about]")!;
+    const messageBtn = membersDialog.querySelector<HTMLButtonElement>("[data-member-message]")!;
+    let current: MemberProfile | null = null;
+
+    const open = () => {
+      if (!membersDialog.open) membersDialog.showModal();
+    };
+    document.querySelectorAll("[data-open-members]").forEach((btn) => btn.addEventListener("click", open));
+    membersDialog.querySelector("[data-members-close]")?.addEventListener("click", () => membersDialog.close());
+    // Circle cards link here with #members ("+N: see all members").
+    if (location.hash === "#members") open();
+
+    membersDialog.querySelectorAll<HTMLButtonElement>("[data-member-card]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        let data: MemberProfile;
+        try {
+          data = JSON.parse(btn.dataset.memberCard ?? "");
+        } catch {
+          return;
+        }
+        current = data;
+        membersDialog.querySelectorAll(".member.is-picked").forEach((el) => el.classList.remove("is-picked"));
+        btn.classList.add("is-picked");
+        avatar.src = btn.querySelector("img")?.src ?? "";
+        nameEl.textContent = data.name;
+        roleEl.textContent = data.role;
+        regionsEl.textContent = data.regions;
+        interestsEl.replaceChildren(
+          ...data.interests.map((i) => {
+            const li = document.createElement("li");
+            li.textContent = i;
+            return li;
+          }),
+        );
+        interestsWrap.hidden = data.interests.length === 0;
+        aboutEl.textContent = data.about;
+        aboutWrap.hidden = !data.about;
+        messageBtn.hidden = !data.canMessage;
+        messageBtn.setAttribute("aria-label", `Message ${data.name}`);
+        messageBtn.title = `Message ${data.name}`;
+        panelEmpty.hidden = true;
+        panelBody.hidden = false;
+      }),
+    );
+
+    messageBtn.addEventListener("click", () => {
+      if (!current) return;
+      document.dispatchEvent(
+        new CustomEvent("message-popup:open", { detail: { id: current.id, name: current.name, avatarSrc: avatar.src } }),
+      );
+    });
+  }
+
+  const howToJoinBtn = document.querySelector<HTMLButtonElement>("#how-to-join-btn");
+  const htjDialog = document.querySelector<HTMLDialogElement>("#how-to-join-dialog");
+  howToJoinBtn?.addEventListener("click", () => htjDialog?.showModal());
+  document.querySelector("#htj-close-btn")?.addEventListener("click", () => htjDialog?.close());
+
+  const inviteDialog = document.querySelector<HTMLDialogElement>("#invite-dialog");
+  document.querySelector("#invite-open")?.addEventListener("click", () => inviteDialog?.showModal());
+  document.querySelector("#invite-close")?.addEventListener("click", () => inviteDialog?.close());
+
+  const inviteForm = document.querySelector<HTMLFormElement>("#invite-form");
+  inviteForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const statusEl = document.querySelector<HTMLParagraphElement>("[data-invite-status]");
+    if (!statusEl) return;
+    const data = new FormData(inviteForm);
+    statusEl.textContent = "Sending invitation…";
+    const res = await fetch("/api/circles/invite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "send",
+        slug: inviteForm.dataset.slug,
+        userId: Number(data.get("userId")),
+        message: data.get("message"),
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      statusEl.textContent = json.error ?? "Could not send invitation.";
+      return;
+    }
+    inviteForm.reset();
+    statusEl.textContent = "Invitation sent.";
+  });
+</script>
+
 <style>
   .notes-bar {
     display: flex;
@@ -891,26 +879,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     padding-left: var(--space-5);
   }
 
-  .waiting-tag {
-    display: inline-block;
-    padding: 0.1rem 0.6rem;
-    border-radius: 999px;
-    background: var(--color-surface-subtle);
-    color: var(--color-ink-soft);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  .crumb {
-    font-size: var(--text-sm);
-    color: var(--color-muted);
-    margin-bottom: var(--space-4);
-  }
-
-  .crumb a {
-    color: var(--color-ink-soft);
-  }
-
   .circle-hero {
     display: grid;
     grid-template-columns: auto 1fr;
@@ -933,10 +901,188 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     margin: 0;
   }
 
-  .welcome {
-    max-width: 40rem;
+  .join-row {
+    margin-top: var(--space-3);
+  }
+
+  /* Members: count, up to 8 faces, then "+N more". */
+  .member-faces {
+    margin: var(--space-2) 0;
+    scroll-margin-top: var(--space-6);
+  }
+
+  .member-faces__btn {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-1) var(--space-2);
+    margin-left: calc(-1 * var(--space-2));
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .member-faces__btn:hover,
+  .member-faces__btn:focus-visible {
+    background: var(--color-surface-subtle);
+  }
+
+  .member-faces__count {
+    font-weight: 700;
+    font-size: var(--text-sm);
+  }
+
+  .member-faces__stack {
+    display: inline-flex;
+  }
+
+  .member-faces__stack img {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid var(--color-surface, #fff);
+    background: var(--color-surface-subtle);
+  }
+
+  .member-faces__stack img + img {
+    margin-left: -0.5rem;
+  }
+
+  .member-faces__more {
+    font-size: var(--text-sm);
+    color: var(--color-ink-soft);
+    font-weight: 600;
+  }
+
+  /* Members pop-up: list on the left, picked person's profile on the right. */
+  .members-popup__head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  .members-popup__head h2 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .members-popup__body {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 1.2fr);
+    gap: var(--space-6);
+    align-items: start;
+  }
+
+  @media (max-width: 40rem) {
+    .members-popup__body {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .members-popup .member-list {
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  .members-popup__foot {
+    margin: var(--space-4) 0 0;
+  }
+
+  .member-panel {
+    padding: var(--space-4);
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: var(--radius-md);
+    min-height: 10rem;
+  }
+
+  .member-panel__head {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: var(--space-3);
+    align-items: center;
+    margin-bottom: var(--space-3);
+  }
+
+  .member-panel__head img {
+    width: 4rem;
+    height: 4rem;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--color-surface-subtle);
+  }
+
+  .member-panel h3 {
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .member-panel h4 {
+    margin: 0 0 var(--space-1);
+    font-size: var(--text-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-muted);
+  }
+
+  .member-panel__role {
+    margin: var(--space-1) 0 0;
+    font-weight: 700;
+    color: var(--color-ink-soft);
+  }
+
+  .member-panel__chips {
+    list-style: none;
     margin: 0 0 var(--space-3);
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .member-panel__chips :global(li) {
+    padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+    background: var(--color-surface-subtle);
+    font-size: var(--text-sm);
+  }
+
+  .member-panel__about {
+    margin: 0;
     white-space: pre-wrap;
+    line-height: 1.5;
+    color: var(--color-ink-soft);
+  }
+
+  .member-panel [hidden] {
+    display: none;
+  }
+
+  .envelope-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border: 1px solid var(--color-surface-subtle);
+    border-radius: 50%;
+    background: var(--color-surface, #fff);
+    color: var(--color-blue);
+    cursor: pointer;
+  }
+
+  .envelope-btn:hover,
+  .envelope-btn:focus-visible {
+    background: var(--color-surface-subtle);
+  }
+
+  .envelope-btn[hidden] {
+    display: none;
   }
 
   .resources-blurb {
@@ -955,6 +1101,13 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   .circle-section h2 {
     margin: 0 0 var(--space-3);
     font-size: var(--text-lg);
+  }
+
+  .about-draft {
+    margin-left: var(--space-2);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    color: var(--color-muted);
   }
 
   .member-list,
@@ -979,11 +1132,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     margin-top: var(--space-5);
   }
 
-  .inline-form h3 {
-    margin: 0;
-    font-size: var(--text-md);
-  }
-
   .inline-form label {
     display: grid;
     gap: var(--space-1);
@@ -992,7 +1140,8 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   }
 
   .inline-form input,
-  .inline-form textarea {
+  .inline-form textarea,
+  .inline-form select {
     font: inherit;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--color-surface-subtle);
@@ -1007,7 +1156,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
 
   .circle-layout {
     display: grid;
-    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+    grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr);
     gap: var(--space-8);
     align-items: start;
   }
@@ -1043,7 +1192,8 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   }
 
   button.member:hover,
-  button.member:focus-visible {
+  button.member:focus-visible,
+  button.member.is-picked {
     background: var(--color-surface-subtle);
   }
 
@@ -1072,15 +1222,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
   .member__roles {
     font-size: var(--text-sm);
     color: var(--color-muted);
-  }
-
-  .invite-open {
-    margin-top: var(--space-3);
-  }
-
-  .circle-toc {
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--color-surface-subtle);
   }
 
   .circle-toc h2 {
@@ -1118,13 +1259,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     font-size: var(--text-lg);
   }
 
-  .inline-form select {
-    font: inherit;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--color-surface-subtle);
-    border-radius: var(--radius-sm);
-  }
-
   @media (max-width: 860px) {
     .circle-layout {
       grid-template-columns: 1fr;
@@ -1147,6 +1281,18 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     margin: var(--space-2) 0 0;
     font-size: var(--text-sm);
     color: var(--color-ink-soft);
+  }
+
+  .circle-notice {
+    margin-bottom: var(--space-6);
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-subtle);
+    border-left: 4px solid var(--color-cyan);
+  }
+
+  .circle-notice p {
+    margin: 0;
   }
 
   .circle-notice.circle-notice--warn {
@@ -1176,18 +1322,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     .circle-hero {
       grid-template-columns: 1fr;
     }
-  }
-
-  .circle-notice {
-    margin-bottom: var(--space-6);
-    padding: var(--space-4);
-    border-radius: var(--radius-md);
-    background: var(--color-surface-subtle);
-    border-left: 4px solid var(--color-cyan);
-  }
-
-  .circle-notice p {
-    margin: 0;
   }
 
   .circle-dialog h2 {
@@ -1259,17 +1393,6 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     margin: 0;
   }
 
-  .ad-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-    gap: var(--space-6);
-  }
-
-  .ad-grid h3 {
-    margin: 0;
-    font-size: var(--text-md);
-  }
-
   .ad-help {
     margin: 0 0 var(--space-2);
     font-size: var(--text-sm);
@@ -1291,7 +1414,7 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     color: inherit;
   }
 
-  /* Page sections in the order the circle chose; add-ons can share a row (Q4.7). */
+  /* Widgets in the order the circle chose; widgets can share a row. */
   .circle-main {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1325,22 +1448,9 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     align-items: start;
   }
 
-  .tor-link--under-ad {
-    margin: var(--space-2) 0 0;
-    font-size: var(--text-sm);
-  }
-
-  .review-date {
-    font-weight: 700;
-    margin: 0;
-  }
-
-  .review-date--due {
-    color: var(--color-warn, #9a5b00);
-  }
-
-  .circle-soon h2 {
-    color: var(--color-muted);
+  .circle-about {
+    padding-bottom: var(--space-6);
+    border-bottom: 1px solid var(--color-surface-subtle);
   }
 
   .rich-text {
@@ -1358,100 +1468,9 @@ const soonNote = (what: string) => `Coming soon: ${what}.`;
     margin: var(--space-3) 0 var(--space-1);
   }
 
-  .ad-pending {
-    margin-top: var(--space-4);
-    padding: var(--space-4);
-    border-radius: var(--radius-md);
-    background: var(--color-surface-subtle);
-    border-left: 4px solid var(--color-cyan);
-  }
-
-  .ad-pending > p {
-    margin: 0 0 var(--space-3);
-  }
-
-  .ad-pending summary {
-    cursor: pointer;
-    font-weight: 700;
-    margin-bottom: var(--space-3);
-  }
-
-  .ad-review {
-    margin-top: var(--space-4);
-  }
-
-  .ad-declined {
-    margin-top: var(--space-3);
+  .rich-text :global(img) {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--radius-sm);
   }
 </style>
-
-<script>
-  const howToJoinBtn = document.querySelector<HTMLButtonElement>("#how-to-join-btn");
-  const htjDialog = document.querySelector<HTMLDialogElement>("#how-to-join-dialog");
-  const htjCloseBtn = document.querySelector<HTMLButtonElement>("#htj-close-btn");
-  const status = document.querySelector<HTMLParagraphElement>("#join-status");
-
-  howToJoinBtn?.addEventListener("click", () => htjDialog?.showModal());
-  htjCloseBtn?.addEventListener("click", () => htjDialog?.close());
-
-
-  const inviteDialog = document.querySelector<HTMLDialogElement>("#invite-dialog");
-  document.querySelector("#invite-open")?.addEventListener("click", () => inviteDialog?.showModal());
-  document.querySelector("#invite-close")?.addEventListener("click", () => inviteDialog?.close());
-
-  const inviteForm = document.querySelector<HTMLFormElement>("#invite-form");
-  inviteForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const statusEl = document.querySelector<HTMLParagraphElement>("[data-invite-status]");
-    if (!statusEl) return;
-    const data = new FormData(inviteForm);
-    statusEl.textContent = "Sending invitation…";
-    const res = await fetch("/api/circles/invite", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "send",
-        slug: inviteForm.dataset.slug,
-        userId: Number(data.get("userId")),
-        message: data.get("message"),
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      statusEl.textContent = json.error ?? "Could not send invitation.";
-      return;
-    }
-    inviteForm.reset();
-    statusEl.textContent = "Invitation sent.";
-  });
-
-  const adDialog = document.querySelector<HTMLDialogElement>("#ad-dialog");
-  document.querySelector("#ad-edit-open")?.addEventListener("click", () => adDialog?.showModal());
-  document.querySelector("#ad-close")?.addEventListener("click", () => adDialog?.close());
-
-  const adForm = document.querySelector<HTMLFormElement>("#ad-form");
-  adForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const statusEl = adForm.querySelector<HTMLParagraphElement>("[data-ad-status]");
-    const data = new FormData(adForm);
-    if (statusEl) statusEl.textContent = "Saving…";
-    const res = await fetch("/api/circles/aims-domain", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "propose",
-        circleId: Number(adForm.dataset.circleId),
-        aims: data.get("aims"),
-        domain: data.get("domain"),
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      if (statusEl) statusEl.textContent = json.error ?? "Something went wrong.";
-      return;
-    }
-    location.hash = "aims-domain";
-    location.reload();
-  });
-
-</script>

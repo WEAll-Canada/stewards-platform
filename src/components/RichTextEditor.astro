@@ -28,6 +28,7 @@ const initial = cleanRichText(value);
     <button type="button" data-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">• List</button>
     <button type="button" data-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1. List</button>
     <button type="button" data-cmd="link" title="Link" aria-label="Add a link">Link</button>
+    <button type="button" data-cmd="image" title="Picture" aria-label="Add a picture">Picture</button>
     <button type="button" data-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Clear</button>
   </div>
   <div
@@ -119,6 +120,11 @@ const initial = cleanRichText(value);
     font-size: var(--text-md);
     margin: var(--space-2) 0 var(--space-1);
   }
+
+  .rte__area img {
+    max-width: 100%;
+    height: auto;
+  }
 </style>
 
 <script>
@@ -158,6 +164,15 @@ const initial = cleanRichText(value);
             return;
           }
           document.execCommand("createLink", false, url.trim());
+        } else if (cmd === "image") {
+          // Pictures are added by their web address (the site keeps only http(s) pictures).
+          const url = window.prompt("Picture address (starting with https://)", "https://");
+          if (!url || url === "https://") return;
+          if (!/^https?:\/\//i.test(url.trim())) {
+            window.alert("Picture addresses need to start with https:// or http://");
+            return;
+          }
+          document.execCommand("insertImage", false, url.trim());
         } else if (cmd === "removeFormat") {
           document.execCommand("removeFormat");
           document.execCommand("unlink");

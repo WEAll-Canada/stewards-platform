@@ -29,7 +29,10 @@
       "workers_dev": true,
       "preview_urls": false,
       // Site key from Cloudflare dashboard → Turnstile (public; empty = form switched off).
-      "vars": { "TURNSTILE_SITE_KEY": "0x4AAAAAAGhHDR9pSryspjWb" },
+      "vars": {
+        "TURNSTILE_SITE_KEY": "0x4AAAAAAGhHDR9pSryspjWb",
+        "GOOGLE_CLIENT_ID": "965570460610-t7dde4vtrmfeatnflvog1tvab6mq2k66.apps.googleusercontent.com"
+      },
       "ratelimits": [
         { "name": "FORM_LIMITER", "namespace_id": "1002", "simple": { "limit": 5, "period": 60 } }
       ],

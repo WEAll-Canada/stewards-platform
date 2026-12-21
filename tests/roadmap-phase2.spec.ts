@@ -139,15 +139,15 @@ test("2.4: admins set parent circles; loops are refused; others can't change the
 
   // With no parent set, a circle is part of Central Circle.
   const before = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: admin } })).text();
-  expect(before).toMatch(/Part of: <a href="\/stewards\/circles\/central"/);
+  expect(before).toMatch(/Subcircle of: <a href="\/stewards\/circles\/central"/);
 
   // Policy is circle 3 in the sample data.
   expect((await setParent(slug, 3, alex)).status()).toBe(403);
   expect((await setParent(slug, 3, admin)).status()).toBe(200);
   const child = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: admin } })).text();
-  expect(child).toMatch(/Part of: <a href="\/stewards\/circles\/policy"/);
+  expect(child).toMatch(/Subcircle of: <a href="\/stewards\/circles\/policy"/);
   const parent = await (await request.get("/stewards/circles/policy", { headers: { cookie: admin } })).text();
-  expect(parent).toContain("Sub-circles:");
+  expect(parent).toContain("Subcircles:"); // was "Sub-circles:" before 2026-12-21
   expect(parent).toContain(CIRCLE);
 
   // Policy can't become a sub-circle of its own sub-circle.

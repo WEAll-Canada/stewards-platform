@@ -43,14 +43,28 @@ test("9.5: a new message gives one bell notice and an unread badge until the con
   const iris = await login(request, "iris@demo.weall.local");
   const theo = await login(request, "theo@demo.weall.local");
   const notice = "New message from Iris Belanger.";
-  const before = count(await getPage(request, theo, "/stewards/forums"), notice);
-
-  const first = await request.post("/api/messages/steward", {
+  // Counted through /api/notifications: Theo's bell lists only his 8 newest notices, and forum posts
+  // from other tests running at the same time keep adding more.
+  const unreadNotices = async () => {
+    const res = await request.get("/api/notifications?q=" + encodeURIComponent(notice), { headers: { cookie: theo } });
+    const list = (await res.json()).notifications as { message: string; read_at: string | null }[];
+    return list.filter((n) => n.message === notice && !n.read_at).length;
+  };
+  // Other tests also message Theo from Iris, so start from a conversation Theo has already read.
+  const opener = await request.post("/api/messages/steward", {
     headers: json(iris),
     data: { toUserId: 116, body: `Hello Theo ${Date.now()}` },
   });
+  expect(opener.status()).toBe(200);
+  const { threadId } = await opener.json();
+  await getPage(request, theo, `/stewards/messages?thread=${threadId}`);
+  const before = await unreadNotices();
+
+  const first = await request.post("/api/messages/steward", {
+    headers: json(iris),
+    data: { threadId, body: "Are you around?" },
+  });
   expect(first.status()).toBe(200);
-  const { threadId } = await first.json();
   // A second message before Theo looks doesn't add another notice.
   const second = await request.post("/api/messages/steward", {
     headers: json(iris),
@@ -59,14 +73,16 @@ test("9.5: a new message gives one bell notice and an unread badge until the con
   expect(second.status()).toBe(200);
 
   const other = await getPage(request, theo, "/stewards/forums");
-  expect(count(other, notice)).toBe(before + 1);
+  expect(await unreadNotices()).toBe(before + 1);
   expect(other).toContain("data-unread-messages"); // badge on Connect in the header
   expect(other).toContain("data-messages-badge"); // badge on the Messages tab
   // Opening the conversation marks it read and clears the bell notice.
   await getPage(request, theo, `/stewards/messages?thread=${threadId}`);
   const res = await request.get(`/stewards/messages?thread=${threadId}`, { headers: { cookie: theo } });
   const html = await res.text();
-  const row = html.match(new RegExp(`href="/stewards/messages\\?thread=${threadId}"[\\s\\S]*?</a>`))![0];
+  // Look only in the conversation list (the bell in the header links to threads too).
+  const list = html.slice(Math.max(0, html.indexOf('class="thread-list"')));
+  const row = list.match(new RegExp(`href="/stewards/messages\\?thread=${threadId}"[\\s\\S]*?</a>`))![0];
   expect(row).not.toContain("data-unread");
 });
 

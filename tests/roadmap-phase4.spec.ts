@@ -1,16 +1,20 @@
 import "./sample-data";
 import { expect, test } from "@playwright/test";
-import { OPTIONAL_ELEMENTS, STANDARD_ELEMENTS, layoutRows, orderedUnits, reviewIsDue } from "../src/lib/circle-elements";
+import { WIDGETS, aboutDraftLabel, layoutRows, orderedWidgets, reviewIsDue } from "../src/lib/circle-elements";
 
-// Roadmap Phase 4a (src/docs/ROADMAP.md): sociocratic elements side menu (4.1) and element
-// list (4.2). Decisions: Q4.1 (standard elements + 12 optional add-ons), Q4.4 (later phases show
-// "Coming soon"), Q4.5 (Welcome, Forum, Polls optional), Q4.6 (named roles and admins edit
-// add-ons directly, no approval), Q4.7 (circles choose the order; add-ons can sit side by side;
-// standard clusters; parent circle under the name).
+// Roadmap Phase 4a (src/docs/ROADMAP.md): the circle page's parts (4.1, 4.2) and their order (Q4.7).
 //
-// Sample data (seed/0024_circle_elements.sql): Central Circle has Welcome, Purpose, Policies and
-// a past Review date; Knowledge Building has Welcome, Current priorities, Key responsibilities and
-// Forum. Noah is Knowledge Building’s Leader; Alex is a plain member there.
+// 2026-12-21 (client revisions): standard elements and the 🔒 are gone. Every circle page has
+// "Circle details" (name, purpose line, colour mark, How to join, Created, Subcircle of, status and
+// About this circle) above its widgets. Widgets (Text / Photo — named, as many as you like —,
+// Meetings & events, Meeting notes, Decision log, Resources, Forum; Polls coming soon) can be added,
+// removed and dragged into order by the circle's role holders and admins. Older add-ons (Welcome,
+// Authority, Policies, Review date…) show as Text / Photo widgets under their old names.
+//
+// Sample data (tests/fixtures/sample-data.sql): Central Circle has Welcome, Authority (purpose),
+// Policies and a past Review date; Knowledge Building has Welcome, Current priorities, Key
+// responsibilities and Forum. Noah is Knowledge Building’s Leader; Alex is a plain member there.
+// Iris leads Liberating Tools, which has no widgets of its own.
 
 test.describe.configure({ mode: "serial" });
 
@@ -28,163 +32,164 @@ async function signIn(page: any, email: string) {
 const elementCall = (page: any, data: Record<string, unknown>) =>
   page.request.post("/api/circles/elements", { data });
 
-test("4.2: the element list matches the decisions", () => {
-  expect(STANDARD_ELEMENTS.map((e) => e.key)).toEqual([
-    "aims", "domain", "members", "events", "meeting_notes", "agenda",
-    "decisions", "resources", "how_to_join", "tor", "parent",
+let purposeKey = "";
+let policiesKey = "";
+
+test("4.2: the widget list and the About draft label", () => {
+  expect(WIDGETS.map((w) => w.label)).toEqual([
+    "Text / Photo", "Meetings & events", "Meeting notes", "Decision log", "Resources", "Forum", "Polls",
   ]);
-  expect(OPTIONAL_ELEMENTS.map((e) => e.label)).toEqual([
-    "Welcome statement", "Authority", "Vision & values", "Current priorities",
-    "Success measures", "Key responsibilities", "Deliverables", "Policies",
-    "Role descriptions", "Transparency", "Circle links",
-    "Review date", "Forum", "Polls",
-  ]);
-  // 2026-12-19: Purpose / Driver and Constraints became "Authority"; reworded questions.
-  const help = (key: string) => [...STANDARD_ELEMENTS, ...OPTIONAL_ELEMENTS].find((e) => e.key === key)?.help;
-  expect(STANDARD_ELEMENTS.find((e) => e.key === "aims")?.label).toBe("Purpose/Aim");
-  expect(help("domain")).toBe("What are the areas of activity?");
-  expect(help("purpose")).toBe("What can this circle decide on its own, and where are the limits?");
-  expect(help("responsibilities")).toBe("What do we have responsibility for?");
-  expect(help("resources_budget")).toBe("What resources do we have access to, and how are we accountable for our outputs?");
-  expect(OPTIONAL_ELEMENTS.some((e) => e.key === "constraints")).toBe(false);
+  expect(WIDGETS.filter((w) => w.comingSoon).map((w) => w.type)).toEqual(["polls"]);
+  expect(WIDGETS.filter((w) => w.defaultOn).map((w) => w.type)).toEqual(["events", "meeting_notes", "decisions", "resources"]);
+  expect(aboutDraftLabel({ circleName: "Policy", parentName: "Central Circle", approvedByCircle: false, approvedByParent: false })).toBe(
+    "Draft – pending Policy and Central Circle approval",
+  );
+  expect(aboutDraftLabel({ circleName: "Policy", parentName: "Central Circle", approvedByCircle: true, approvedByParent: false })).toBe(
+    "Draft – pending Central Circle approval",
+  );
+  expect(aboutDraftLabel({ circleName: "Policy", parentName: "Central Circle", approvedByCircle: false, approvedByParent: true })).toBe(
+    "Draft – pending Policy approval",
+  );
+  expect(aboutDraftLabel({ circleName: "Policy", parentName: "Central Circle", approvedByCircle: true, approvedByParent: true })).toBeNull();
+  // Central Circle has no parent: only its own approval counts.
+  expect(aboutDraftLabel({ circleName: "Central Circle", parentName: null, approvedByCircle: true, approvedByParent: false })).toBeNull();
   expect(reviewIsDue("2026-12-01", "2026-12-18")).toBe(true);
   expect(reviewIsDue("2027-01-01", "2026-12-18")).toBe(false);
   expect(reviewIsDue("", "2026-12-18")).toBe(false);
 });
 
-test("Q4.7: page order and side-by-side rows", () => {
-  const none = orderedUnits(new Map());
-  expect(none.map((u) => u.key)).toEqual(["aims_domain", "meetings", "agenda_decisions", "resources"]);
+test("Q4.7: widget order and side-by-side rows", () => {
+  const none = orderedWidgets(new Map());
+  expect(none.map((u) => u.key)).toEqual(["events", "meeting_notes", "decisions", "resources"]);
+  // Meeting notes sit beside Meetings & events until the circle moves them.
+  expect(layoutRows(none).map((r) => r.map((u) => u.key).join("+"))).toEqual(["events+meeting_notes", "decisions", "resources"]);
+  // A removed default widget stays hidden; older add-ons are Text / Photo widgets under their old name.
   const saved = new Map([
     ["welcome", { position: null, beside_previous: 0 }],
     ["purpose", { position: null, beside_previous: 0 }],
-  ]);
-  // Default order: Welcome first, add-ons that define the circle after Aims and domain.
-  expect(orderedUnits(saved).map((u) => u.key)).toEqual([
-    "welcome", "aims_domain", "purpose", "meetings", "agenda_decisions", "resources",
-  ]);
-  // A chosen order wins; "beside" joins the row above, but never a standard cluster's row.
-  const chosen = new Map([
+    ["text_abc123", { position: null, beside_previous: 0, title: "Our story" }],
     ["aims_domain", { position: 1, beside_previous: 0 }],
-    ["welcome", { position: 2, beside_previous: 1 }],
-    ["purpose", { position: 3, beside_previous: 0 }],
-    ["policies", { position: 4, beside_previous: 1 }],
-    ["meetings", { position: 5, beside_previous: 0 }],
-    ["agenda_decisions", { position: 6, beside_previous: 0 }],
-    ["resources", { position: 7, beside_previous: 0 }],
   ]);
-  const rows = layoutRows(orderedUnits(chosen)).map((r) => r.map((u) => u.key).join("+"));
-  expect(rows).toEqual(["aims_domain", "welcome", "purpose+policies", "meetings", "agenda_decisions", "resources"]);
+  const placed = orderedWidgets(saved, new Set(["resources"]));
+  expect(placed.map((u) => u.key)).toEqual(["welcome", "purpose", "text_abc123", "events", "meeting_notes", "decisions"]);
+  expect(placed.map((u) => u.label).slice(0, 3)).toEqual(["Welcome", "Authority", "Our story"]);
+  // A chosen order wins; "beside" joins the row above (up to 3 in a row).
+  const chosen = new Map([
+    ["decisions", { position: 1, beside_previous: 0 }],
+    ["text_a1b2", { position: 2, beside_previous: 1, title: "A" }],
+    ["events", { position: 3, beside_previous: 0 }],
+    ["meeting_notes", { position: 4, beside_previous: 0 }],
+    ["resources", { position: 5, beside_previous: 1 }],
+  ]);
+  const rows = layoutRows(orderedWidgets(chosen)).map((r) => r.map((u) => u.key).join("+"));
+  expect(rows).toEqual(["decisions+text_a1b2", "events", "meeting_notes+resources"]);
 });
 
-test("Q4.7: parent circle sits just under the circle name (with the Created date just above it, Q4.12)", async ({ page }) => {
+test("Q4.7: Subcircle of sits just under the circle name (with the Created date just above it, Q4.12)", async ({ page }) => {
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/knowledge-building");
   await expect(page.locator(".circle-hero__title + .created-line")).toContainText("Created:");
-  await expect(page.locator(".circle-hero__title + .created-line + .parent-line")).toHaveText("Part of: Central Circle");
+  await expect(page.locator(".circle-hero__title + .created-line + .parent-line")).toHaveText("Subcircle of: Central Circle");
 });
 
-test("4.1: every circle page shows the standard sections and the circle's add-ons", async ({ page }) => {
+test("4.1: every circle page shows About this circle, then its widgets", async ({ page }) => {
   await signIn(page, "alex@weallcanada.local");
   await page.goto("/stewards/circles/central");
   const toc = page.locator(".circle-toc");
-  for (const label of ["Purpose/Aim & Domain", "Authority", "Policies", "Review date", "Meetings & events · Meeting notes", "Agenda · Decision log", "Resources"]) {
+  for (const label of ["About this circle", "Authority", "Policies", "Review date", "Meetings & events", "Meeting notes", "Decision log", "Resources"]) {
     await expect(toc.getByRole("link", { name: label, exact: true })).toBeVisible();
   }
   await expect(page.locator("#el-purpose")).toContainText("keep them connected");
-  await expect(page.locator("#el-purpose")).toContainText("What can this circle decide on its own");
   await expect(page.locator("#el-review_date")).toContainText("review is due");
-  // Standard clusters (Q4.7): Meetings & events beside Meeting notes, Agenda beside Decision log,
-  // and the Terms of Reference link just below Aims & Domain.
-  await expect(page.locator("#meetings #events")).toBeVisible();
-  // Meeting notes were "Coming soon" until Phase 7 built them: now the section lists notes and templates.
-  await expect(page.locator("#meetings #meeting-notes")).toContainText("Templates");
-  await expect(page.locator("#meetings #meeting-notes")).not.toContainText("Coming soon");
-  // The Agenda was a "Coming soon" slot (Q4.4) until Phase 8a built it.
+  await expect(page.locator("#events")).toBeVisible();
+  await expect(page.locator("#meeting-notes")).toContainText("Templates");
   await expect(page.locator("#agenda-decisions #agenda")).toContainText("Open the agenda");
-  await expect(page.locator("#agenda-decisions #agenda")).not.toContainText("Coming soon");
   await expect(page.locator("#agenda-decisions #decisions")).toBeVisible();
-  await expect(page.locator("#aims-domain").getByRole("link", { name: /full Terms of Reference/ })).toBeVisible();
-  // Elements Central Circle hasn't added don't show.
+  // No 🔒 anywhere, and widgets Central Circle hasn't added don't show.
+  expect(await page.content()).not.toContain("🔒");
   await expect(page.locator("#el-deliverables")).toHaveCount(0);
-  // A plain steward gets no Edit links on the add-ons.
+  // A plain steward gets no Edit links on the widgets.
   await expect(page.locator("#el-purpose").getByRole("link", { name: "Edit" })).toHaveCount(0);
 
-  // Forum is an optional add-on (Q4.5). It was a "Coming soon" slot (Q4.4) until Phase 9a built it.
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-forum")).toContainText("Spring learning series");
-  await expect(page.locator("#el-forum")).not.toContainText("Coming soon");
+  // The Forum widget links to the circle's forum section (its threads are built by the forum work).
+  await expect(page.locator("#el-forum a[href^='/stewards/forums/']").first()).toBeVisible();
   await expect(page.locator("#el-priorities")).toContainText("Organize the Knowledge Commons");
 });
 
-test("4.1: the Edit page menu locks the standard elements and offers the rest", async ({ page }) => {
+test("4.1: the Edit page lists Circle details first, then the widgets in page order, and adds a named Text / Photo widget", async ({ page }) => {
   await signIn(page, "noah@demo.weall.local");
   await page.goto("/stewards/circles/knowledge-building/edit");
-  const menu = page.getByRole("navigation", { name: "Circle elements" });
-  await expect(menu.getByRole("link", { name: /Purpose\/Aim & Domain.*can’t be removed/ })).toBeVisible();
-  await expect(menu.getByRole("link", { name: /Agenda · Decision log.*can’t be removed/ })).toBeVisible();
-  await expect(menu.getByRole("link", { name: "Current priorities" })).toBeVisible();
-  await expect(menu.locator("[data-add-element]", { hasText: "Purpose/Aim" })).toHaveCount(0);
-  // One list in page order: standard and added elements together.
+  const menu = page.getByRole("navigation", { name: "Circle widgets" });
+  await expect(menu.getByRole("link", { name: "Circle details" })).toBeVisible();
+  expect(await menu.innerText()).not.toContain("🔒");
   const order = await menu.locator("[data-element-order] [data-unit]").evaluateAll((lis) => lis.map((li) => (li as HTMLElement).dataset.unit));
-  expect(order).toEqual(["welcome", "aims_domain", "priorities", "responsibilities", "meetings", "agenda_decisions", "resources", "forum"]);
+  expect(order).toEqual(["welcome", "priorities", "responsibilities", "events", "meeting_notes", "decisions", "resources", "forum"]);
+  await expect(menu.getByRole("link", { name: "Current priorities" })).toBeVisible();
 
-  // Add Deliverables from the menu, fill it in, and it shows on the circle page.
-  await menu.getByRole("button", { name: /Deliverables/ }).click();
-  const section = page.locator("#el-deliverables");
-  await expect(section).toBeVisible();
+  // Add a Text / Photo widget: it asks for a name, which then shows in the list.
+  await menu.locator("[data-add-element='text']").click();
+  await menu.locator("[data-new-text-form] input[name=title]").fill("Deliverables");
+  await menu.locator("[data-new-text-form]").getByRole("button", { name: "Add" }).click();
   await expect(menu.getByRole("link", { name: "Deliverables" })).toBeVisible();
+  const key = await menu.locator("[data-element-order] li[data-label='Deliverables']").getAttribute("data-unit");
+  expect(key).toMatch(/^text_/);
+  const section = page.locator(`#el-${key}`);
   await section.locator("[data-rte-area]").fill("A yearly report on the Commons.");
-  await section.getByRole("button", { name: "Save Deliverables" }).click();
+  await section.getByRole("button", { name: "Save" }).click();
   await expect(section.locator("[data-element-status]")).toHaveText("Saved. It shows on the circle page.");
 
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-deliverables")).toContainText("A yearly report on the Commons.");
+  await expect(page.locator(`#el-${key}`)).toContainText("Deliverables");
+  await expect(page.locator(`#el-${key}`)).toContainText("A yearly report on the Commons.");
 });
 
-test("Q4.7: keyboard mode — a Leader chooses the order and puts add-ons side by side", async ({ page }) => {
-  // Iris leads Liberating Tools, which has no add-ons in the sample data.
+test("Q4.7: keyboard mode — a Leader chooses the order and puts widgets side by side", async ({ page }) => {
   await signIn(page, "iris@demo.weall.local");
-  for (const key of ["purpose", "policies"]) {
-    const res = await elementCall(page, { slug: "liberating-tools", action: "save", key, html: `<p>Our ${key}.</p>` });
+  for (const [title, set] of [
+    ["Our purpose", (k: string) => (purposeKey = k)],
+    ["Our policies", (k: string) => (policiesKey = k)],
+  ] as const) {
+    const res = await elementCall(page, { slug: "liberating-tools", action: "add", key: "text", title });
     expect(res.status()).toBe(200);
+    const key = (await res.json()).key as string;
+    set(key);
+    const saved = await elementCall(page, { slug: "liberating-tools", action: "save", key, title, html: `<p>${title}.</p>` });
+    expect(saved.status()).toBe(200);
   }
   await page.goto("/stewards/circles/liberating-tools/edit");
-  const menu = page.getByRole("navigation", { name: "Circle elements" });
+  const menu = page.getByRole("navigation", { name: "Circle widgets" });
   const status = menu.locator("[data-order-status]");
   // Dragging is the default; the small Keyboard button switches to arrow buttons and "Beside" boxes.
-  await expect(menu.getByRole("button", { name: "Move Authority up" })).toBeHidden();
+  await expect(menu.getByRole("button", { name: "Move Our purpose up" })).toBeHidden();
   await menu.getByRole("button", { name: "Reorder with keyboard" }).click();
   await expect(menu.getByRole("button", { name: "Reorder with keyboard" })).toHaveAttribute("aria-pressed", "true");
-  // Standard clusters can't sit beside anything, so their rows have no "Beside" box.
-  await expect(menu.locator('[data-unit="meetings"] [data-beside]')).toHaveCount(0);
-  await menu.locator('[data-unit="policies"] [data-beside]').check();
+  const order = () =>
+    menu.locator("[data-element-order] [data-unit]").evaluateAll((lis) => lis.map((li) => (li as HTMLElement).dataset.unit));
+  expect((await order()).slice(0, 2)).toEqual([purposeKey, policiesKey]);
+  // Move Meetings & events to the top, then put Our policies beside Our purpose.
+  await menu.getByRole("button", { name: "Move Meetings & events up" }).click();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
-  await menu.getByRole("button", { name: "Move Authority up" }).click();
+  await menu.getByRole("button", { name: "Move Meetings & events up" }).click();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
-  // Policies followed Purpose's move, so it can't sit beside Aims and domain any more.
-  await expect(menu.locator('[data-unit="policies"] [data-beside]')).not.toBeChecked();
-  await menu.locator('[data-unit="policies"] [data-beside]').waitFor();
-  const order = await menu.locator("[data-element-order] [data-unit]").evaluateAll((lis) => lis.map((li) => (li as HTMLElement).dataset.unit));
-  expect(order.slice(0, 3)).toEqual(["purpose", "aims_domain", "policies"]);
-
-  // Move Policies up beside Purpose.
-  await menu.getByRole("button", { name: "Move Policies up" }).click();
+  expect((await order()).slice(0, 3)).toEqual(["events", purposeKey, policiesKey]);
+  // Meeting notes start beside the widget above them; give them their own row.
+  await menu.locator('[data-unit="meeting_notes"] [data-beside]').uncheck();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
-  await menu.locator('[data-unit="policies"] [data-beside]').check();
+  await menu.locator(`[data-unit="${policiesKey}"] [data-beside]`).check();
   await expect(status).toHaveText("Order saved. The circle page shows it.");
 
   await page.goto("/stewards/circles/liberating-tools");
   const placed = await page.locator(".circle-main > *").evaluateAll((els) =>
     els.map((el) => `${el.id}:${(el as HTMLElement).dataset.span ?? ""}`),
   );
-  expect(placed.slice(0, 3)).toEqual(["el-purpose:3", "el-policies:3", "aims-domain:"]);
+  expect(placed.slice(0, 4)).toEqual(["about:", "events:6", `el-${purposeKey}:3`, `el-${policiesKey}:3`]);
 });
 
-test("Q4.7: drag and drop — move an element, drop an add-on beside another, drag it back out", async ({ page }) => {
+test("Q4.7: drag and drop — move a widget, drop it beside another, drag it back out", async ({ page }) => {
   await signIn(page, "iris@demo.weall.local");
   await page.goto("/stewards/circles/liberating-tools/edit");
-  const menu = page.getByRole("navigation", { name: "Circle elements" });
+  const menu = page.getByRole("navigation", { name: "Circle widgets" });
   // The previous test left keyboard mode on in this browser; switch back to dragging.
   const toggle = menu.getByRole("button", { name: "Reorder with keyboard" });
   if ((await toggle.getAttribute("aria-pressed")) === "true") await toggle.click();
@@ -205,44 +210,34 @@ test("Q4.7: drag and drop — move an element, drop an add-on beside another, dr
     await status.evaluate((el) => (el.textContent = ""));
   }
 
-  // Start: Purpose and Policies side by side, then Aims and domain.
-  expect((await order()).slice(0, 3)).toEqual(["purpose", "policies(beside)", "aims_domain"]);
+  expect((await order()).slice(0, 3)).toEqual(["events", purposeKey, `${policiesKey}(beside)`]);
 
-  // Drag Policies out below Aims and domain: it gets its own row.
-  const ad = (await item("aims_domain").boundingBox())!;
-  await dragTo("policies", ad.x + 30, ad.y + ad.height * 0.8);
-  expect((await order()).slice(0, 3)).toEqual(["purpose", "aims_domain", "policies"]);
+  // Drag Our policies out below Decision log: it gets its own row.
+  const dl = (await item("decisions").boundingBox())!;
+  await dragTo(policiesKey, dl.x + 30, dl.y + dl.height * 0.8);
+  const after = await order();
+  expect(after.indexOf(policiesKey)).toBe(after.indexOf("decisions") + 1);
 
-  // Nothing can be dropped beside a standard pair: hovering its right half just moves Purpose
-  // between rows.
-  const mt = (await item("meetings").boundingBox())!;
-  const grip = (await item("purpose").locator("[data-drag-handle]").boundingBox())!;
-  await page.mouse.move(grip.x + 3, grip.y + 3);
-  await page.mouse.down();
-  await page.mouse.move(mt.x + mt.width * 0.85, mt.y + mt.height * 0.3);
-  await expect(menu.locator(".drop-beside")).toHaveCount(0);
-  await page.mouse.up();
-  // Purpose was already just above Meetings, so nothing changed.
-  expect((await order()).slice(0, 4)).toEqual(["aims_domain", "policies", "purpose", "meetings"]);
-
-  // Drop Purpose on the right half of Policies: they sit side by side again.
-  const pol = (await item("policies").boundingBox())!;
-  await dragTo("purpose", pol.x + pol.width * 0.85, pol.y + pol.height / 2);
-  expect((await order()).slice(0, 3)).toEqual(["aims_domain", "policies", "purpose(beside)"]);
+  // Drag Our policies back up onto the right half of Our purpose: they sit side by side again.
+  // (Dragging upward, so lifting the widget doesn't shift the row it's dropped on.)
+  const pur = (await item(purposeKey).boundingBox())!;
+  await dragTo(policiesKey, pur.x + pur.width * 0.85, pur.y + pur.height / 2);
+  const paired = await order();
+  expect(paired.indexOf(`${policiesKey}(beside)`)).toBe(paired.indexOf(purposeKey) + 1);
 
   await page.goto("/stewards/circles/liberating-tools");
   const placed = await page.locator(".circle-main > *").evaluateAll((els) =>
     els.map((el) => `${el.id}:${(el as HTMLElement).dataset.span ?? ""}`),
   );
-  expect(placed.slice(0, 1)).toEqual(["aims-domain:"]);
-  expect(placed).toContain("el-policies:3");
-  expect(placed).toContain("el-purpose:3");
+  expect(placed[0]).toBe("about:");
+  expect(placed).toContain(`el-${policiesKey}:3`);
+  expect(placed).toContain(`el-${purposeKey}:3`);
 });
 
-test("4.1, Q4.6: only named roles and admins change elements; standard ones can't be removed", async ({ page }) => {
+test("4.1, Q4.6: only role holders and admins change widgets; Circle details can't be removed", async ({ page }) => {
   // Alex is a plain member of Knowledge Building.
   await signIn(page, "alex@weallcanada.local");
-  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "dependencies" })).status()).toBe(403);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "text", title: "Mine" })).status()).toBe(403);
   expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "forum" })).status()).toBe(403);
   expect((await elementCall(page, { slug: "knowledge-building", action: "order", order: [] })).status()).toBe(403);
   const edit = await page.goto("/stewards/circles/knowledge-building/edit");
@@ -250,41 +245,49 @@ test("4.1, Q4.6: only named roles and admins change elements; standard ones can'
   expect(edit?.status()).toBe(200);
 
   await signIn(page, "noah@demo.weall.local");
-  expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "aims" })).status()).toBe(400);
-  expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "decisions" })).status()).toBe(400);
-  // Order must list every section once.
-  expect((await elementCall(page, { slug: "knowledge-building", action: "order", order: [{ key: "aims_domain" }] })).status()).toBe(409);
-  // Noah isn’t a named role in Policy.
-  expect((await elementCall(page, { slug: "policy", action: "add", key: "purpose" })).status()).toBe(403);
-
-  // Constraints is no longer offered (merged into Authority).
+  // Retired or unknown parts aren't widgets.
+  for (const key of ["aims", "aims_domain", "details", "about"]) {
+    expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key })).status()).toBe(400);
+  }
+  // Polls is coming soon; Constraints is no longer offered; a Text / Photo widget needs a name.
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "polls" })).status()).toBe(400);
   expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "constraints" })).status()).toBe(400);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "text", title: " " })).status()).toBe(400);
+  // Order must list every widget once.
+  expect((await elementCall(page, { slug: "knowledge-building", action: "order", order: [{ key: "events" }] })).status()).toBe(409);
+  // Noah isn’t a role holder in Policy.
+  expect((await elementCall(page, { slug: "policy", action: "add", key: "text", title: "Ours" })).status()).toBe(403);
 
   // Unsafe parts are removed before saving.
+  const added = await elementCall(page, { slug: "knowledge-building", action: "add", key: "text", title: "Circle links" });
+  const key = (await added.json()).key as string;
   const saved = await elementCall(page, {
     slug: "knowledge-building",
     action: "save",
-    key: "dependencies",
+    key,
+    title: "Circle links",
     html: '<p onclick="x()">No spending without consent.</p><script>alert(1)</script>',
   });
   expect(saved.status()).toBe(200);
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-dependencies")).toContainText("No spending without consent.");
-  expect(await page.locator("#el-dependencies .rich-text").innerHTML()).not.toContain("onclick");
+  await expect(page.locator(`#el-${key}`)).toContainText("No spending without consent.");
+  expect(await page.locator(`#el-${key} .rich-text`).innerHTML()).not.toContain("onclick");
 });
 
-test("4.1: removing an element hides it; adding it again brings its text back", async ({ page }) => {
+test("4.1: removing a widget hides it; adding it again brings it back", async ({ page }) => {
   await signIn(page, "noah@demo.weall.local");
-  expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "dependencies" })).status()).toBe(200);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "remove", key: "decisions" })).status()).toBe(200);
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-dependencies")).toHaveCount(0);
+  await expect(page.locator("#agenda-decisions")).toHaveCount(0);
+  await page.goto("/stewards/circles/knowledge-building/edit");
+  await expect(page.locator("[data-add-element='decisions']")).toBeVisible();
 
-  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "dependencies" })).status()).toBe(200);
+  expect((await elementCall(page, { slug: "knowledge-building", action: "add", key: "decisions" })).status()).toBe(200);
   await page.goto("/stewards/circles/knowledge-building");
-  await expect(page.locator("#el-dependencies")).toContainText("No spending without consent.");
+  await expect(page.locator("#agenda-decisions #decisions")).toBeVisible();
 
   // Each change is in the activity log.
   await signIn(page, "admin@weallcanada.local");
   await page.goto("/stewards/admin/activity");
-  await expect(page.getByText("Removed “Circle links” from Knowledge Building.").first()).toBeVisible();
+  await expect(page.getByText("Removed the widget “Decision log” from Knowledge Building.").first()).toBeVisible();
 });

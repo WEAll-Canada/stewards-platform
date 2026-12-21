@@ -5,6 +5,11 @@
 INSERT OR IGNORE INTO circles (id, slug, name, color_token, status, description) VALUES
   (1, 'central', 'Central Circle', 'charcoal', 'active', 'Coordination hub for WeAll Canada.');
 
+-- Circle details (migration 0056): sample How to join text when it's still empty. About this
+-- circle starts with its default headings from the column default.
+UPDATE circles SET how_to_join = 'Join one of our open meetings and let us know if you are interested.'
+WHERE slug = 'central' AND TRIM(COALESCE(how_to_join, '')) = '';
+
 INSERT OR IGNORE INTO faqs (id, question, answer, sort_order) VALUES
   (1, 'How do I become a steward?', 'Apply on the Stewards Platform. An admin reviews and approves applications.', 1),
   (2, 'What are circles?', 'Circles are sociocratic working groups. Each circle explains how to join on the Circles page.', 2),

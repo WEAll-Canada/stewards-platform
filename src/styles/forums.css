@@ -262,3 +262,33 @@
 .forum-resources select {
   max-width: 32rem;
 }
+
+/* Forums rework (2026-12-21): starter-thread icon, the "Mention someone" box and its warning. */
+.thread-row__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  flex: none;
+}
+
+.forum-mentions {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.forum-mentions__pick input {
+  max-width: 24rem;
+}
+
+.forum-mentions__warning {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.forum-mentions__warning p {
+  margin: 0;
+}

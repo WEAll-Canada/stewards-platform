@@ -159,3 +159,36 @@ Rules: one test per line, add new lines at the bottom, and never delete or weake
 - [auto] Admins can open "Edit profile" for anyone from Admin → People and save it; each save shows in Admin → Activity with what changed; non-admins can't edit someone else's profile. (tests/admin-cleanup.spec.ts)
 - [manual] On staging, as an admin: on Admin → Circles press the left/right arrow keys to change circles; give a second person Leader from the drop-down; set and clear a role's end date from its chip; on Admin → People, edit someone's profile and check it appears in Activity.
 - [auto] 2.7 inbox check uses a member who never gets a circle role, so it passes whatever order the checks run in (tests/roadmap-phase2.spec.ts)
+- [auto] Dashboard: Alliance updates and Circle updates are one "Updates" panel; saved layouts switch over automatically (shown if either was showing) (tests/revisions-dashboard.spec.ts, tests/roadmap-phase10.spec.ts)
+- [auto] Dashboard: new members are grouped into one card per 2 days over the last 14 days (tests/revisions-dashboard.spec.ts)
+- [auto] Dashboard: Customize lists "Your panels"; dragging reorders and Remove takes a panel off, and both are saved (tests/revisions-dashboard.spec.ts)
+- [auto] Dashboard: an event waiting for approval can be expanded into a pop-up and approved from Assigned items; polls show only Answer (tests/revisions-dashboard.spec.ts)
+- [auto] Getting started hides itself once every step is done or after 4 sign-ins, unless the steward brings it back; "Join a pod" isn't a step while Pods are hidden (tests/roadmap-phase14.spec.ts)
+- [auto] Group messages: a named group of 3 can be created; members see its name and a bell notice, new messages show as unread, and one-to-one messages stay separate (tests/revisions-group-messages.spec.ts)
+- [auto] Group messages: any member can add, remove and rename; a removed person keeps earlier messages read-only, can't post and doesn't see new ones (tests/revisions-group-messages.spec.ts)
+- [auto] Group messages: a member can leave and stops seeing new messages; a group shrunk to 2 people is never treated as a one-to-one conversation (tests/revisions-group-messages.spec.ts)
+- [auto] Group messages: at most 20 people including you; creating a bigger group or adding to a full one is refused (tests/revisions-group-messages.spec.ts)
+- [manual] On staging: click a "new members joined" card on the dashboard, open a profile and the envelope; try Approve, Reject and Expand on Assigned items; drag panels in Customize → Your panels
+- [manual] Group messages on staging: New group dialog, chips, the 20-person counter, greyed-out "Has turned off messages" people, and the Remove / Add people / Leave / rename controls look right
+- [auto] Event times typed in a time zone are saved as UTC, daylight saving included; unknown zones are refused (tests/revisions-timezones.spec.ts)
+- [auto] Repeating events keep the same local time across daylight-saving changes, and the weekday follows the event's zone (tests/revisions-timezones.spec.ts)
+- [auto] The add-event form's time zone is filled from the browser, ?new=1&circle=<slug> picks the circle, and a steward in another zone sees the event converted with the zone name (tests/revisions-timezones.spec.ts)
+- [manual] On staging: create an event and check the time zone is pre-filled with yours; check the Events page, dashboard and a meeting page show times in your zone with its name
+- [auto] Forums: a steward outside a circle sees its section and public threads, not private ones, can reply to public threads but can't start a thread there (tests/revisions-forums.spec.ts)
+- [auto] Forums: a circle member starts a private thread that only members and admins can open; the starter can make it public (tests/revisions-forums.spec.ts)
+- [auto] Forums: a new circle gets the General (public) and Circle chat (private) starter threads (tests/revisions-forums.spec.ts)
+- [auto] Forums: each person can turn a thread's notifications off and on (tests/revisions-forums.spec.ts)
+- [auto] Forums: @mentions notify the person mentioned (tests/revisions-forums.spec.ts)
+- [auto] Forums: mentioning someone who can't see a private thread warns before posting (tests/revisions-forums.spec.ts)
+- [auto] Forums: a circle lead can delete a thread in their own section but not in another circle's; admins moderate everywhere (tests/revisions-forums.spec.ts)
+- [manual] On staging, open Connect → Forums: each old forum is now one thread in its circle's section (or Alliance-wide), old thread titles in bold, posts in date order; old forum links still open the right thread; every circle has General and Circle chat; the dashboard Updates show grouped forum posts
+- [auto] Circle details (name, purpose line, colour, How to join with sample text, Created, Subcircle of, Status, About + approval boxes) come first on the Edit page with no lock icons; Central Circle has no parent (tests/revisions-circle-page.spec.ts)
+- [auto] Circle status offers only Active / Inactive, with no "open to joining" wording (tests/revisions-circle-page.spec.ts)
+- [auto] About this circle shows an italic "Draft – pending <circle> / <parent> / <circle> and <parent> approval" until both boxes are ticked; editing the text doesn't untick them (tests/revisions-circle-page.spec.ts)
+- [auto] A circle role holder can edit Circle details; a plain member can't; non-members see the How to join text (tests/revisions-circle-page.spec.ts)
+- [auto] Two named Text / Photo widgets appear by name in the Edit page's drag list; Polls is greyed out "coming soon" and can't be added (tests/revisions-circle-page.spec.ts)
+- [auto] Meetings & events shows "Add meeting/event" (to /stewards/events?new=1&circle=<slug>) for members (tests/revisions-circle-page.spec.ts)
+- [auto] Circle header shows at most 8 member faces then "+N more"; the members pop-up opens a person's profile with a message envelope (tests/revisions-circle-page.spec.ts)
+- [auto] Widgets can be added, removed, re-added and reordered; old add-ons show as named Text / Photo widgets (tests/roadmap-phase4.spec.ts)
+- [manual] On staging, open a circle: details and About (with draft label) sit above the widgets; on the Edit page add two named Text / Photo widgets (one with a picture), drag them, tick both approval boxes, and check the member faces pop-up and envelope
+- [auto] Your own notices can be listed (newest first, filtered by text) at /api/notifications, so checks don't depend on the bell's 8 newest (tests/roadmap-phase8a.spec.ts, tests/roadmap-phase9b.spec.ts)

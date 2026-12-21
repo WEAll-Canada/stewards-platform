@@ -1,5 +1,6 @@
 import "./sample-data";
 import { expect, test } from "@playwright/test";
+import { PODS_ENABLED } from "../src/lib/features";
 
 // Roadmap Phase 5b (src/docs/ROADMAP.md): pods (5.4, Q5.3, Q5.4, Q5.7) and the pod filter (5.8).
 //
@@ -39,6 +40,7 @@ const meeting = {
 test("5.4/Q5.3: anyone starts a pod; it stays hidden until an admin approves it; then stewards join and leave", async ({
   request,
 }) => {
+  test.skip(!PODS_ENABLED, "Pods are hidden for now");
   const samir = await login(request, "samir@demo.weall.local");
   const name = `Wellbeing budgets pod ${Date.now()}`;
 
@@ -85,6 +87,7 @@ test("5.4/Q5.3: anyone starts a pod; it stays hidden until an admin approves it;
 test("5.4/Q5.7: pod meetings are Loose meetings anyone can add; the starter or an admin approves them", async ({
   request,
 }) => {
+  test.skip(!PODS_ENABLED, "Pods are hidden for now");
   // Q5.8: anyone can add a meeting, even outside the pod (Theo isn't in it); it waits for approval.
   const theo = await login(request, "theo@demo.weall.local");
   const outsider = await request.post("/api/events", {
@@ -141,6 +144,7 @@ test("5.4/Q5.7: pod meetings are Loose meetings anyone can add; the starter or a
 });
 
 test("5.4/Q5.4: an admin turns a pod into a circle; its members join and the pod closes", async ({ request }) => {
+  test.skip(!PODS_ENABLED, "Pods are hidden for now");
   const elena = await login(request, "elena@demo.weall.local");
   const name = `Food co-op pod ${Date.now()}`;
   const created = await (await pod(request, elena, { action: "create", name, description: "Food co-ops." })).json();

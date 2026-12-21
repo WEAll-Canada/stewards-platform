@@ -2,7 +2,7 @@
 import type { APIRoute } from "astro";
 import { currentUser } from "../../lib/auth";
 import { clearOnboardingStep, markOnboardingStep } from "../../lib/db";
-import { ONBOARDING_HIDDEN } from "../../lib/onboarding";
+import { ONBOARDING_HIDDEN, ONBOARDING_SHOWN } from "../../lib/onboarding";
 
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
@@ -16,9 +16,12 @@ export const POST: APIRoute = async ({ request }) => {
     return Response.json({ error: "Request body must be JSON." }, { status: 400 });
   }
   if (body.action === "hide") {
+    await clearOnboardingStep(user.id, ONBOARDING_SHOWN);
     await markOnboardingStep(user.id, ONBOARDING_HIDDEN);
   } else if (body.action === "show") {
+    // Brought back on purpose: it stays until they hide it again (no auto-hiding).
     await clearOnboardingStep(user.id, ONBOARDING_HIDDEN);
+    await markOnboardingStep(user.id, ONBOARDING_SHOWN);
   } else {
     return Response.json({ error: "Unknown action." }, { status: 400 });
   }

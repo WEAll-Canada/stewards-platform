@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 // - New: items can be connected to one thread, and connected or disconnected from the forum and
 //   thread pages too. An item can be connected to several forums and threads at once (Q9.5).
 //
-// Sample data: forum 1 "Alliance commons" (whole alliance) with thread 1 "Welcome! Introduce
+// Sample data: section 1 "Alliance-wide" (whole alliance) with thread 1 "Welcome! Introduce
 // yourself here"; thread 2 belongs to forum 2. Commons items 1002 and 1003 are Central Circle's.
 // Jonas (109) isn't in Central Circle.
 
@@ -43,7 +43,7 @@ test("Saving 'Connect to a forum' on a Commons item connects it and says so unde
 
   const line = page.locator('[data-connected-forum="t:1:1"]');
   await expect(line).toContainText("Welcome! Introduce yourself here");
-  await expect(line).toContainText("in Alliance commons");
+  await expect(line).toContainText("in Alliance-wide");
   await expect(page).not.toHaveURL(/[?&](target|forumId)=/);
   await expect(page.locator("[data-discussion-link]")).toHaveAttribute("href", "/stewards/forums/thread/1");
 

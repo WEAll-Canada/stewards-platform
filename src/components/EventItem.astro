@@ -1,5 +1,7 @@
 ---
 import PersonName from "./PersonName.astro";
+import LocalTime from "./LocalTime.astro";
+import { PODS_ENABLED } from "../lib/features";
 // One event in the Events page list (Roadmap 5.1, 5.2, 5.6, 5.8): type, label, audience, circle,
 // RSVP buttons and calendar links. data-* attributes feed the filters.
 import type { EventRow } from "../lib/db";
@@ -8,7 +10,6 @@ import {
   eventSubLabel,
   describeRepeat,
   eventTypeLabel,
-  formatEventWhen,
   googleCalendarUrl,
 } from "../lib/events";
 
@@ -33,6 +34,7 @@ const editData = e.can_manage
       description: e.description,
       startsAt: e.starts_at,
       endsAt: e.ends_at,
+      timeZone: e.time_zone ?? "UTC",
       location: e.location,
       visibility: e.visibility,
       eventType: e.event_type,
@@ -49,7 +51,7 @@ const editData = e.can_manage
   data-id={e.id}
   data-circle={e.circle_id ?? ""}
   data-type={e.event_type}
-  data-pod={e.pod_id ?? ""}
+  data-pod={PODS_ENABLED ? (e.pod_id ?? "") : ""}
   data-rsvpd={rsvpd}
   data-state={cancelled ? "cancelled" : paused ? "paused" : "active"}
   data-event={editData}
@@ -72,15 +74,16 @@ const editData = e.can_manage
     {sub && <span class="event-chip">{sub}</span>}
     <span class="event-chip event-chip--audience">{eventAudienceLabel(e.visibility)}</span>
     {e.circle_name && <span class="event-chip event-chip--circle">{e.circle_name}</span>}
-    {e.pod_name && <span class="event-chip event-chip--pod">Pod: {e.pod_name}</span>}
+    {PODS_ENABLED && e.pod_name && <span class="event-chip event-chip--pod">Pod: {e.pod_name}</span>}
     {e.repeat_rule && (
-      <span class="event-chip event-chip--repeat" title={describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)}>
-        ↻ {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until)}
+      <span class="event-chip event-chip--repeat" title={describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until, e.time_zone)}>
+        ↻ {describeRepeat(e.repeat_rule, e.starts_at, e.repeat_until, e.time_zone)}
       </span>
     )}
   </div>
   <div class="meta">
-    {formatEventWhen(e)}
+    {/* Time zones (2026-12-21): shown in the viewer's own zone, with its name. */}
+    <LocalTime iso={e.starts_at} end={e.ends_at} format="range" eventTimeZone={e.time_zone} class="event-item__when" />
     {e.location && ` · ${e.location}`}
     {!past && e.rsvp && e.rsvp !== "cancelled" && ` · your RSVP: ${e.rsvp}`}
   </div>

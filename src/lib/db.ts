@@ -1,6 +1,7 @@
 // The only place SQL queries live. Pages and API routes call these functions.
 import { env } from "cloudflare:workers";
 import { CORE_RESOURCES } from "./commons";
+import { DAY_MS, NEW_MEMBER_DAYS, groupNewMembers } from "./new-members";
 import type { TemplateRow } from "./meeting-notes";
 import {
   MEETING_TYPE_LABELS,
@@ -13,7 +14,15 @@ import {
   type NotesVisibility,
 } from "./meeting-notes";
 import { eventSubLabel, formatEventWhen } from "./events";
+import {
+  fakeUtcMsToInstant,
+  formatWhenInZone,
+  safeTimeZone,
+  utcToZonedWallTime,
+  wallToFakeUtcMs,
+} from "./timezones";
 import { agendaHref, sortByPriority } from "./agenda";
+import { ALLIANCE_SECTION_TITLE, STARTER_THREADS } from "./forums";
 import { cleanRichText, richTextToPlain } from "./rich-text";
 import { defaultDashboardLayout, normalizeDashboardLayout, sameLayout, type PanelSetting } from "./dashboard-panels";
 import {
@@ -610,6 +619,12 @@ export async function updateAdminPerson(
 
 export async function createSession(id: string, userId: number, expiresAt: string): Promise<void> {
   await env.DB.prepare(`INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)`).bind(id, userId, expiresAt).run();
+  try {
+    // Counts sign-ins for the Getting started checklist (it hides itself after 4).
+    await env.DB.prepare(`UPDATE users SET login_count = login_count + 1 WHERE id = ?`).bind(userId).run();
+  } catch {
+    // Signing in must never fail because of the counter.
+  }
 }
 
 export async function deleteSession(id: string): Promise<void> {
@@ -982,6 +997,12 @@ export interface CircleRow {
   created_on: string;
   /** True when an admin set the Created date by hand. */
   created_set_by_admin: number;
+  /** "About this circle" rich text (migration 0056). */
+  about_html: string;
+  /** 1 = "Approved by this circle" ticked. */
+  about_approved_circle: number;
+  /** 1 = "Approved by parent circle" ticked. */
+  about_approved_parent: number;
 }
 
 /**
@@ -1077,7 +1098,7 @@ export async function requestCircleJoin(
     .bind(circleId)
     .first<{ id: number; status: string }>();
   if (!circle) return { ok: false, error: "Circle not found." };
-  if (circle.status !== "active") return { ok: false, error: "That circle is dormant." };
+  if (circle.status !== "active") return { ok: false, error: "That circle is inactive." };
 
   const existing = await env.DB.prepare(
     `SELECT 1 AS ok FROM circle_members WHERE circle_id = ? AND user_id = ?`,
@@ -1421,7 +1442,7 @@ export async function getOrCreateDmThread(userA: number, userB: number): Promise
      FROM steward_threads t
      JOIN steward_thread_participants a ON a.thread_id = t.id AND a.user_id = ?
      JOIN steward_thread_participants b ON b.thread_id = t.id AND b.user_id = ?
-     WHERE (
+     WHERE t.is_group = 0 AND (
        SELECT COUNT(*) FROM steward_thread_participants p WHERE p.thread_id = t.id
      ) = 2`,
   )
@@ -1464,6 +1485,11 @@ export async function addStewardMessage(
 ): Promise<number[]> {
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const href = `/stewards/messages?thread=${threadId}`;
+  // Group messages: the bell says which group ("New message from Ana in Book club.").
+  const info = await getStewardThreadInfo(threadId);
+  const notice = info?.is_group
+    ? `New message from ${fromName} in ${info.label}.`
+    : `New message from ${fromName}.`;
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at) VALUES (?, ?, ?, ?)`,
@@ -1480,7 +1506,7 @@ export async function addStewardMessage(
        WHERE tp.thread_id = ?3 AND tp.user_id <> ?4
          AND NOT EXISTS (SELECT 1 FROM notifications n
                          WHERE n.user_id = tp.user_id AND n.read_at IS NULL AND n.kind = 'message' AND n.href = ?2)`,
-    ).bind(`New message from ${fromName}.`.slice(0, 300), href, threadId, fromUserId),
+    ).bind(notice.slice(0, 300), href, threadId, fromUserId),
   ]);
   const { results } = await env.DB.prepare(
     `SELECT user_id FROM steward_thread_participants WHERE thread_id = ? AND user_id <> ?`,
@@ -1593,10 +1619,18 @@ export async function listStewardThreads(userId: number): Promise<
     preview: string;
     /** Messages from others since the person last opened this conversation. */
     unread: number;
+    /** Group messages: 1 = a group. For groups, other_name is the group's name (or its members' names). */
+    is_group: number;
+    group_name: string;
+    member_count: number;
   }[]
 > {
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.last_message_at,
+    `SELECT t.id, t.last_message_at, t.is_group, t.name AS group_name,
+            (SELECT COUNT(*) FROM steward_thread_participants c WHERE c.thread_id = t.id) AS member_count,
+            (SELECT group_concat(COALESCE(NULLIF(p.display_name, ''), 'Steward'), '|')
+             FROM steward_thread_participants op LEFT JOIN profiles p ON p.user_id = op.user_id
+             WHERE op.thread_id = t.id AND op.user_id != ?1) AS member_names,
             (SELECT op.user_id FROM steward_thread_participants op
              WHERE op.thread_id = t.id AND op.user_id != ?1 ORDER BY op.user_id ASC LIMIT 1) AS other_id,
             (SELECT COUNT(*) FROM steward_messages um
@@ -1637,8 +1671,270 @@ export async function listStewardThreads(userId: number): Promise<
       other_avatar: string;
       preview: string;
       unread: number;
+      is_group: number;
+      group_name: string;
+      member_count: number;
+      member_names: string | null;
     }>();
+  return results.map(({ member_names, ...t }) =>
+    t.is_group
+      ? { ...t, other_name: groupThreadLabel(t.group_name, (member_names ?? "").split("|").filter(Boolean)), other_avatar: "" }
+      : t,
+  );
+}
+
+// ---- Group messages (up to 20 people, optional name; any member can rename, add, remove or leave) ----
+
+export const GROUP_MESSAGE_MAX_MEMBERS = 20;
+
+/** A group's name, or its members' names when it has none ("Ana, Ben and 3 others"). */
+export function groupThreadLabel(name: string, memberNames: string[]): string {
+  const clean = (name ?? "").trim();
+  if (clean) return clean;
+  const names = memberNames.filter(Boolean);
+  if (names.length === 0) return "Just you";
+  if (names.length === 1) return names[0];
+  if (names.length <= 3) return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${names.slice(0, 3).join(", ")} and ${names.length - 3} others`;
+}
+
+export type StewardThreadInfo = {
+  id: number;
+  is_group: boolean;
+  name: string;
+  /** Name, or every member's name when there is none (the same for everyone; used in notices and emails). */
+  label: string;
+  member_ids: number[];
+};
+
+export async function getStewardThreadInfo(threadId: number): Promise<StewardThreadInfo | null> {
+  const thread = await env.DB.prepare(`SELECT id, is_group, name FROM steward_threads WHERE id = ?`)
+    .bind(threadId)
+    .first<{ id: number; is_group: number; name: string }>();
+  if (!thread) return null;
+  const { results } = await env.DB.prepare(
+    `SELECT tp.user_id, COALESCE(NULLIF(p.display_name, ''), 'Steward') AS name
+     FROM steward_thread_participants tp LEFT JOIN profiles p ON p.user_id = tp.user_id
+     WHERE tp.thread_id = ? ORDER BY name COLLATE NOCASE`,
+  )
+    .bind(threadId)
+    .all<{ user_id: number; name: string }>();
+  return {
+    id: thread.id,
+    is_group: !!thread.is_group,
+    name: thread.name ?? "",
+    label: groupThreadLabel(thread.name ?? "", results.map((r) => r.name)),
+    member_ids: results.map((r) => r.user_id),
+  };
+}
+
+export type GroupMember = { id: number; name: string; avatar_url: string; accepts_messages: boolean };
+
+/** Current members of a conversation, by name. */
+export async function listStewardThreadMembers(threadId: number): Promise<GroupMember[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), 'Steward') AS name, COALESCE(p.avatar_url, '') AS avatar_url,
+            COALESCE(pref.allow_messages, 0) AS accepts
+     FROM steward_thread_participants tp
+     JOIN users u ON u.id = tp.user_id
+     LEFT JOIN profiles p ON p.user_id = tp.user_id
+     LEFT JOIN preferences pref ON pref.user_id = tp.user_id
+     WHERE tp.thread_id = ?
+     ORDER BY name COLLATE NOCASE`,
+  )
+    .bind(threadId)
+    .all<{ id: number; name: string; avatar_url: string; accepts: number }>();
+  return results.map((r) => ({ id: r.id, name: r.name, avatar_url: r.avatar_url, accepts_messages: !!r.accepts }));
+}
+
+/**
+ * Of the given people, which can be put in a group: active stewards who accept messages.
+ * Returns { ok: ids that can, refused: names of those who have turned messages off }.
+ */
+export async function checkGroupInvitees(
+  userIds: number[],
+): Promise<{ ok: number[]; refused: string[]; missing: number[] }> {
+  const ids = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return { ok: [], refused: [], missing: [] };
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), 'Steward') AS name, COALESCE(pref.allow_messages, 0) AS accepts
+     FROM users u
+     LEFT JOIN profiles p ON p.user_id = u.id
+     LEFT JOIN preferences pref ON pref.user_id = u.id
+     WHERE u.status = 'active' AND u.id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify(ids))
+    .all<{ id: number; name: string; accepts: number }>();
+  const found = new Set(results.map((r) => r.id));
+  return {
+    ok: results.filter((r) => r.accepts).map((r) => r.id),
+    refused: results.filter((r) => !r.accepts).map((r) => r.name),
+    missing: ids.filter((id) => !found.has(id)),
+  };
+}
+
+/** Active directory-listed stewards who turned messages off (shown greyed out in the group picker). */
+export async function listStewardsNotAcceptingMessages(exceptUserId: number): Promise<{ id: number; name: string }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, p.display_name AS name
+     FROM users u
+     JOIN profiles p ON p.user_id = u.id
+     JOIN preferences pref ON pref.user_id = u.id AND pref.allow_messages = 0 AND pref.allow_directory = 1
+     WHERE u.status = 'active' AND u.id <> ? AND TRIM(COALESCE(p.display_name, '')) <> ''
+     ORDER BY p.display_name COLLATE NOCASE ASC`,
+  )
+    .bind(exceptUserId)
+    .all<{ id: number; name: string }>();
   return results;
+}
+
+function systemLine(threadId: number, actorId: number, body: string, now: string) {
+  return [
+    env.DB.prepare(
+      `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at, kind) VALUES (?, ?, ?, ?, 'system')`,
+    ).bind(threadId, actorId, body.slice(0, 4000), now),
+    env.DB.prepare(`UPDATE steward_threads SET last_message_at = ? WHERE id = ?`).bind(now, threadId),
+    env.DB.prepare(
+      `UPDATE steward_thread_participants SET last_read_at = ? WHERE thread_id = ? AND user_id = ?`,
+    ).bind(now, threadId, actorId),
+  ];
+}
+
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+async function namesOf(userIds: number[]): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), 'Steward') AS name
+     FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE u.id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify(userIds))
+    .all<{ id: number; name: string }>();
+  const byId = new Map(results.map((r) => [r.id, r.name]));
+  return userIds.map((id) => byId.get(id) ?? "Steward");
+}
+
+/** Start a group. memberIds are the other people (already checked); the creator is always in it. */
+export async function createGroupThread(
+  creatorId: number,
+  creatorName: string,
+  memberIds: number[],
+  name: string,
+): Promise<number> {
+  const now = nowIso();
+  const thread = await env.DB.prepare(
+    `INSERT INTO steward_threads (is_group, name, created_by, created_at, last_message_at) VALUES (1, ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(name.trim().slice(0, 80), creatorId, now, now)
+    .first<{ id: number }>();
+  if (!thread) throw new Error("Could not create group");
+  const ids = [creatorId, ...memberIds.filter((id) => id !== creatorId)];
+  const clean = name.trim().slice(0, 80);
+  await env.DB.batch([
+    ...ids.map((id) =>
+      env.DB.prepare(`INSERT OR IGNORE INTO steward_thread_participants (thread_id, user_id, last_read_at) VALUES (?, ?, ?)`)
+        .bind(thread.id, id, id === creatorId ? now : null),
+    ),
+    ...systemLine(thread.id, creatorId, clean ? `${creatorName} started the group “${clean}”` : `${creatorName} started the group`, now),
+    env.DB.prepare(
+      `INSERT INTO notifications (user_id, kind, event_id, message, href)
+       SELECT value, 'message', NULL, ?, ? FROM json_each(?)`,
+    ).bind(
+      `${creatorName} added you to ${clean ? `the group “${clean}”` : "a group conversation"}.`.slice(0, 300),
+      `/stewards/messages?thread=${thread.id}`,
+      JSON.stringify(ids.filter((id) => id !== creatorId)),
+    ),
+  ]);
+  return thread.id;
+}
+
+export async function renameGroupThread(threadId: number, actorId: number, actorName: string, name: string): Promise<void> {
+  const clean = name.trim().slice(0, 80);
+  const now = nowIso();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE steward_threads SET name = ? WHERE id = ? AND is_group = 1`).bind(clean, threadId),
+    ...systemLine(threadId, actorId, clean ? `${actorName} renamed the group “${clean}”` : `${actorName} removed the group name`, now),
+  ]);
+}
+
+/** Add people (already checked, and within the 20-person cap). Returns the names added. */
+export async function addGroupMembers(
+  threadId: number,
+  actorId: number,
+  actorName: string,
+  userIds: number[],
+): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const now = nowIso();
+  const names = await namesOf(userIds);
+  const info = await getStewardThreadInfo(threadId);
+  const groupName = info?.name ? `the group “${info.name}”` : "a group conversation";
+  await env.DB.batch([
+    ...userIds.flatMap((id) => [
+      env.DB.prepare(`INSERT OR IGNORE INTO steward_thread_participants (thread_id, user_id, last_read_at) VALUES (?, ?, NULL)`)
+        .bind(threadId, id),
+      env.DB.prepare(`DELETE FROM steward_thread_former_members WHERE thread_id = ? AND user_id = ?`).bind(threadId, id),
+    ]),
+    ...systemLine(threadId, actorId, `${actorName} added ${joinNames(names)}`, now),
+    env.DB.prepare(
+      `INSERT INTO notifications (user_id, kind, event_id, message, href)
+       SELECT value, 'message', NULL, ?, ? FROM json_each(?)`,
+    ).bind(`${actorName} added you to ${groupName}.`.slice(0, 300), `/stewards/messages?thread=${threadId}`, JSON.stringify(userIds)),
+  ]);
+  return names;
+}
+
+/**
+ * Take someone out of a group (actorId === userId means they left). They keep a read-only copy up to now
+ * and stop seeing anything new. Their unread notices for the group are cleared.
+ */
+export async function removeGroupMember(threadId: number, actorId: number, actorName: string, userId: number): Promise<void> {
+  const now = nowIso();
+  const [name] = await namesOf([userId]);
+  const line = actorId === userId ? `${actorName} left the group` : `${actorName} removed ${name}`;
+  await env.DB.batch([
+    ...systemLine(threadId, actorId, line, now),
+    env.DB.prepare(`DELETE FROM steward_thread_participants WHERE thread_id = ? AND user_id = ?`).bind(threadId, userId),
+    env.DB.prepare(
+      `INSERT INTO steward_thread_former_members (thread_id, user_id, left_at, last_message_id)
+       VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(id), 0) FROM steward_messages WHERE thread_id = ?1))
+       ON CONFLICT (thread_id, user_id) DO UPDATE SET left_at = excluded.left_at, last_message_id = excluded.last_message_id`,
+    ).bind(threadId, userId, now),
+    env.DB.prepare(
+      `UPDATE notifications SET read_at = ? WHERE user_id = ? AND kind = 'message' AND href = ? AND read_at IS NULL`,
+    ).bind(now, userId, `/stewards/messages?thread=${threadId}`),
+  ]);
+}
+
+/** Groups the person left or was removed from (read-only, newest first). */
+export async function listFormerGroupThreads(
+  userId: number,
+): Promise<{ id: number; label: string; left_at: string; preview: string }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT t.id, t.name, f.left_at,
+            (SELECT group_concat(COALESCE(NULLIF(p.display_name, ''), 'Steward'), '|')
+             FROM steward_thread_participants op LEFT JOIN profiles p ON p.user_id = op.user_id
+             WHERE op.thread_id = t.id) AS member_names,
+            COALESCE((SELECT m.body FROM steward_messages m
+                      WHERE m.thread_id = t.id AND m.id <= f.last_message_id
+                      ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS preview
+     FROM steward_thread_former_members f
+     JOIN steward_threads t ON t.id = f.thread_id
+     WHERE f.user_id = ?
+     ORDER BY f.left_at DESC`,
+  )
+    .bind(userId)
+    .all<{ id: number; name: string; left_at: string; member_names: string | null; preview: string }>();
+  return results.map((r) => ({
+    id: r.id,
+    label: groupThreadLabel(r.name, (r.member_names ?? "").split("|").filter(Boolean)),
+    left_at: r.left_at,
+    preview: r.preview,
+  }));
 }
 
 export async function listStewardMessages(
@@ -1652,6 +1948,8 @@ export async function listStewardMessages(
     created_at: string;
     display_name: string;
     avatar_url: string;
+    /** 'text' or 'system' (a small line such as "Ana added Ben"). */
+    kind: string;
   }[]
 > {
   const member = await env.DB.prepare(
@@ -1659,19 +1957,29 @@ export async function listStewardMessages(
   )
     .bind(threadId, userId)
     .first();
-  if (!member) return [];
+  // Group messages: someone who left or was removed sees the conversation only up to that moment.
+  let until: number | null = null;
+  if (!member) {
+    const former = await env.DB.prepare(
+      `SELECT last_message_id FROM steward_thread_former_members WHERE thread_id = ? AND user_id = ?`,
+    )
+      .bind(threadId, userId)
+      .first<{ last_message_id: number }>();
+    if (!former) return [];
+    until = former.last_message_id;
+  }
 
   const { results } = await env.DB.prepare(
-    `SELECT m.id, m.from_user_id, m.body, m.created_at,
+    `SELECT m.id, m.from_user_id, m.body, m.created_at, m.kind,
             COALESCE(p.display_name, u.email) AS display_name,
             COALESCE(p.avatar_url, '') AS avatar_url
      FROM steward_messages m
      JOIN users u ON u.id = m.from_user_id
      LEFT JOIN profiles p ON p.user_id = m.from_user_id
-     WHERE m.thread_id = ?
+     WHERE m.thread_id = ?1 AND (?2 IS NULL OR m.id <= ?2)
      ORDER BY m.created_at ASC, m.id ASC`,
   )
-    .bind(threadId)
+    .bind(threadId, until)
     .all<{
       id: number;
       from_user_id: number;
@@ -1679,6 +1987,7 @@ export async function listStewardMessages(
       created_at: string;
       display_name: string;
       avatar_url: string;
+      kind: string;
     }>();
   return results;
 }
@@ -2456,6 +2765,9 @@ export async function getCircleBySlug(slug: string, userId: number): Promise<Cir
               c.parent_circle_id,
               COALESCE(c.founded_on, substr(c.created_at, 1, 10)) AS created_on,
               CASE WHEN c.founded_on IS NULL THEN 0 ELSE 1 END AS created_set_by_admin,
+              COALESCE(c.about_html, '') AS about_html,
+              COALESCE(c.about_approved_circle, 0) AS about_approved_circle,
+              COALESCE(c.about_approved_parent, 0) AS about_approved_parent,
               CASE WHEN jr.id IS NULL THEN 0 ELSE 1 END AS pending_request
        FROM circles c
        LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
@@ -2496,6 +2808,11 @@ export async function updateCircleDetails(
     setupCompleted?: boolean;
     status: "active" | "dormant";
     colorToken: string;
+    /** About this circle (already cleaned). Leave out to keep it. */
+    aboutHtml?: string;
+    /** The two trust-based approval boxes. Leave out to keep them. */
+    aboutApprovedCircle?: boolean;
+    aboutApprovedParent?: boolean;
   },
 ): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
   const name = input.name.trim().replace(/\s+/g, " ");
@@ -2529,6 +2846,9 @@ export async function updateCircleDetails(
          how_to_join = COALESCE(?, how_to_join),
          enabled_modules = COALESCE(?, enabled_modules),
          setup_completed = COALESCE(?, setup_completed),
+         about_html = COALESCE(?, about_html),
+         about_approved_circle = COALESCE(?, about_approved_circle),
+         about_approved_parent = COALESCE(?, about_approved_parent),
          status = ?, color_token = ?, updated_at = ?
      WHERE id = ?`,
   )
@@ -2540,6 +2860,9 @@ export async function updateCircleDetails(
       input.howToJoin !== undefined ? input.howToJoin.trim().slice(0, 4000) : null,
       modulesStr,
       input.setupCompleted !== undefined ? (input.setupCompleted ? 1 : 0) : null,
+      input.aboutHtml !== undefined ? input.aboutHtml : null,
+      input.aboutApprovedCircle !== undefined ? (input.aboutApprovedCircle ? 1 : 0) : null,
+      input.aboutApprovedParent !== undefined ? (input.aboutApprovedParent ? 1 : 0) : null,
       input.status,
       input.colorToken,
       now,
@@ -2632,6 +2955,9 @@ export async function createCircleByAdmin(input: {
     }
   }
 
+  // Every new circle gets its forum section with the "General" and "Circle chat" threads.
+  await ensureForumSection(circleId);
+
   return { ok: true, id: circleId, slug, name };
 }
 
@@ -2655,7 +2981,8 @@ export async function circleSetupMissing(circleId: number): Promise<string[]> {
   if (!row) return ["the circle"];
   const missing: string[] = [];
   if (!row.has_name) missing.push("a name");
-  if (!row.has_aims_domain) missing.push("Purpose/Aim and Domain");
+  // 2026-12-21: Purpose/Aim & Domain is retired from circle pages (About this circle replaced it),
+  // so it's no longer needed to finish setup.
   if (!row.has_leader) missing.push("a Leader");
   return missing;
 }
@@ -2863,7 +3190,7 @@ export async function sendCircleInvitation(input: {
     .bind(input.circleId)
     .first<{ id: number; status: string }>();
   if (!circle) return { ok: false, error: "Circle not found." };
-  if (circle.status !== "active") return { ok: false, error: "That circle is dormant." };
+  if (circle.status !== "active") return { ok: false, error: "That circle is inactive." };
 
   const target = await getUserById(input.invitedUserId);
   if (!target || target.status !== "active") {
@@ -3743,16 +4070,19 @@ export type CircleElementRow = {
   updated_by_name: string | null;
   position: number | null;
   beside_previous: number;
+  /** Name of a Text / Photo widget (migration 0056). */
+  title: string;
 };
 
 /**
- * The optional elements a circle has added (not removed), plus saved positions of its standard
- * clusters (Q4.7), keyed by element key.
+ * The widgets a circle has added (not removed), plus saved positions of its default widgets,
+ * keyed by element key (src/lib/circle-elements.ts).
  */
 export async function listCircleElements(circleId: number): Promise<Map<string, CircleElementRow>> {
   try {
     const { results } = await env.DB.prepare(
       `SELECT e.element_key, e.body_html, e.value_date, e.updated_at, e.position, e.beside_previous,
+              COALESCE(e.title, '') AS title,
               COALESCE(NULLIF(p.display_name, ''), u.email) AS updated_by_name
        FROM circle_elements e
        LEFT JOIN users u ON u.id = e.updated_by
@@ -3768,11 +4098,21 @@ export async function listCircleElements(circleId: number): Promise<Map<string, 
   }
 }
 
+/** Keys of widgets the circle has removed (so default widgets stay hidden). */
+export async function listRemovedCircleElementKeys(circleId: number): Promise<Set<string>> {
+  const { results } = await env.DB.prepare(
+    `SELECT element_key FROM circle_elements WHERE circle_id = ? AND removed_at IS NOT NULL`,
+  )
+    .bind(circleId)
+    .all<{ element_key: string }>();
+  return new Set(results.map((r) => r.element_key));
+}
+
 /**
  * Add an optional element (or bring back one that was removed, with its old text). If the circle
  * has chosen an order, it goes at the end of the page; it can then be moved.
  */
-export async function addCircleElement(circleId: number, key: string, actorId: number): Promise<void> {
+export async function addCircleElement(circleId: number, key: string, actorId: number, title = ""): Promise<void> {
   const now = nowIso();
   const last = await env.DB.prepare(
     `SELECT MAX(position) AS pos FROM circle_elements WHERE circle_id = ? AND removed_at IS NULL`,
@@ -3781,12 +4121,12 @@ export async function addCircleElement(circleId: number, key: string, actorId: n
     .first<{ pos: number | null }>();
   const position = last?.pos != null ? last.pos + 1 : null;
   await env.DB.prepare(
-    `INSERT INTO circle_elements (circle_id, element_key, added_at, updated_by, updated_at, position)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO circle_elements (circle_id, element_key, added_at, updated_by, updated_at, position, title)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (circle_id, element_key) DO UPDATE SET
        removed_at = NULL, added_at = excluded.added_at, position = excluded.position, beside_previous = 0`,
   )
-    .bind(circleId, key, now, actorId, now, position)
+    .bind(circleId, key, now, actorId, now, position, title)
     .run();
 }
 
@@ -3812,12 +4152,19 @@ export async function saveCircleLayout(
   );
 }
 
-/** Remove an optional element from the circle page. Its text is kept in case it's added again. */
+/**
+ * Remove a widget from the circle page. Its text is kept in case it's added again. Default widgets
+ * that never had a row get one marked removed, so they stay hidden.
+ */
 export async function removeCircleElement(circleId: number, key: string): Promise<boolean> {
+  const now = nowIso();
   const res = await env.DB.prepare(
-    `UPDATE circle_elements SET removed_at = ? WHERE circle_id = ? AND element_key = ? AND removed_at IS NULL`,
+    `INSERT INTO circle_elements (circle_id, element_key, updated_at, removed_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (circle_id, element_key) DO UPDATE SET removed_at = excluded.removed_at
+     WHERE circle_elements.removed_at IS NULL`,
   )
-    .bind(nowIso(), circleId, key)
+    .bind(circleId, key, now, now)
     .run();
   return !!res.meta.changes;
 }
@@ -3832,17 +4179,29 @@ export async function saveCircleElement(input: {
   bodyHtml?: string;
   valueDate?: string | null;
   welcomeText?: string;
+  /** Name of a Text / Photo widget. Leave out to keep it. */
+  title?: string;
   actorId: number;
 }): Promise<void> {
   const now = nowIso();
   const statements = [
     env.DB.prepare(
-      `INSERT INTO circle_elements (circle_id, element_key, body_html, value_date, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO circle_elements (circle_id, element_key, body_html, value_date, updated_by, updated_at, title)
+       VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, ''))
        ON CONFLICT (circle_id, element_key) DO UPDATE SET
          body_html = excluded.body_html, value_date = excluded.value_date,
+         title = COALESCE(?, circle_elements.title),
          updated_by = excluded.updated_by, updated_at = excluded.updated_at, removed_at = NULL`,
-    ).bind(input.circleId, input.key, input.bodyHtml ?? "", input.valueDate ?? null, input.actorId, now),
+    ).bind(
+      input.circleId,
+      input.key,
+      input.bodyHtml ?? "",
+      input.valueDate ?? null,
+      input.actorId,
+      now,
+      input.title ?? null,
+      input.title ?? null,
+    ),
   ];
   if (input.welcomeText !== undefined) {
     statements.push(
@@ -3947,7 +4306,7 @@ export async function setCircleStatus(input: {
     action: "circle.status_changed",
     subjectType: "circle",
     subjectId: String(circle.id),
-    detail: `${circle.name} is now ${input.status === "active" ? "active" : "inactive (dormant)"}.`,
+    detail: `${circle.name} is now ${input.status === "active" ? "active" : "inactive"}.`,
   });
   return { ok: true };
 }
@@ -4097,6 +4456,8 @@ export type EventRow = {
   description: string;
   starts_at: string;
   ends_at: string | null;
+  /** The IANA zone the times were typed in (time zones, 2026-12-21); times are stored UTC. */
+  time_zone?: string | null;
   location: string;
   visibility: string;
   event_type: string;
@@ -4133,7 +4494,7 @@ export async function listEventsForUser(userId: number, isAdmin = false): Promis
   // Meetings that just started get their notes now, so the list can link to them (Phase 7).
   await ensureDueMeetingNotes();
   const { results } = await env.DB.prepare(
-    `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
+    `SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.time_zone, e.location, e.visibility,
             e.event_type, e.sub_label, e.status, e.circle_id, e.created_by,
             e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
             c.name AS circle_name, c.color_token AS circle_color_token, r.status AS rsvp,
@@ -4216,6 +4577,8 @@ export async function createEvent(input: {
   description: string;
   startsAt: string;
   endsAt: string | null;
+  /** The IANA zone the times were typed in (default UTC). */
+  timeZone?: string;
   location: string;
   visibility: "public" | "stewards" | "circle";
   eventType: "internal" | "external" | "loose";
@@ -4230,10 +4593,11 @@ export async function createEvent(input: {
   const podId = input.podId ?? null;
   const approved = await canApproveEvent(input.circleId, input.actor, podId);
   const status = approved ? "approved" : "pending";
+  const timeZone = input.timeZone || "UTC";
   const row = await env.DB.prepare(
     `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
-                         event_type, sub_label, status, reviewed_by, reviewed_at, pod_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         event_type, sub_label, status, reviewed_by, reviewed_at, pod_id, time_zone)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING id`,
   )
     .bind(
@@ -4251,6 +4615,7 @@ export async function createEvent(input: {
       approved ? input.actor.id : null,
       approved ? nowIso() : null,
       podId,
+      timeZone,
     )
     .first<{ id: number }>();
   if (!row) throw new Error("Could not create event");
@@ -4267,8 +4632,9 @@ export async function createEvent(input: {
       ...later.map((o) =>
         env.DB.prepare(
           `INSERT INTO events (title, description, starts_at, ends_at, location, visibility, circle_id, created_by,
-                               event_type, sub_label, status, reviewed_by, reviewed_at, series_id, repeat_rule, repeat_until, pod_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               event_type, sub_label, status, reviewed_by, reviewed_at, series_id, repeat_rule, repeat_until, pod_id,
+                               time_zone)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           input.title,
           input.description,
@@ -4287,6 +4653,7 @@ export async function createEvent(input: {
           rule,
           until,
           podId,
+          timeZone,
         ),
       ),
     ];
@@ -4319,6 +4686,8 @@ export type EventReviewRow = {
   created_by: number;
   created_by_name: string;
   created_at: string;
+  /** The IANA zone the times were typed in (time zones, 2026-12-21). */
+  time_zone?: string | null;
   series_id: number | null;
   repeat_rule: string;
   repeat_until: string | null;
@@ -4331,7 +4700,7 @@ export type EventReviewRow = {
 };
 
 const EVENT_REVIEW_SELECT = `
-  SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.visibility,
+  SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.time_zone, e.location, e.visibility,
          e.event_type, e.sub_label, e.status, e.circle_id, c.name AS circle_name,
          e.created_by, COALESCE(NULLIF(p.display_name, ''), u.email, '') AS created_by_name, e.created_at,
          e.series_id, e.repeat_rule, e.repeat_until, e.pod_id, pd.name AS pod_name,
@@ -4520,7 +4889,9 @@ async function addNotifications(
   );
 }
 
-function shortWhen(iso: string): string {
+function shortWhen(iso: string, timeZone?: string | null): string {
+  // In the event's own zone, e.g. "2026-12-21 14:00 EST" (time zones, 2026-12-21).
+  if (timeZone && timeZone !== "UTC") return formatWhenInZone(iso, null, timeZone);
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }
 
@@ -4537,6 +4908,8 @@ export async function updateEvent(input: {
   description: string;
   startsAt: string;
   endsAt: string | null;
+  /** The IANA zone the times were typed in; defaults to the event's saved zone. */
+  timeZone?: string;
   location: string;
   visibility: "public" | "stewards" | "circle";
   eventType: "internal" | "external" | "loose";
@@ -4546,7 +4919,16 @@ export async function updateEvent(input: {
 }): Promise<{ count: number; status: string }> {
   const { event } = input;
   const targets = await eventTargets(event, input.scope);
+  const oldZone = safeTimeZone(event.time_zone);
+  const newZone = safeTimeZone(input.timeZone ?? event.time_zone);
   const shift = Date.parse(input.startsAt) - Date.parse(event.starts_at);
+  // Later meetings move by the same amount of wall-clock time in the event's zone, so a series
+  // keeps its local time of day across daylight-saving changes (time zones, 2026-12-21).
+  const wallShift =
+    wallToFakeUtcMs(utcToZonedWallTime(input.startsAt, newZone)) -
+    wallToFakeUtcMs(utcToZonedWallTime(event.starts_at, oldZone));
+  const movedStart = (startsAt: string) =>
+    fakeUtcMsToInstant(wallToFakeUtcMs(utcToZonedWallTime(startsAt, oldZone)) + wallShift, newZone);
   const length = input.endsAt ? Date.parse(input.endsAt) - Date.parse(input.startsAt) : null;
   const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
   const backToWaiting =
@@ -4555,10 +4937,10 @@ export async function updateEvent(input: {
   const now = nowIso();
   await env.DB.batch(
     targets.map((t) => {
-      const start = t.id === event.id ? Date.parse(input.startsAt) : Date.parse(t.starts_at) + shift;
+      const start = t.id === event.id ? Date.parse(input.startsAt) : movedStart(t.starts_at);
       return env.DB.prepare(
         `UPDATE events SET title = ?, description = ?, starts_at = ?, ends_at = ?, location = ?, visibility = ?,
-                           event_type = ?, sub_label = ?, circle_id = ?, status = ?, updated_at = ?
+                           event_type = ?, sub_label = ?, circle_id = ?, status = ?, updated_at = ?, time_zone = ?
          WHERE id = ?`,
       ).bind(
         input.title,
@@ -4572,6 +4954,7 @@ export async function updateEvent(input: {
         input.circleId,
         statusOf(t),
         now,
+        newZone,
         t.id,
       );
     }),
@@ -4584,7 +4967,7 @@ export async function updateEvent(input: {
     await addNotifications(who, {
       kind: "event_changed",
       eventId: event.id,
-      message: `${input.title}${many} changed: now ${shortWhen(input.startsAt)}${input.location ? ` · ${input.location}` : ""}.`,
+      message: `${input.title}${many} changed: now ${shortWhen(input.startsAt, newZone)}${input.location ? ` · ${input.location}` : ""}.`,
       href: `/stewards/events#event-${event.id}`,
     });
   }
@@ -4627,7 +5010,7 @@ export async function setEventState(input: {
     await addNotifications(who, {
       kind: input.action === "pause" ? "event_paused" : "event_cancelled",
       eventId: input.event.id,
-      message: `${input.event.title}${many} ${what} (was ${shortWhen(input.event.starts_at)}).`,
+      message: `${input.event.title}${many} ${what} (was ${shortWhen(input.event.starts_at, input.event.time_zone)}).`,
       href: `/stewards/events#event-${input.event.id}`,
     });
   }
@@ -4665,20 +5048,34 @@ export async function syncEventReminders(userId: number, now = new Date()): Prom
                  LEFT JOIN circles c ON c.id = e.circle_id
                  WHERE r.user_id = ?1 AND r.status = 'going' AND e.status = 'approved'
                    AND e.paused_at IS NULL AND e.cancelled_at IS NULL`;
-  const when = `substr(e.starts_at, 1, 10) || ' ' || substr(e.starts_at, 12, 5) || ' UTC'`;
+  // Reminders show the time in the event's own zone, e.g. "2026-12-21 14:00 EST" (time zones,
+  // 2026-12-21). SQL can't convert zones, so the texts for non-UTC events are made here and
+  // passed in as JSON ({"e12": "…"}); UTC events keep the plain UTC text.
+  const zoned = await env.DB.prepare(
+    `SELECT e.id, e.starts_at, e.time_zone ${going} AND e.starts_at > ?2 AND e.starts_at <= ?3 AND e.time_zone != 'UTC'`,
+  )
+    .bind(userId, nowS, in24h)
+    .all<{ id: number; starts_at: string; time_zone: string }>()
+    .then((r) => r.results)
+    .catch(() => [] as { id: number; starts_at: string; time_zone: string }[]);
+  const zonedWhen = JSON.stringify(
+    Object.fromEntries(zoned.map((e) => [`e${e.id}`, formatWhenInZone(e.starts_at, null, e.time_zone)])),
+  );
+  const when = `COALESCE(json_extract(?9, '$.e' || e.id),
+                substr(e.starts_at, 1, 10) || ' ' || substr(e.starts_at, 12, 5) || ' UTC')`;
   await env.DB.batch([
     env.DB.prepare(
       `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
        SELECT ?1, 'reminder_day', e.id, 'Tomorrow: ' || e.title || ' · ' || ${when}, '/stewards/events#event-' || e.id,
               'reminder_day:' || e.id
        ${going} AND e.starts_at > ?3 AND e.starts_at <= ?4`,
-    ).bind(userId, nowS, in1h, in24h),
+    ).bind(userId, nowS, in1h, in24h, null, null, null, null, zonedWhen),
     env.DB.prepare(
       `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
        SELECT ?1, 'reminder_hour', e.id, 'Starting within the hour: ' || e.title || ' · ' || ${when},
               '/stewards/events#event-' || e.id, 'reminder_hour:' || e.id
        ${going} AND e.starts_at > ?2 AND e.starts_at <= ?3`,
-    ).bind(userId, nowS, in1h),
+    ).bind(userId, nowS, in1h, null, null, null, null, null, zonedWhen),
     // Follow-up after the meeting, linking to its notes (Q5.6, Phase 7) when it has some.
     env.DB.prepare(
       `INSERT OR IGNORE INTO notifications (user_id, kind, event_id, message, href, dedupe_key)
@@ -4696,6 +5093,21 @@ export async function syncEventReminders(userId: number, now = new Date()): Prom
 }
 
 /** Recent notifications for the bell and the Dashboard (adds any reminders now due first). */
+/** One person's own notices (newest first, up to 200), optionally only those whose text contains q. */
+export async function listMyNotifications(
+  userId: number,
+  q = "",
+): Promise<{ id: number; message: string; href: string; created_at: string; read_at: string | null }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, message, href, created_at, read_at FROM notifications
+     WHERE user_id = ? AND (? = '' OR instr(message, ?) > 0)
+     ORDER BY created_at DESC, id DESC LIMIT 200`,
+  )
+    .bind(userId, q, q)
+    .all<{ id: number; message: string; href: string; created_at: string; read_at: string | null }>();
+  return results;
+}
+
 export async function getNotificationSummary(
   userId: number,
   limit = 8,
@@ -5160,6 +5572,8 @@ export type OnboardingFacts = {
   hasInterests: boolean;
   inPod: boolean;
   inCircle: boolean;
+  /** How many times this steward has signed in. */
+  loginCount: number;
 };
 
 export async function getOnboardingFacts(userId: number): Promise<OnboardingFacts> {
@@ -5173,12 +5587,13 @@ export async function getOnboardingFacts(userId: number): Promise<OnboardingFact
               trim(COALESCE(p.bio, '') || COALESCE(p.about, '')) <> '' AS has_bio,
               trim(COALESCE(p.interests, '')) <> '' AS has_interests,
               EXISTS (SELECT 1 FROM pod_members m WHERE m.user_id = ?1) AS in_pod,
-              EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = ?1) AS in_circle
+              EXISTS (SELECT 1 FROM circle_members cm WHERE cm.user_id = ?1) AS in_circle,
+              COALESCE(u.login_count, 0) AS login_count
        FROM users u LEFT JOIN profiles p ON p.user_id = u.id
        WHERE u.id = ?1`,
     )
       .bind(userId)
-      .first<{ avatar_url: string; has_bio: number; has_interests: number; in_pod: number; in_circle: number }>(),
+      .first<{ avatar_url: string; has_bio: number; has_interests: number; in_pod: number; in_circle: number; login_count: number }>(),
   ]);
   return {
     steps: new Set(stepsRes.results.map((r) => r.step)),
@@ -5187,6 +5602,7 @@ export async function getOnboardingFacts(userId: number): Promise<OnboardingFact
     hasInterests: Boolean(row?.has_interests),
     inPod: Boolean(row?.in_pod),
     inCircle: Boolean(row?.in_circle),
+    loginCount: Number(row?.login_count ?? 0),
   };
 }
 
@@ -5814,7 +6230,7 @@ export async function setNetworkUpdatePublished(
   return { ok: true };
 }
 
-export type DashboardActivityKind = "message" | "commons" | "circle" | "network" | "alliance";
+export type DashboardActivityKind = "message" | "commons" | "circle" | "network" | "alliance" | "forum";
 
 export type DashboardActivityItem = {
   kind: DashboardActivityKind;
@@ -5828,8 +6244,11 @@ export type DashboardActivityItem = {
     unread?: boolean;
     circleSlug?: string;
     circleName?: string;
-    members?: { name: string; avatar: string }[];
+    members?: { id?: number; name: string; avatar: string }[];
     updateId?: number;
+    /** kind "forum": the forum thread, and how many new posts the item groups. */
+    forumThreadId?: number;
+    postCount?: number;
   };
 };
 
@@ -5955,35 +6374,41 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
 
 
   try {
-    const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    // New members, one card per 2 days over the last 14 (client request, 2026-12-21), so a
+    // steady stream of joiners shows. Opening a card lists their profiles.
+    const nowMs = Date.now();
+    const since = new Date(nowMs - NEW_MEMBER_DAYS * DAY_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
     const { results: newcomers } = await env.DB.prepare(
-      `SELECT COALESCE(NULLIF(p.display_name, ''), u.email) AS name,
+      `SELECT u.id, COALESCE(NULLIF(p.display_name, ''), u.email) AS name,
               COALESCE(p.avatar_url, '') AS avatar,
               u.created_at
        FROM users u
        LEFT JOIN profiles p ON p.user_id = u.id
        WHERE u.status = 'active' AND u.id != ? AND u.created_at >= ?
        ORDER BY u.created_at DESC, u.id DESC
-       LIMIT 8`,
+       LIMIT 300`,
     )
       .bind(userId, since)
-      .all<{ name: string; avatar: string; created_at: string }>();
-    const n = newcomers.length;
-    if (n > 0) {
-      const names = newcomers.map((m) => m.name);
+      .all<{ id: number; name: string; avatar: string; created_at: string }>();
+    for (const group of groupNewMembers(newcomers, nowMs)) {
+      const names = group.map((m) => m.name);
+      const shown = names.slice(0, 3);
+      const rest = names.length - shown.length;
       const sayHi =
         names.length === 1
           ? `Say hi to ${names[0]}.`
-          : `Say hi to ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}.`;
+          : rest > 0
+            ? `Say hi to ${shown.join(", ")} and ${rest} more.`
+            : `Say hi to ${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}.`;
       activity.push({
         kind: "network",
-        at: newcomers[0]?.created_at ?? since,
-        title: n === 1 ? "1 new member joined" : `${n} new members joined`,
+        at: group[0].created_at,
+        title: group.length === 1 ? "1 new member joined" : `${group.length} new members joined`,
         body: sayHi,
         href: "/stewards/directory",
         accent: "var(--feed-network)",
         meta: {
-          members: newcomers.map((m) => ({ name: m.name, avatar: m.avatar })),
+          members: group.map((m) => ({ id: m.id, name: m.name, avatar: m.avatar })),
         },
       });
     }
@@ -6006,6 +6431,13 @@ export async function getDashboardBundle(userId: number, isAdmin: boolean): Prom
     }
   } catch {
     /* network_updates may not exist yet */
+  }
+
+  // Forum posts in threads this person follows, grouped per thread and 2-day window.
+  try {
+    activity.push(...(await listForumActivityFor(userId)));
+  } catch {
+    /* forums may not be set up yet */
   }
 
   // Each dashboard panel (Roadmap 10.1) takes its own kinds from this list, so keep them all.
@@ -6624,7 +7056,7 @@ export async function ensureDueMeetingNotes(now = new Date()): Promise<number> {
     const nowS = now.toISOString().replace(/\.\d{3}Z$/, "Z");
     const since = new Date(now.getTime() - NOTES_LOOKBACK_MS).toISOString().replace(/\.\d{3}Z$/, "Z");
     const { results } = await env.DB.prepare(
-      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.location, e.visibility, e.event_type, e.sub_label,
+      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.time_zone, e.location, e.visibility, e.event_type, e.sub_label,
               e.circle_id, e.pod_id
        FROM events e
        WHERE e.starts_at <= ?1 AND e.starts_at > ?2
@@ -6635,7 +7067,7 @@ export async function ensureDueMeetingNotes(now = new Date()): Promise<number> {
     )
       .bind(nowS, since)
       .all<{
-        id: number; title: string; starts_at: string; ends_at: string | null; location: string;
+        id: number; title: string; starts_at: string; ends_at: string | null; time_zone: string | null; location: string;
         visibility: string; event_type: MeetingType; sub_label: string; circle_id: number | null; pod_id: number | null;
       }>();
     let made = 0;
@@ -6663,7 +7095,8 @@ export async function ensureDueMeetingNotes(now = new Date()): Promise<number> {
           e.circle_id,
           e.circle_id ? null : e.pod_id,
           e.title,
-          e.starts_at.slice(0, 10),
+          // The meeting's date in its own zone (time zones, 2026-12-21).
+          utcToZonedWallTime(e.starts_at, safeTimeZone(e.time_zone)).slice(0, 10) || e.starts_at.slice(0, 10),
           type,
           notesVisibilityFor(e.visibility),
           cleanRichText(html),
@@ -7414,6 +7847,7 @@ export async function createPoll(input: {
     const hasDm = `EXISTS (
       SELECT 1 FROM steward_thread_participants a
       JOIN steward_thread_participants b ON b.thread_id = a.thread_id AND b.user_id = r.user_id
+      JOIN steward_threads g ON g.id = a.thread_id AND g.is_group = 0
       WHERE a.user_id = ?1 AND (SELECT COUNT(*) FROM steward_thread_participants n WHERE n.thread_id = a.thread_id) = 2)`;
     const accepts = `JOIN preferences pm ON pm.user_id = r.user_id AND pm.allow_messages = 1`;
     stmts.push(
@@ -7436,6 +7870,7 @@ export async function createPoll(input: {
         `INSERT INTO steward_messages (thread_id, from_user_id, body, created_at)
          SELECT (SELECT a.thread_id FROM steward_thread_participants a
                  JOIN steward_thread_participants b ON b.thread_id = a.thread_id AND b.user_id = r.user_id
+                 JOIN steward_threads g ON g.id = a.thread_id AND g.is_group = 0
                  WHERE a.user_id = ?1
                    AND (SELECT COUNT(*) FROM steward_thread_participants n WHERE n.thread_id = a.thread_id) = 2
                  ORDER BY a.thread_id LIMIT 1),
@@ -7540,13 +7975,19 @@ export type ForumRow = {
   thread_count: number;
   post_count: number;
   last_post_at: string | null;
+  /** 1 = a forum section (one per circle, plus Alliance-wide); 0 = an old board (0055). */
+  is_section: number;
+  /** An old board that became a thread: that thread (old links redirect there). */
+  merged_thread_id: number | null;
 };
 
+// A circle's section is shown under the circle's current name.
 const FORUM_SELECT = `SELECT f.id, f.circle_id, c.name AS circle_name, c.slug AS circle_slug, c.color_token AS circle_color,
-         f.title, f.description, f.visibility, f.created_by,
+         CASE WHEN f.is_section = 1 AND c.name IS NOT NULL THEN c.name ELSE f.title END AS title,
+         f.description, f.visibility, f.created_by, f.is_section, f.merged_thread_id,
          COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS created_by_name,
          f.created_at, f.archived_at,
-         (SELECT COUNT(*) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL) AS thread_count,
+         (SELECT COUNT(*) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL AND t.merged_into IS NULL) AS thread_count,
          (SELECT COUNT(*) FROM forum_posts fp JOIN forum_threads t ON t.id = fp.thread_id
             WHERE t.forum_id = f.id AND t.hidden_at IS NULL AND fp.hidden_at IS NULL) AS post_count,
          (SELECT MAX(t.last_post_at) FROM forum_threads t WHERE t.forum_id = f.id AND t.hidden_at IS NULL) AS last_post_at
@@ -7573,7 +8014,7 @@ export async function listForumsForUser(
                     WHERE c.id = x.circle_id) AS my_role
        FROM (${FORUM_SELECT}) x
      ) y
-     WHERE ?2 = 1 OR y.visibility = 'stewards' OR y.my_role IS NOT NULL
+     WHERE y.is_section = 1 AND (?2 = 1 OR y.visibility = 'stewards' OR y.my_role IS NOT NULL)
      ORDER BY y.archived_at IS NOT NULL, COALESCE(y.last_post_at, y.created_at) DESC
      LIMIT 300`,
   )
@@ -7582,25 +8023,105 @@ export async function listForumsForUser(
   return results;
 }
 
-/** A circle's forums (newest activity first). Filter by visibility in the caller. */
+/**
+ * A circle's forum section, as a one-item list (client revisions 2026-12-21: one section per
+ * circle). Made, with its starter threads, the first time it's asked for.
+ */
 export async function listCircleForums(circleId: number): Promise<ForumRow[]> {
-  const { results } = await env.DB.prepare(
-    `${FORUM_SELECT} WHERE f.circle_id = ? ORDER BY f.archived_at IS NOT NULL, COALESCE(last_post_at, f.created_at) DESC`,
-  )
-    .bind(circleId)
-    .all<ForumRow>();
-  return results;
+  const sectionId = await ensureForumSection(circleId);
+  if (!sectionId) return [];
+  const row = await getForum(sectionId);
+  return row ? [row] : [];
 }
 
-/** Boards a resource of this circle can be connected to (9.2): the circle's and alliance-wide ones. */
+/** Sections a resource of this circle can be connected to (9.2): the circle's and Alliance-wide. */
 export async function listForumsForResource(circleId: number): Promise<{ id: number; title: string; circle_name: string | null }[]> {
+  await ensureForumSection(circleId);
+  await ensureForumSection(null);
   const { results } = await env.DB.prepare(
-    `SELECT f.id, f.title, c.name AS circle_name FROM forums f LEFT JOIN circles c ON c.id = f.circle_id
-     WHERE f.archived_at IS NULL AND (f.circle_id = ? OR f.circle_id IS NULL)
-     ORDER BY f.circle_id IS NULL, f.title COLLATE NOCASE`,
+    `SELECT f.id, COALESCE(c.name, f.title) AS title, c.name AS circle_name FROM forums f LEFT JOIN circles c ON c.id = f.circle_id
+     WHERE f.is_section = 1 AND f.archived_at IS NULL AND (f.circle_id = ? OR f.circle_id IS NULL)
+     ORDER BY f.circle_id IS NULL, title COLLATE NOCASE`,
   )
     .bind(circleId)
     .all<{ id: number; title: string; circle_name: string | null }>();
+  return results;
+}
+
+/**
+ * The forum section of a circle (circleId null = Alliance-wide), made if missing, with its starter
+ * threads ("General" public and "Circle chat" private; Alliance-wide: "General") added once.
+ * Returns the section's id, or null if the circle doesn't exist.
+ */
+export async function ensureForumSection(circleId: number | null): Promise<number | null> {
+  const find = () =>
+    env.DB.prepare(`SELECT id, starters_added_at FROM forums WHERE is_section = 1 AND COALESCE(circle_id, 0) = ?`)
+      .bind(circleId ?? 0)
+      .first<{ id: number; starters_added_at: string | null }>();
+  let row = await find();
+  if (!row) {
+    let title = ALLIANCE_SECTION_TITLE;
+    if (circleId !== null) {
+      const c = await env.DB.prepare(`SELECT name FROM circles WHERE id = ?`).bind(circleId).first<{ name: string }>();
+      if (!c) return null;
+      title = c.name;
+    }
+    const now = nowIso();
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO forums (circle_id, title, description, visibility, is_section, created_at, updated_at)
+       VALUES (?, ?, ?, 'stewards', 1, ?, ?)`,
+    )
+      .bind(circleId, title, circleId === null ? "Conversations for the whole alliance. Any steward can start a thread here." : "", now, now)
+      .run();
+    row = await find();
+    if (!row) return null;
+  }
+  if (!row.starters_added_at) {
+    const now = nowIso();
+    // Claim the job first, so two visits at once don't both add the starter threads.
+    const claimed = await env.DB.prepare(`UPDATE forums SET starters_added_at = ? WHERE id = ? AND starters_added_at IS NULL`)
+      .bind(now, row.id)
+      .run();
+    if (claimed.meta.changes) {
+      const starters = circleId === null ? STARTER_THREADS.filter((s) => s.visibility === "public") : STARTER_THREADS;
+      await env.DB.batch(
+        starters.map((s) =>
+          env.DB.prepare(
+            `INSERT INTO forum_threads (forum_id, title, created_by, created_at, last_post_at, visibility, starter_key)
+             VALUES (?, ?, NULL, ?, ?, ?, ?)`,
+          ).bind(row!.id, s.title, now, now, s.visibility, s.key),
+        ),
+      );
+    }
+  }
+  return row.id;
+}
+
+export type ForumSectionRow = ForumRow & { my_role: "member" | "lead" | null };
+
+/**
+ * The sections shown on the Forums page: Alliance-wide first, then the sections of the circles this
+ * person belongs to (no "other circles" list; other circles' sections open from their circle page).
+ */
+export async function listForumSectionsFor(userId: number): Promise<ForumSectionRow[]> {
+  await ensureForumSection(null);
+  const { results: mine } = await env.DB.prepare(
+    `SELECT c.id FROM circles c LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
+     WHERE ${CIRCLE_MEMBERSHIP_SQL} IS NOT NULL`,
+  )
+    .bind(userId, userId)
+    .all<{ id: number }>();
+  for (const c of mine) await ensureForumSection(c.id);
+  const { results } = await env.DB.prepare(
+    `SELECT x.*, (SELECT ${CIRCLE_MEMBERSHIP_SQL.replace("ra.user_id = ?", "ra.user_id = ?1")} FROM circles c
+                  LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?1
+                  WHERE c.id = x.circle_id) AS my_role
+     FROM (${FORUM_SELECT} WHERE f.is_section = 1) x
+     WHERE x.circle_id IS NULL OR x.circle_id IN (SELECT value FROM json_each(?2))
+     ORDER BY x.circle_id IS NOT NULL, x.title COLLATE NOCASE`,
+  )
+    .bind(userId, JSON.stringify(mine.map((c) => c.id)))
+    .all<ForumSectionRow>();
   return results;
 }
 
@@ -7678,12 +8199,20 @@ export type ForumThreadRow = {
   reply_count: number;
   last_author_name: string | null;
   preview: string;
+  /** public = every steward; private = the circle's members and admins (0055). */
+  visibility: "public" | "private";
+  /** 'general' | 'circle_chat' for a section's starter threads. */
+  starter_key: string | null;
+  /** An old thread whose posts were moved into this thread (old links redirect). */
+  merged_into: number | null;
+  post_count: number;
 };
 
 const THREAD_SELECT = `SELECT t.id, t.forum_id, t.title, t.created_by,
          COALESCE(NULLIF(p.display_name, ''), 'Former steward') AS created_by_name,
          COALESCE(p.avatar_url, '') AS created_by_avatar,
-         t.created_at, t.last_post_at, t.hidden_at,
+         t.created_at, t.last_post_at, t.hidden_at, t.visibility, t.starter_key, t.merged_into,
+         (SELECT COUNT(*) FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS post_count,
          (SELECT COUNT(*) - 1 FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS reply_count,
          (SELECT COALESCE(NULLIF(lp.display_name, ''), 'Former steward') FROM forum_posts fp
             LEFT JOIN profiles lp ON lp.user_id = fp.author_id
@@ -7695,15 +8224,18 @@ const THREAD_SELECT = `SELECT t.id, t.forum_id, t.title, t.created_by,
 /** A board's threads, latest activity first. Hidden ones only for moderators and their author. */
 export async function listForumThreads(
   forumId: number,
-  viewer: { id: number; canModerate: boolean },
+  viewer: { id: number; canModerate: boolean; canSeePrivate?: boolean },
 ): Promise<ForumThreadRow[]> {
+  // Starter threads (General, Circle chat) first, then latest activity. Private threads only for
+  // the circle's members and admins.
   const { results } = await env.DB.prepare(
     `${THREAD_SELECT}
-     WHERE t.forum_id = ?1 AND (t.hidden_at IS NULL OR ?2 = 1 OR t.created_by = ?3)
-     ORDER BY t.last_post_at DESC, t.id DESC
+     WHERE t.forum_id = ?1 AND t.merged_into IS NULL AND (t.hidden_at IS NULL OR ?2 = 1 OR t.created_by = ?3)
+       AND (t.visibility = 'public' OR ?4 = 1)
+     ORDER BY CASE t.starter_key WHEN 'general' THEN 0 WHEN 'circle_chat' THEN 1 ELSE 2 END, t.last_post_at DESC, t.id DESC
      LIMIT 300`,
   )
-    .bind(forumId, viewer.canModerate ? 1 : 0, viewer.id)
+    .bind(forumId, viewer.canModerate ? 1 : 0, viewer.id, viewer.canSeePrivate === false ? 0 : 1)
     .all<ForumThreadRow>();
   return results.map((r) => ({ ...r, preview: richTextToPlain(r.preview).slice(0, 180), reply_count: Math.max(0, r.reply_count) }));
 }
@@ -7757,30 +8289,58 @@ export async function getForumPost(
     .first();
 }
 
-/** Start a thread with its opening message (html already cleaned). */
+// --- Forum membership and notification rules (client revisions 2026-12-21), as SQL on `u` ------
+
+/** `u` is a site admin. */
+const FORUM_IS_ADMIN_SQL = `EXISTS (SELECT 1 FROM user_roles ur JOIN roles ro ON ro.id = ur.role_id
+                                  WHERE ur.user_id = u.id AND ro.name = 'admin')`;
+
+/** `u` is a member of the circle `circleExpr` (Leaders and Delegates elsewhere count for Central Circle). */
+const forumMemberSql = (circleExpr: string) => `(u.id IN (SELECT fcm.user_id FROM circle_members fcm WHERE fcm.circle_id = ${circleExpr})
+     OR EXISTS (SELECT 1 FROM circles fcc WHERE fcc.id = ${circleExpr} AND fcc.slug = '${CENTRAL_CIRCLE_SLUG}' AND EXISTS (
+          SELECT 1 FROM circle_role_assignments fra
+          WHERE fra.user_id = u.id AND fra.role IN ('leader', 'delegate') AND fra.circle_id <> fcc.id)))`;
+
+/**
+ * `u` gets notices for thread `threadExpr`: their own choice for that thread if they made one,
+ * otherwise on for the section circle's members, the thread's starter and anyone who posted in it.
+ */
+const forumSubscribedSql = (threadExpr: string, circleExpr: string) => `(
+     EXISTS (SELECT 1 FROM forum_thread_subscriptions fs WHERE fs.thread_id = ${threadExpr} AND fs.user_id = u.id AND fs.subscribed = 1)
+     OR (NOT EXISTS (SELECT 1 FROM forum_thread_subscriptions fs WHERE fs.thread_id = ${threadExpr} AND fs.user_id = u.id)
+         AND (u.id IN (SELECT fpa.author_id FROM forum_posts fpa WHERE fpa.thread_id = ${threadExpr})
+              OR u.id = (SELECT fta.created_by FROM forum_threads fta WHERE fta.id = ${threadExpr})
+              OR (${circleExpr} IS NOT NULL AND ${forumMemberSql(circleExpr)}))))`;
+
+/** `u` can read a thread with this visibility in the circle `circleExpr` (NULL = Alliance-wide). */
+const forumCanSeeSql = (visibilityExpr: string, circleExpr: string) =>
+  `(${visibilityExpr} = 'public' OR ${circleExpr} IS NULL OR ${FORUM_IS_ADMIN_SQL} OR ${forumMemberSql(circleExpr)})`;
+
+/** Start a thread (public or private) with its opening message (html already cleaned). The starter is subscribed. */
 export async function createForumThread(input: {
   forumId: number;
   title: string;
   bodyHtml: string;
   actorId: number;
-}): Promise<number> {
+  visibility?: "public" | "private";
+}): Promise<{ id: number; postId: number }> {
   const now = nowIso();
   const row = await env.DB.prepare(
-    `INSERT INTO forum_threads (forum_id, title, created_by, created_at, last_post_at) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+    `INSERT INTO forum_threads (forum_id, title, created_by, created_at, last_post_at, visibility) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
   )
-    .bind(input.forumId, input.title, input.actorId, now, now)
+    .bind(input.forumId, input.title, input.actorId, now, now, input.visibility ?? "public")
     .first<{ id: number }>();
   if (!row) throw new Error("Could not start the thread");
-  await env.DB.prepare(`INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?)`)
+  const post = await env.DB.prepare(`INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?) RETURNING id`)
     .bind(row.id, input.actorId, input.bodyHtml, now)
-    .run();
+    .first<{ id: number }>();
+  await setForumThreadSubscription(row.id, input.actorId, true);
   await env.DB.prepare(`UPDATE forums SET updated_at = ? WHERE id = ?`).bind(now, input.forumId).run();
-  return row.id;
+  return { id: row.id, postId: post?.id ?? 0 };
 }
 
 /**
- * Reply to a thread (html already cleaned). Everyone who has posted in it (and its starter) gets a
- * bell notice, except the person replying.
+ * Reply to a thread (html already cleaned) and send the bell notices (see notifyForumPost).
  */
 export async function addForumReply(input: {
   threadId: number;
@@ -7788,7 +8348,8 @@ export async function addForumReply(input: {
   bodyHtml: string;
   actorId: number;
   actorName: string;
-}): Promise<{ id: number; notified: number[] }> {
+  mentions?: { id: number; canSee: boolean }[];
+}): Promise<{ id: number; notified: number[]; mentioned: number[] }> {
   const now = nowIso();
   const row = await env.DB.prepare(
     `INSERT INTO forum_posts (thread_id, author_id, body_html, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
@@ -7797,25 +8358,226 @@ export async function addForumReply(input: {
     .first<{ id: number }>();
   if (!row) throw new Error("Could not save the reply");
   await env.DB.prepare(`UPDATE forum_threads SET last_post_at = ? WHERE id = ?`).bind(now, input.threadId).run();
-  const { results } = await env.DB.prepare(
-    `SELECT DISTINCT u.id FROM users u
-     WHERE u.status = 'active' AND u.id <> ?2 AND (
-       u.id IN (SELECT fp.author_id FROM forum_posts fp WHERE fp.thread_id = ?1)
-       OR u.id = (SELECT t.created_by FROM forum_threads t WHERE t.id = ?1))`,
+  const sent = await notifyForumPost({
+    threadId: input.threadId,
+    postId: row.id,
+    actorId: input.actorId,
+    actorName: input.actorName,
+    started: false,
+    mentions: input.mentions ?? [],
+  });
+  return { id: row.id, ...sent };
+}
+
+/**
+ * Bell notices for a new post. Everyone subscribed to the thread who can read it (by default: the
+ * circle's members, the starter and everyone who posted; each person can turn a thread on or off),
+ * except the writer. @mentioned people always get a mention notice instead; one who can't open a
+ * private thread gets a notice that says so, without its title.
+ */
+export async function notifyForumPost(input: {
+  threadId: number;
+  postId: number;
+  actorId: number;
+  actorName: string;
+  /** true for a new thread's opening message */
+  started: boolean;
+  mentions: { id: number; canSee: boolean }[];
+}): Promise<{ notified: number[]; mentioned: number[] }> {
+  const t = await env.DB.prepare(
+    `SELECT t.title, t.visibility, f.circle_id, COALESCE(c.name, f.title) AS section_name, c.slug AS circle_slug
+     FROM forum_threads t JOIN forums f ON f.id = t.forum_id LEFT JOIN circles c ON c.id = f.circle_id WHERE t.id = ?`,
   )
-    .bind(input.threadId, input.actorId)
+    .bind(input.threadId)
+    .first<{ title: string; visibility: "public" | "private"; circle_id: number | null; section_name: string; circle_slug: string | null }>();
+  if (!t) return { notified: [], mentioned: [] };
+  const { results } = await env.DB.prepare(
+    `SELECT u.id FROM users u
+     WHERE u.status = 'active' AND u.id <> ?2
+       AND ${forumCanSeeSql("?4", "?3")}
+       AND ${forumSubscribedSql("?1", "?3")}`,
+  )
+    .bind(input.threadId, input.actorId, t.circle_id, t.visibility)
     .all<{ id: number }>();
-  const notified = results.map((r) => r.id);
-  await addNotifications(
-    notified,
-    {
-      kind: "forum_reply",
-      eventId: null,
-      message: `${input.actorName} replied in “${input.threadTitle}”.`,
-      href: `/stewards/forums/thread/${input.threadId}#post-${row.id}`,
-    },
-  );
-  return { id: row.id, notified };
+  const others = input.mentions.filter((m) => m.id !== input.actorId);
+  const mentionedIds = new Set(others.map((m) => m.id));
+  const notified = results.map((r) => r.id).filter((id) => !mentionedIds.has(id));
+  const href = `/stewards/forums/thread/${input.threadId}#post-${input.postId}`;
+  await addNotifications(notified, {
+    kind: "forum_reply",
+    eventId: null,
+    message: input.started
+      ? `${input.actorName} started “${t.title}” in ${t.section_name}.`
+      : `${input.actorName} replied in “${t.title}”.`,
+    href,
+  });
+  const seeing = others.filter((m) => m.canSee).map((m) => m.id);
+  const blind = others.filter((m) => !m.canSee).map((m) => m.id);
+  await addNotifications(seeing, {
+    kind: "mention",
+    eventId: null,
+    message: `${input.actorName} mentioned you in “${t.title}” (${t.section_name}).`,
+    href,
+  });
+  await addNotifications(blind, {
+    kind: "mention",
+    eventId: null,
+    message: `${input.actorName} mentioned you in a private ${t.section_name} thread you can't open. Ask a ${t.section_name} member if you need to see it.`,
+    href: t.circle_slug ? `/stewards/circles/${t.circle_slug}` : "/stewards/forums",
+  });
+  return { notified, mentioned: seeing };
+}
+
+/** Turn one thread's notices on or off for one person. */
+export async function setForumThreadSubscription(threadId: number, userId: number, on: boolean): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO forum_thread_subscriptions (thread_id, user_id, subscribed, updated_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (thread_id, user_id) DO UPDATE SET subscribed = ?3, updated_at = ?4`,
+  )
+    .bind(threadId, userId, on ? 1 : 0, nowIso())
+    .run();
+}
+
+/** Whether this person gets notices for this thread (their choice, or the default). */
+export async function isSubscribedToForumThread(threadId: number, userId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT ${forumSubscribedSql("t.id", "f.circle_id")} AS on_
+     FROM users u, forum_threads t JOIN forums f ON f.id = t.forum_id
+     WHERE u.id = ?1 AND t.id = ?2`,
+  )
+    .bind(userId, threadId)
+    .first<{ on_: number }>();
+  return !!row?.on_;
+}
+
+/** A moderator (or the starter) changes a thread's title and public/private. */
+export async function updateForumThread(input: {
+  threadId: number;
+  title: string;
+  visibility: "public" | "private";
+  actorId: number;
+}): Promise<void> {
+  await env.DB.prepare(`UPDATE forum_threads SET title = ?, visibility = ? WHERE id = ?`)
+    .bind(input.title, input.visibility, input.threadId)
+    .run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "forum.thread.update",
+    subjectType: "forum_thread",
+    subjectId: String(input.threadId),
+    detail: `${input.title} (${input.visibility})`,
+  });
+}
+
+/** A moderator deletes a whole thread and its posts (connected Commons items are disconnected). */
+export async function deleteForumThread(input: { threadId: number; actorId: number; title: string }): Promise<void> {
+  await env.DB.prepare(`DELETE FROM forum_threads WHERE id = ?`).bind(input.threadId).run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "forum.thread.delete",
+    subjectType: "forum_thread",
+    subjectId: String(input.threadId),
+    detail: input.title,
+  });
+}
+
+/** A moderator deletes one post. */
+export async function deleteForumPost(input: { postId: number; actorId: number }): Promise<void> {
+  await env.DB.prepare(`DELETE FROM forum_posts WHERE id = ?`).bind(input.postId).run();
+  await logActivity({
+    actorId: input.actorId,
+    action: "forum.post.delete",
+    subjectType: "forum_post",
+    subjectId: String(input.postId),
+  });
+}
+
+/**
+ * Dashboard Updates (kind "forum"): new posts by others in threads this person gets notices for,
+ * over the last two weeks. Posts in the same thread within the same 2-day window become one item
+ * ("5 new posts in General · Finance Circle").
+ */
+export async function listForumActivityFor(userId: number): Promise<DashboardActivityItem[]> {
+  const since = new Date(Date.now() - 14 * 86400000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const { results } = await env.DB.prepare(
+    `SELECT fp.id, fp.thread_id, fp.created_at, COALESCE(NULLIF(p.display_name, ''), 'A steward') AS author_name,
+            t.title AS thread_title, COALESCE(c.name, f.title) AS section_name, c.slug AS circle_slug, c.color_token
+     FROM forum_posts fp
+     JOIN forum_threads t ON t.id = fp.thread_id
+     JOIN forums f ON f.id = t.forum_id
+     LEFT JOIN circles c ON c.id = f.circle_id
+     LEFT JOIN profiles p ON p.user_id = fp.author_id
+     JOIN users u ON u.id = ?1
+     WHERE fp.created_at >= ?2 AND fp.hidden_at IS NULL AND (fp.author_id IS NULL OR fp.author_id <> ?1)
+       AND t.hidden_at IS NULL AND t.merged_into IS NULL AND f.is_section = 1
+       AND ${forumCanSeeSql("t.visibility", "f.circle_id")}
+       AND ${forumSubscribedSql("t.id", "f.circle_id")}
+     ORDER BY fp.created_at DESC, fp.id DESC
+     LIMIT 200`,
+  )
+    .bind(userId, since)
+    .all<{
+      id: number;
+      thread_id: number;
+      created_at: string;
+      author_name: string;
+      thread_title: string;
+      section_name: string;
+      circle_slug: string | null;
+      color_token: string | null;
+    }>();
+  return clusterForumActivity(results);
+}
+
+/** Pure helper (exported for tests): group posts by thread and 2-day window into Updates items. */
+export function clusterForumActivity(
+  posts: {
+    id: number;
+    thread_id: number;
+    created_at: string;
+    author_name: string;
+    thread_title: string;
+    section_name: string;
+    circle_slug: string | null;
+    color_token: string | null;
+  }[],
+): DashboardActivityItem[] {
+  const WINDOW = 2 * 86400000;
+  const groups = new Map<string, typeof posts>();
+  for (const p of posts) {
+    const key = `${p.thread_id}:${Math.floor(Date.parse(p.created_at) / WINDOW)}`;
+    const g = groups.get(key);
+    if (g) g.push(p);
+    else groups.set(key, [p]);
+  }
+  const items: DashboardActivityItem[] = [];
+  for (const g of groups.values()) {
+    g.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id - b.id));
+    const first = g[0];
+    const latest = g[g.length - 1];
+    const names = [...new Set(g.map((p) => p.author_name))];
+    const who =
+      names.length === 1
+        ? names[0]
+        : names.length === 2
+          ? `${names[0]} and ${names[1]}`
+          : `${names.slice(0, 2).join(", ")} and ${names.length - 2} other${names.length - 2 === 1 ? "" : "s"}`;
+    items.push({
+      kind: "forum",
+      at: latest.created_at,
+      title: `${g.length === 1 ? "New post" : `${g.length} new posts`} in ${first.thread_title} · ${first.section_name}`,
+      body: `From ${who}`,
+      href: `/stewards/forums/thread/${first.thread_id}#post-${first.id}`,
+      accent: first.color_token ? circleAccent(first.color_token) : "var(--feed-alliance)",
+      meta: {
+        forumThreadId: first.thread_id,
+        postCount: g.length,
+        circleSlug: first.circle_slug ?? undefined,
+        circleName: first.circle_slug ? first.section_name : undefined,
+      },
+    });
+  }
+  return items;
 }
 
 /** The author edits their own post (html already cleaned). */
@@ -7880,13 +8642,16 @@ export type ResourceForumLink = {
   forum_created_by: number | null;
   thread_id: number | null;
   thread_title: string | null;
+  /** "public" or "private" (forum sections, 2026-12-21); null for a link to a whole section. */
+  thread_visibility: string | null;
 };
 
 /** Everywhere one Commons item is connected (Q9.5), skipping archived forums and hidden threads. */
 export async function listResourceForumLinks(resourceId: number): Promise<ResourceForumLink[]> {
   const { results } = await env.DB.prepare(
     `SELECT lk.forum_id, fo.title AS forum_title, fo.circle_id AS forum_circle_id, fo.visibility AS forum_visibility,
-            fo.created_by AS forum_created_by, lk.thread_id, ft.title AS thread_title
+            fo.created_by AS forum_created_by, lk.thread_id, ft.title AS thread_title,
+            ft.visibility AS thread_visibility
      FROM ${LIVE_LINKS} AND lk.resource_id = ?
      ORDER BY fo.title COLLATE NOCASE, lk.thread_id IS NOT NULL, ft.title COLLATE NOCASE LIMIT 50`,
   )
@@ -7907,7 +8672,7 @@ export async function listForumThreadTitles(forumIds: number[]): Promise<{ id: n
   if (forumIds.length === 0) return [];
   const { results } = await env.DB.prepare(
     `SELECT id, forum_id, title FROM forum_threads
-     WHERE forum_id IN (SELECT value FROM json_each(?)) AND hidden_at IS NULL
+     WHERE forum_id IN (SELECT value FROM json_each(?)) AND hidden_at IS NULL AND merged_into IS NULL
      ORDER BY last_post_at DESC LIMIT 300`,
   )
     .bind(JSON.stringify(forumIds))
@@ -8082,6 +8847,7 @@ export async function listPollsWaitingFor(userId: number, limit = 20): Promise<W
 export type AgendaToApproveRow = {
   id: number;
   title: string;
+  details: string;
   created_at: string;
   circle_name: string;
   circle_slug: string;
@@ -8099,7 +8865,7 @@ export async function listAgendaSuggestionsToApprove(
 ): Promise<AgendaToApproveRow[]> {
   try {
     const { results } = await env.DB.prepare(
-      `SELECT ai.id, ai.title, ai.created_at, c.name AS circle_name, c.slug AS circle_slug,
+      `SELECT ai.id, ai.title, COALESCE(ai.details, '') AS details, ai.created_at, c.name AS circle_name, c.slug AS circle_slug,
               fc.name AS from_circle_name,
               CASE WHEN ai.submitted_by IS NULL THEN NULL ELSE COALESCE(NULLIF(sp.display_name, ''), 'A steward') END AS submitted_by_name
        FROM agenda_items ai
@@ -8113,6 +8879,47 @@ export async function listAgendaSuggestionsToApprove(
     )
       .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
       .all<AgendaToApproveRow>();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+export type PendingCommonsItemRow = {
+  id: number;
+  title: string;
+  kind: string;
+  url: string;
+  summary: string;
+  created_at: string;
+  circle_name: string;
+  circle_slug: string;
+  created_by_name: string;
+};
+
+/**
+ * The Commons items themselves that listCommonsReviewsFor counts, so the dashboard's Assigned
+ * items can approve or decline each one in place (client request, 2026-12-21).
+ */
+export async function listPendingCommonsItemsFor(
+  viewer: { id: number; isAdmin: boolean },
+  limit = 20,
+): Promise<PendingCommonsItemRow[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT r.id, r.title, r.kind, r.url, r.summary, r.created_at,
+              c.name AS circle_name, c.slug AS circle_slug,
+              COALESCE(NULLIF(p.display_name, ''), 'A steward') AS created_by_name
+       FROM commons_resources r
+       JOIN circles c ON c.id = r.circle_id
+       LEFT JOIN profiles p ON p.user_id = r.created_by
+       WHERE r.status = 'pending' AND (r.created_by IS NULL OR r.created_by <> ?1)
+         AND (?2 = 1 OR r.circle_id IN (SELECT circle_id FROM circle_members WHERE user_id = ?1 AND role = 'lead'))
+       ORDER BY r.created_at ASC, r.id ASC
+       LIMIT ?3`,
+    )
+      .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
+      .all<PendingCommonsItemRow>();
     return results;
   } catch {
     return [];
@@ -8161,14 +8968,15 @@ export async function listRecentForumThreadsFor(
 ): Promise<RecentForumThreadRow[]> {
   try {
     const { results } = await env.DB.prepare(
-      `SELECT t.id, t.title, t.last_post_at, f.id AS forum_id, f.title AS forum_title, c.name AS circle_name,
+      `SELECT t.id, t.title, t.last_post_at, f.id AS forum_id, COALESCE(c.name, f.title) AS forum_title, c.name AS circle_name,
               (SELECT COUNT(*) - 1 FROM forum_posts fp WHERE fp.thread_id = t.id AND fp.hidden_at IS NULL) AS reply_count
        FROM forum_threads t
        JOIN forums f ON f.id = t.forum_id
        LEFT JOIN circles c ON c.id = f.circle_id
        LEFT JOIN circle_members cm ON cm.circle_id = f.circle_id AND cm.user_id = ?1
-       WHERE t.hidden_at IS NULL
-         AND (?2 = 1 OR f.circle_id IS NULL OR f.visibility = 'stewards' OR cm.user_id IS NOT NULL
+       WHERE t.hidden_at IS NULL AND t.merged_into IS NULL AND f.is_section = 1
+         AND EXISTS (SELECT 1 FROM forum_posts fx WHERE fx.thread_id = t.id)
+         AND (?2 = 1 OR f.circle_id IS NULL OR t.visibility = 'public' OR cm.user_id IS NOT NULL
               OR (c.slug = '${CENTRAL_CIRCLE_SLUG}' AND EXISTS (
                     SELECT 1 FROM circle_role_assignments ra
                     WHERE ra.user_id = ?1 AND ra.role IN ('leader', 'delegate') AND ra.circle_id <> c.id)))
@@ -8177,7 +8985,8 @@ export async function listRecentForumThreadsFor(
     )
       .bind(viewer.id, viewer.isAdmin ? 1 : 0, limit)
       .all<RecentForumThreadRow>();
-    return results.map((r) => ({ ...r, reply_count: Math.max(0, r.reply_count) }));
+    // A circle's section is named after the circle, so don't say the circle twice.
+    return results.map((r) => ({ ...r, circle_name: r.circle_name === r.forum_title ? null : r.circle_name, reply_count: Math.max(0, r.reply_count) }));
   } catch {
     return [];
   }

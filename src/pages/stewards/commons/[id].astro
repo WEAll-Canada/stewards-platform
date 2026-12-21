@@ -28,7 +28,7 @@ import {
   listMentionableStewards,
   listResourceForumLinks,
 } from "../../../lib/db";
-import { forumAccess } from "../../../lib/forums";
+import { canSeeThreadVisibility, forumAccess } from "../../../lib/forums";
 import { MEETING_TYPES } from "../../../lib/meeting-notes";
 import { agendaHref, decisionsHref } from "../../../lib/agenda";
 import "../../../styles/commons.css";
@@ -65,11 +65,22 @@ const canChangePrivacy = !isFolder && (!isCore || canReview);
 // people who can edit it may connect it to (the circle's forums and the whole alliance's).
 const connections = [];
 for (const l of await listResourceForumLinks(r.id)) {
-  const canOpen = forumAccess(
+  const circleRole = l.forum_circle_id ? await getCircleRole(l.forum_circle_id, user.id) : null;
+  const sectionOpen = forumAccess(
     { circle_id: l.forum_circle_id, visibility: l.forum_visibility, created_by: l.forum_created_by, archived_at: null },
-    { id: user.id, isAdmin, circleRole: l.forum_circle_id ? await getCircleRole(l.forum_circle_id, user.id) : null },
+    { id: user.id, isAdmin, circleRole },
   ).canView;
-  connections.push({ forumId: l.forum_id, forumTitle: l.forum_title, threadId: l.thread_id, threadTitle: l.thread_title, canOpen });
+  // A private thread's title stays hidden from people who can't open it.
+  const threadOpen =
+    l.thread_id === null ||
+    canSeeThreadVisibility(l.thread_visibility === "private" ? "private" : "public", l.forum_circle_id, { isAdmin, circleRole });
+  connections.push({
+    forumId: l.forum_id,
+    forumTitle: l.forum_title,
+    threadId: l.thread_id,
+    threadTitle: threadOpen ? l.thread_title : "A private thread",
+    canOpen: sectionOpen && threadOpen,
+  });
 }
 const connectable = !isFolder && canConnectResourceToForum(r, access) ? await listForumsForResource(r.circle_id) : null;
 const threadTitles = connectable ? await listForumThreadTitles(connectable.map((f) => f.id)) : [];

@@ -6,6 +6,9 @@ import { MEETING_TYPES, circleTemplates, plainTextToTemplateHtml, standardTempla
 // (4.4), minimum to finish setup (4.5), admin "Add a circle" with a parent circle (4.6).
 // Decisions: Q4.2 (minimum: name, Aims, Domain, a Leader, a parent circle), Q4.3 (a new circle's
 // first Aims & Domain need the parent circle's approval; "Waiting for approval" until then),
+// 2026-12-21 client revisions: Purpose/Aim & Domain is retired from circle pages, so the minimum is
+// a name and a Leader; "About this circle" shows "Draft – pending … approval" until its two boxes
+// are ticked (replacing "Waiting for approval").
 // Q4.8–Q4.10 (templates per meeting type plus custom ones, kept in the Commons, shown on the
 // circle page, saveable from the Meeting Notes page).
 //
@@ -65,47 +68,26 @@ test("4.6: the Add a circle pop-up asks for name, parent circle and Leader; the 
 
   const theo = await login(request, "theo@demo.weall.local");
   const circlePage = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: theo } })).text();
-  expect(circlePage).toContain("Part of:");
+  expect(circlePage).toContain("Subcircle of:");
   expect(circlePage).toContain("Knowledge Building");
   expect(circlePage).toContain("you are a Leader");
   expect(circlePage).toContain("hasn’t finished its setup yet");
 });
 
-test("4.3/4.5: setup steps in order; Finish stays off until Aims, Domain and a Leader are in", async ({ request }) => {
+test("4.3/4.5: setup steps in order; Finish is on once a name and a Leader are in", async ({ request }) => {
   const theo = await login(request, "theo@demo.weall.local");
   const html = await (await request.get(`/stewards/circles/${slug}/setup`, { headers: { cookie: theo } })).text();
   expect(html).toContain("Needed to finish setup");
-  const order = ["step-welcome", "step-aims", "step-members", "step-elements", "step-details"].map((id) =>
+  const order = ["step-welcome", "step-about", "step-members", "step-elements", "step-details"].map((id) =>
     html.indexOf(`id="${id}"`),
   );
   expect(order.every((i) => i > 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
-  expect(html).toMatch(/data-finish[^>]*disabled/);
-  expect(html).toContain("Still needed: Purpose/Aim and Domain");
+  // Theo is the Leader and the circle has a name: Purpose/Aim & Domain are no longer needed.
+  expect(html).not.toContain("Still needed");
+  expect(html).not.toContain("Purpose/Aim and Domain");
+  expect(html).not.toMatch(/data-finish[^>]*disabled/);
 
-  // The server refuses too, whichever way it's asked.
-  const refused = await request.post("/api/circles/setup", { headers: json(theo), data: { slug, action: "finish" } });
-  expect(refused.status()).toBe(400);
-  expect((await refused.json()).missing).toEqual(["Purpose/Aim and Domain"]);
-  const sneaky = await request.post("/api/circles/update", {
-    headers: json(theo),
-    data: { slug, name: circleName, description: "", resourcesBlurb: "", status: "active", colorToken: "olive", setupCompleted: true },
-  });
-  expect(sneaky.status()).toBe(200);
-  expect((await sneaky.json()).setupCompleted).toBe(false);
-  const still = await (await request.get(`/stewards/circles/${slug}/setup`, { headers: { cookie: theo } })).text();
-  expect(still).toMatch(/data-finish[^>]*disabled/);
-
-  // Theo writes Aims and Domain. He holds no role in Knowledge Building, so they wait (Q4.3).
-  const ad = await request.post("/api/circles/aims-domain", {
-    headers: json(theo),
-    data: { action: "propose", circleId, aims: "<p>Test the setup flow.</p>", domain: "<p>Setup pages.</p>" },
-  });
-  expect(ad.status()).toBe(200);
-  expect((await ad.json()).status).toBe("pending");
-
-  const ready = await (await request.get(`/stewards/circles/${slug}/setup`, { headers: { cookie: theo } })).text();
-  expect(ready).not.toMatch(/data-finish[^>]*disabled/);
   const finished = await request.post("/api/circles/setup", { headers: json(theo), data: { slug, action: "finish" } });
   expect(finished.status()).toBe(200);
 });
@@ -116,27 +98,20 @@ test("4.5: only the circle's named roles or an admin can finish setup", async ({
   expect(res.status()).toBe(403);
 });
 
-test("Q4.3: the new circle shows “Waiting for approval” until the parent circle approves", async ({ request }) => {
+test("Q4.3 (revised): About this circle shows a draft label naming the circles until both boxes are ticked", async ({ request }) => {
   const theo = await login(request, "theo@demo.weall.local");
   const page = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: theo } })).text();
-  expect(page).toContain("Waiting for approval");
+  expect(page).toContain(`Draft – pending ${circleName} and Knowledge Building approval`);
+  expect(page).not.toContain("Waiting for approval");
   expect(page).not.toContain("hasn’t finished its setup yet");
-  const list = await (await request.get("/stewards/circles", { headers: { cookie: theo } })).text();
-  const card = list.slice(list.indexOf(`data-id="${circleId}"`), list.indexOf(`data-id="${circleId}"`) + 3000);
-  expect(card).toContain("Waiting for approval");
 
-  // Noah, Knowledge Building's Leader, approves.
-  const noah = await login(request, "noah@demo.weall.local");
-  const circlePage = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: noah } })).text();
-  const versionId = Number(circlePage.match(/data-version-id="(\d+)"/)?.[1]);
-  expect(versionId).toBeGreaterThan(0);
-  const approved = await request.post("/api/circles/aims-domain", {
-    headers: json(noah),
-    data: { action: "approve", versionId },
+  const saved = await request.post("/api/circles/update", {
+    headers: json(theo),
+    data: { slug, aboutApprovedCircle: true, aboutApprovedParent: true },
   });
-  expect(approved.status()).toBe(200);
+  expect(saved.status()).toBe(200);
   const after = await (await request.get(`/stewards/circles/${slug}`, { headers: { cookie: theo } })).text();
-  expect(after).not.toContain("Waiting for approval");
+  expect(after).not.toContain("data-about-draft");
 });
 
 test("4.4: templates live in the Commons and show on the circle page; named roles change them", async ({ request }) => {

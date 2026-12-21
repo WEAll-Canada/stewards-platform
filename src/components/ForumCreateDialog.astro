@@ -1,44 +1,48 @@
 ---
-// "New forum" pop-up (Roadmap 9.1; Q9.1, Q9.2). Opened by any button with data-open-forum-create
-// (a data-circle-id on the button picks that circle). Admins can pick any circle or the whole
-// alliance; other stewards pick one of their own circles.
-import { FORUM_DESCRIPTION_MAX, FORUM_TITLE_MAX, FORUM_VISIBILITY_LABELS } from "../lib/forums";
+// "Start a thread" pop-up (client revisions 2026-12-21: one forum section per circle, plus
+// Alliance-wide). Opened by any button with data-open-forum-create (a data-circle-id on the button
+// picks that circle's section). Circle members (and admins) start threads in their circles'
+// sections; anyone can start one in the Alliance-wide section. Circle threads are public (every
+// steward can read and reply) or private (circle members only).
+import RichTextEditor from "./RichTextEditor.astro";
+import ForumMentionPicker from "./ForumMentionPicker.astro";
+import type { MentionableSteward } from "../lib/db";
+import { THREAD_TITLE_MAX, THREAD_VISIBILITY_LABELS } from "../lib/forums";
 
 interface Props {
-  /** Circles this person can create forums for. */
+  /** Circles whose sections this person can start threads in. */
   circles: { id: number; name: string }[];
-  /** Admins can also make a forum for the whole alliance. */
+  /** Offer the Alliance-wide section. */
   allowAlliance: boolean;
+  /** For the "Mention someone" box (left out = no box). */
+  stewards?: MentionableSteward[];
 }
-const { circles, allowAlliance } = Astro.props;
+const { circles, allowAlliance, stewards } = Astro.props;
 ---
 <dialog class="popup forum-dialog" id="forum-create-dialog">
   <form class="stack" data-forum-create-form>
-    <h2>New forum</h2>
-    <p class="meta">A discussion board where stewards start threads and reply. The circle’s named roles and admins can hide posts if needed.</p>
+    <h2>Start a thread</h2>
     <label>
-      Name
-      <input name="title" required maxlength={FORUM_TITLE_MAX} placeholder="For example: Reading group" />
-    </label>
-    <label>
-      What is it for? <span class="meta">(optional)</span>
-      <textarea name="description" rows="3" maxlength={FORUM_DESCRIPTION_MAX}></textarea>
-    </label>
-    <label>
-      Circle
+      Where
       <select name="circleId" data-forum-circle>
-        {allowAlliance && <option value="">Whole alliance (no circle)</option>}
+        {allowAlliance && <option value="">Alliance-wide</option>}
         {circles.map((c) => <option value={c.id}>{c.name}</option>)}
       </select>
     </label>
+    <label>
+      Title
+      <input name="title" required maxlength={THREAD_TITLE_MAX} placeholder="What’s it about?" />
+    </label>
     <fieldset class="choice-group" data-forum-visibility>
-      <legend>Who can see and post</legend>
-      <label class="choice"><input type="radio" name="visibility" value="circle" checked /> <span>{FORUM_VISIBILITY_LABELS.circle}</span></label>
-      <label class="choice"><input type="radio" name="visibility" value="stewards" /> <span>{FORUM_VISIBILITY_LABELS.stewards}</span></label>
+      <legend>Who can see it</legend>
+      <label class="choice"><input type="radio" name="visibility" value="public" checked /> <span>{THREAD_VISIBILITY_LABELS.public}</span></label>
+      <label class="choice"><input type="radio" name="visibility" value="private" /> <span>{THREAD_VISIBILITY_LABELS.private}</span></label>
     </fieldset>
-    <p class="meta" data-forum-alliance-note hidden>Forums for the whole alliance are open to all stewards.</p>
+    <p class="meta" data-forum-alliance-note hidden>Alliance-wide threads are open to every steward.</p>
+    <RichTextEditor name="html" label="Message" placeholder="What would you like to discuss?" />
+    {stewards && <ForumMentionPicker stewards={stewards} listId="forum-create-mention-people" />}
     <div class="dir-actions">
-      <button type="submit" class="btn btn--primary">Create forum</button>
+      <button type="submit" class="btn btn--primary">Post thread</button>
       <button type="button" class="btn btn--quiet" data-close-dialog>Cancel</button>
     </div>
     <p role="status" class="form-error" data-forum-create-status></p>
@@ -46,6 +50,8 @@ const { circles, allowAlliance } = Astro.props;
 </dialog>
 
 <script>
+  import { postForum } from "../lib/forum-post-client";
+
   const dialog = document.querySelector<HTMLDialogElement>("#forum-create-dialog");
   const form = dialog?.querySelector<HTMLFormElement>("[data-forum-create-form]");
   const circleSelect = form?.querySelector<HTMLSelectElement>("[data-forum-circle]");
@@ -73,22 +79,18 @@ const { circles, allowAlliance } = Astro.props;
     const out = form.querySelector<HTMLElement>("[data-forum-create-status]")!;
     const data = new FormData(form);
     const circleId = String(data.get("circleId") ?? "");
-    const res = await fetch("/api/forums", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "create_forum",
-        circleId: circleId === "" ? null : Number(circleId),
-        title: data.get("title"),
-        description: data.get("description"),
-        visibility: data.get("visibility") ?? "stewards",
-      }),
+    const result = await postForum(form, {
+      action: "create_thread",
+      circleId: circleId === "" ? null : Number(circleId),
+      title: data.get("title"),
+      html: data.get("html"),
+      visibility: data.get("visibility") ?? "public",
     });
-    const result = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      out.textContent = result.error ?? "Couldn’t create the forum. Please try again.";
+    if (!result) return;
+    if (!result.ok) {
+      out.textContent = result.data.error ?? "Couldn’t start the thread. Please try again.";
       return;
     }
-    window.location.href = result.href;
+    window.location.href = result.data.href;
   });
 </script>

@@ -72,8 +72,14 @@ test("8.4 / Q8.2: a decision due for revisiting is back on the Agenda and the na
   await getPage(request, noah, `/stewards/circles/${SLUG}`);
   const again = await (await getPage(request, noah, `/stewards/circles/${SLUG}/agenda`)).text();
   expect(again.split("<strong>Revisit: Monthly knowledge share").length - 1).toBe(1);
-  const bell = await getPage(request, noah, "/stewards/dashboard");
-  expect(await bell.text()).toContain("Time to revisit a decision: Monthly knowledge share");
+  // Noah (a named role) got the notice. Checked in the database, because other tests running at the
+  // same time can push it out of the bell's 8 newest (forum posts notify circle members).
+  await getPage(request, noah, "/stewards/dashboard");
+  const res = await request.get("/api/notifications?q=" + encodeURIComponent("Time to revisit a decision: Monthly knowledge share"), {
+    headers: { cookie: noah },
+  });
+  expect(res.status()).toBe(200);
+  expect((await res.json()).notifications).toHaveLength(1);
 });
 
 let suggestionId = 0;

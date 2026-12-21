@@ -1,10 +1,17 @@
 import type { APIRoute } from "astro";
 import { currentUser, hasRole } from "../../../lib/auth";
-import { isStandardUnitKey, optionalElement, orderedUnits } from "../../../lib/circle-elements";
+import {
+  TEXT_WIDGET_NAME_MAX,
+  isTextWidgetKey,
+  newTextWidgetKey,
+  orderedWidgets,
+  widgetDef,
+} from "../../../lib/circle-elements";
 import {
   addCircleElement,
   getCircleBySlug,
   listCircleElements,
+  listRemovedCircleElementKeys,
   logActivity,
   removeCircleElement,
   saveCircleElement,
@@ -12,10 +19,12 @@ import {
 } from "../../../lib/db";
 import { RICH_TEXT_MAX, cleanRichText } from "../../../lib/rich-text";
 
-// Optional circle elements (Roadmap Phase 4).
-// order: save the order of the page's sections and which add-ons sit beside the one above (Q4.7).
-// add / remove / save: the circle's named roles and site admins, no approval needed (Q4.6).
-// Every change goes in the activity log. Standard elements (Aims, Domain…) can't be removed.
+// Circle page widgets (client revisions 2026-12-21; src/lib/circle-elements.ts).
+// order: save the order of the widgets and which sit beside the one above.
+// add: a widget type ("text" needs a name; a circle can have as many Text / Photo widgets as it
+//   likes). Polls is "coming soon" and can't be added yet.
+// remove / save: any widget on the page; save is for Text / Photo widgets (name and text).
+// Who: members who hold a role in the circle, and site admins. Every change goes in the activity log.
 export const POST: APIRoute = async ({ request }) => {
   const user = await currentUser(request);
   if (!user || user.status !== "active") {
@@ -37,92 +46,96 @@ export const POST: APIRoute = async ({ request }) => {
   if (!circle) return Response.json({ error: "Circle not found." }, { status: 404 });
   if (circle.membership !== "lead" && !hasRole(user, "admin")) {
     return Response.json(
-      { error: "Only this circle’s named roles or an admin can change its elements." },
+      { error: "Only members who hold a role in this circle, or an admin, can change its widgets." },
       { status: 403 },
     );
   }
 
+  const rows = await listCircleElements(circle.id);
+  const current = orderedWidgets(rows, await listRemovedCircleElementKeys(circle.id));
+  const onPage = new Map(current.map((u) => [u.key, u]));
+
+  const log = (verb: string, detail: string) =>
+    logActivity({
+      actorId: user.id,
+      action: verb === "layout" ? "circle.layout_updated" : `circle.element_${verb}`,
+      subjectType: "circle",
+      subjectId: String(circle.id),
+      detail,
+    });
+
   if (action === "order") {
-    // Every section the circle has, in the new order, each listed once.
-    const current = orderedUnits(await listCircleElements(circle.id));
-    const allowed = new Map(current.map((u) => [u.key, u]));
+    // Every widget the circle has, in the new order, each listed once.
     const raw = Array.isArray(body.order) ? body.order : [];
     const items = raw.map((item) => {
       const o = (item ?? {}) as Record<string, unknown>;
       return { key: String(o.key ?? ""), beside: Boolean(o.beside) };
     });
     const keys = new Set(items.map((i) => i.key));
-    if (items.length !== allowed.size || keys.size !== items.length || ![...keys].every((k) => allowed.has(k))) {
+    if (items.length !== onPage.size || keys.size !== items.length || ![...keys].every((k) => onPage.has(k))) {
       return Response.json({ error: "The page changed in the meantime. Please reload and try again." }, { status: 409 });
     }
-    // Standard clusters always get their own row, and the first section can't sit beside anything.
-    const cleaned = items.map((i, index) => ({
-      key: i.key,
-      beside: index > 0 && i.beside && !isStandardUnitKey(i.key),
-    }));
+    // The first widget can't sit beside anything.
+    const cleaned = items.map((i, index) => ({ key: i.key, beside: index > 0 && i.beside }));
     await saveCircleLayout(circle.id, cleaned, user.id);
-    await logActivity({
-      actorId: user.id,
-      action: "circle.layout_updated",
-      subjectType: "circle",
-      subjectId: String(circle.id),
-      detail: `Changed the order of sections on ${circle.name}’s page.`,
-    });
+    await log("layout", `Changed the order of widgets on ${circle.name}’s page.`);
     return Response.json({ ok: true });
   }
-
-  const element = optionalElement(key);
-  if (!element) {
-    return Response.json(
-      { error: "That element is standard on every circle and can’t be added or removed." },
-      { status: 400 },
-    );
-  }
-
-  const log = (verb: string, detail: string) =>
-    logActivity({
-      actorId: user.id,
-      action: `circle.element_${verb}`,
-      subjectType: "circle",
-      subjectId: String(circle.id),
-      detail,
-    });
 
   if (action === "add") {
-    await addCircleElement(circle.id, key, user.id);
-    await log("added", `Added “${element.label}” to ${circle.name}.`);
-    return Response.json({ ok: true });
+    const def = widgetDef(key);
+    if (!def) return Response.json({ error: "That isn’t a widget." }, { status: 400 });
+    if (def.comingSoon) {
+      return Response.json({ error: `${def.label} is coming soon and can’t be added yet.` }, { status: 400 });
+    }
+    if (def.type === "text") {
+      const title = String(body.title ?? "").trim().replace(/\s+/g, " ");
+      if (!title) return Response.json({ error: "Give the widget a name." }, { status: 400 });
+      if (title.length > TEXT_WIDGET_NAME_MAX) {
+        return Response.json({ error: `Keep the name under ${TEXT_WIDGET_NAME_MAX} characters.` }, { status: 400 });
+      }
+      const newKey = newTextWidgetKey();
+      await addCircleElement(circle.id, newKey, user.id, title);
+      await log("added", `Added the Text / Photo widget “${title}” to ${circle.name}.`);
+      return Response.json({ ok: true, key: newKey });
+    }
+    if (onPage.has(def.type)) return Response.json({ error: `${def.label} is already on the page.` }, { status: 400 });
+    await addCircleElement(circle.id, def.type, user.id);
+    await log("added", `Added the ${def.label} widget to ${circle.name}.`);
+    return Response.json({ ok: true, key: def.type });
   }
+
+  const unit = onPage.get(key);
+  if (!unit) return Response.json({ error: "That widget isn’t on this circle’s page." }, { status: 400 });
 
   if (action === "remove") {
     await removeCircleElement(circle.id, key);
-    await log("removed", `Removed “${element.label}” from ${circle.name}.`);
+    await log("removed", `Removed the widget “${unit.label}” from ${circle.name}.`);
     return Response.json({ ok: true });
   }
 
   if (action === "save") {
-    if (element.kind === "soon") {
-      return Response.json({ error: `${element.label} is coming soon; there’s nothing to fill in yet.` }, { status: 400 });
+    if (!isTextWidgetKey(key)) {
+      return Response.json({ error: "Only Text / Photo widgets have text to save." }, { status: 400 });
     }
-    if (element.kind === "forum") {
-      return Response.json({ error: "Forums are added in the Forum section of the circle page." }, { status: 400 });
+    const title = String(body.title ?? unit.label).trim().replace(/\s+/g, " ");
+    if (!title) return Response.json({ error: "Give the widget a name." }, { status: 400 });
+    if (title.length > TEXT_WIDGET_NAME_MAX) {
+      return Response.json({ error: `Keep the name under ${TEXT_WIDGET_NAME_MAX} characters.` }, { status: 400 });
     }
-    if (element.kind === "welcome") {
-      const text = String(body.text ?? "");
-      if (text.length > 4000) return Response.json({ error: "That’s too long. Please shorten it." }, { status: 400 });
-      await saveCircleElement({ circleId: circle.id, key, welcomeText: text, actorId: user.id });
-    } else if (element.kind === "date") {
-      const date = String(body.date ?? "").trim();
-      if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-        return Response.json({ error: "Please pick a date." }, { status: 400 });
-      }
-      await saveCircleElement({ circleId: circle.id, key, valueDate: date || null, actorId: user.id });
-    } else {
-      const raw = String(body.html ?? "");
-      if (raw.length > RICH_TEXT_MAX) return Response.json({ error: "That’s too long. Please shorten it." }, { status: 400 });
-      await saveCircleElement({ circleId: circle.id, key, bodyHtml: cleanRichText(raw), actorId: user.id });
-    }
-    await log("updated", `Updated “${element.label}” in ${circle.name}.`);
+    const raw = String(body.html ?? "");
+    if (raw.length > RICH_TEXT_MAX) return Response.json({ error: "That’s too long. Please shorten it." }, { status: 400 });
+    await saveCircleElement({
+      circleId: circle.id,
+      key,
+      bodyHtml: cleanRichText(raw),
+      title,
+      // Older Welcome statements and Review dates now live in the widget's text.
+      welcomeText: key === "welcome" ? "" : undefined,
+      valueDate: null,
+      actorId: user.id,
+    });
+    await log("updated", `Updated the widget “${title}” in ${circle.name}.`);
     return Response.json({ ok: true });
   }
 

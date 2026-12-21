@@ -3,6 +3,7 @@ import { currentUser } from "../../../lib/auth";
 import {
   addStewardMessage,
   getOrCreateDmThread,
+  getStewardThreadInfo,
   getUserById,
   isThreadParticipant,
   userCanMessage,
@@ -53,11 +54,15 @@ export const POST: APIRoute = async ({ request, url }) => {
   const fromName = user.display_name || "A steward";
   const others = await addStewardMessage(threadId, user.id, text, fromName);
   // Optional email (Roadmap 9.5): only for people who turned it on in Settings.
+  // Group messages say which group ("New message in Book club").
+  const info = await getStewardThreadInfo(threadId);
   await emailNotify({
     kind: "messages",
     userIds: others,
-    subject: `New message from ${fromName}`,
-    summary: `${fromName} sent you a message on the WEAll Canada Stewards Platform.`,
+    subject: info?.is_group ? `New message in ${info.label}` : `New message from ${fromName}`,
+    summary: info?.is_group
+      ? `${fromName} sent a message in ${info.label} on the WEAll Canada Stewards Platform.`
+      : `${fromName} sent you a message on the WEAll Canada Stewards Platform.`,
     href: `/stewards/messages?thread=${threadId}`,
     origin: url.origin,
   });

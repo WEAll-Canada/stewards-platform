@@ -11,6 +11,8 @@ import RichTextEditor from "../../../components/RichTextEditor.astro";
 import AgendaAddDialog from "../../../components/AgendaAddDialog.astro";
 import DecisionDialog from "../../../components/DecisionDialog.astro";
 import PollDialog from "../../../components/PollDialog.astro";
+import LocalTime from "../../../components/LocalTime.astro";
+import { PODS_ENABLED } from "../../../lib/features";
 import { agendaHref, decisionsHref, revisitLabel, sortByPriority } from "../../../lib/agenda";
 import { currentUser, hasRole } from "../../../lib/auth";
 import {
@@ -49,7 +51,9 @@ const typeLabel = MEETING_TYPE_LABELS[note.meeting_type];
 const folder = note.circle_id && access.canEdit ? await getCoreResource(note.circle_id, "meeting_notes") : null;
 const back = note.circle_slug
   ? { href: `/stewards/circles/${note.circle_slug}?notes=${note.id}#meeting-notes`, label: `${note.circle_name} · Meeting notes` }
-  : { href: `/stewards/events#pods`, label: `Pod: ${note.pod_name ?? "pod"}` };
+  : PODS_ENABLED
+    ? { href: `/stewards/events#pods`, label: `Pod: ${note.pod_name ?? "pod"}` }
+    : { href: `/stewards/events`, label: "Events" };
 const fmtWhen = (iso: string) =>
   `${new Date(iso).toLocaleString("en-CA", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} UTC`;
 // Agenda and decisions from this meeting (Roadmap 8.1, 8.3). Circle notes only: pods have no agenda.
@@ -72,6 +76,8 @@ const otherCircles = canDecide && access.canEdit ? (await listCircles()).filter(
 const editedText = note.updated_by_name
   ? `Last edited by ${note.updated_by_name} on ${fmtWhen(note.updated_at)}`
   : "Made from the template, not edited yet";
+// Time zones (2026-12-21): times on this page are shown in the viewer's own zone.
+const editedPrefix = note.updated_by_name ? `Last edited by ${note.updated_by_name} on ` : "";
 ---
 <Base title={`${note.title} · Meeting notes`} active={note.circle_id ? "circles" : "events"} user={user}>
   <article
@@ -87,7 +93,13 @@ const editedText = note.updated_by_name
     <h1>{note.title}</h1>
     <div class="resource-page__meta">
       <span class="badge"><CommonsIcon name="notes" size={14} /> Meeting notes</span>
-      <span>{note.meeting_date}</span>
+      {note.event_starts_at ? (
+        <span data-meeting-when>
+          <LocalTime iso={note.event_starts_at} end={note.event_ends_at} format="range" />
+        </span>
+      ) : (
+        <span>{note.meeting_date}</span>
+      )}
       <span>{typeLabel}</span>
       <span class="badge" data-notes-visibility title="Follows the event’s audience">
         <CommonsIcon name={note.visibility === "circle" ? "lock" : "people"} size={14} />
@@ -102,14 +114,18 @@ const editedText = note.updated_by_name
         <a href={`/stewards/commons?circle=${note.circle_slug}&folder=${folder.id}`}>In the Commons: {folder.title}</a>
       )}
     </div>
-    <p class="meta notes-edited" data-notes-edited>{editedText}</p>
+    <p class="meta notes-edited" data-notes-edited>
+      {editedPrefix ? <>{editedPrefix}<LocalTime iso={note.updated_at} /></> : editedText}
+    </p>
 
     {access.canEdit ? (
       <>
         <p class="lede">
           {note.circle_id
             ? "Anyone in the circle can add to these notes; the Secretary leads as scribe. Changes save automatically."
-            : "Anyone in the pod can add to these notes. Changes save automatically."}
+            : PODS_ENABLED
+              ? "Anyone in the pod can add to these notes. Changes save automatically."
+              : "Changes save automatically."}
         </p>
         <div class="notes-tools" role="group" aria-label="Notes tools">
           {canDecide && (

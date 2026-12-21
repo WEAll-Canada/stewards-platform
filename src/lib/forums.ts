@@ -1,13 +1,18 @@
-// Forums (discussion boards) and outside chat links (Roadmap Phase 9a: 9.1, 9.2, 9.6). No SQL here:
-// shared by pages, API routes and db.ts.
+// Forums and outside chat links. No SQL here: shared by pages, API routes and db.ts.
 //
-// Decisions (src/docs/ROADMAP.md, Part D):
-// - Q9.1: admins create forums for the whole alliance or for any circle. Any member of a circle
-//   creates forums for that circle. The circle's named roles (Leader, Delegate, Facilitator,
-//   Secretary) and admins moderate: they hide posts and threads, edit or archive the forum.
-//   Whoever made a forum can also edit its name, description and chat links.
-// - Q9.2: a forum is for its circle's members only, or for all stewards. No public forums.
-//   Alliance-wide forums (no circle) are always for all stewards.
+// Client revisions (2026-12-21) — the model now:
+// - Every circle has ONE forum section, plus one Alliance-wide section (a `forums` row with
+//   is_section = 1). Old boards were turned into threads (migrations/0055_forum_sections.sql).
+// - Any member of a circle starts threads in its section; any steward starts threads in the
+//   Alliance-wide section. Stewards outside a circle can read its section and its public threads,
+//   and reply to public threads, but can't start threads there.
+// - Each thread is public (every steward) or private (that circle's members and site admins),
+//   chosen by whoever starts it; the starter and moderators can change it. Alliance-wide threads
+//   are always public.
+// - Moderators: the circle's leads (anyone holding a named role there) in their own section, and
+//   site admins everywhere. They edit, hide and delete any thread or post and change visibility.
+// - Every section starts with "General" (public) and "Circle chat" (private); Alliance-wide with
+//   "General".
 
 export const FORUM_VISIBILITIES = ["circle", "stewards"] as const;
 export type ForumVisibility = (typeof FORUM_VISIBILITIES)[number];
@@ -21,6 +26,27 @@ export function isForumVisibility(v: unknown): v is ForumVisibility {
   return typeof v === "string" && (FORUM_VISIBILITIES as readonly string[]).includes(v);
 }
 
+export const THREAD_VISIBILITIES = ["public", "private"] as const;
+export type ThreadVisibility = (typeof THREAD_VISIBILITIES)[number];
+
+export const THREAD_VISIBILITY_LABELS: Record<ThreadVisibility, string> = {
+  public: "Public · all stewards can read and reply",
+  private: "Private · circle members only",
+};
+
+export function isThreadVisibility(v: unknown): v is ThreadVisibility {
+  return typeof v === "string" && (THREAD_VISIBILITIES as readonly string[]).includes(v);
+}
+
+/** The Alliance-wide section's name. */
+export const ALLIANCE_SECTION_TITLE = "Alliance-wide";
+
+/** Starter threads every section gets (Alliance-wide gets only the public one). */
+export const STARTER_THREADS: { key: string; title: string; visibility: ThreadVisibility }[] = [
+  { key: "general", title: "General", visibility: "public" },
+  { key: "circle_chat", title: "Circle chat", visibility: "private" },
+];
+
 export const FORUM_TITLE_MAX = 120;
 export const FORUM_DESCRIPTION_MAX = 1000;
 export const THREAD_TITLE_MAX = 160;
@@ -28,8 +54,10 @@ export const CHAT_LABEL_MAX = 60;
 export const CHAT_LINKS_MAX = 6;
 /** Q9.5: a Commons item can be connected to several forums and threads, up to this many. */
 export const RESOURCE_FORUM_LINKS_MAX = 20;
+/** Most people one post can @mention. */
+export const MENTIONS_MAX = 20;
 
-/** The forum facts the access rules need. */
+/** The forum (section) facts the access rules need. */
 export type ForumForAccess = {
   circle_id: number | null;
   visibility: ForumVisibility;
@@ -37,35 +65,68 @@ export type ForumForAccess = {
   archived_at: string | null;
 };
 
-/** The viewer: their role in the forum's circle ("lead" = holds a named role there). */
+/** The viewer: their role in the section's circle ("lead" = holds a named role there). */
 export type ForumViewer = { id: number; isAdmin: boolean; circleRole: "member" | "lead" | null };
 
 export type ForumAccess = {
   canView: boolean;
-  /** Start threads and reply (not in archived forums). */
+  /** Start threads (circle members, admins; anyone in the Alliance-wide section). */
   canPost: boolean;
-  /** Hide and unhide posts and threads, archive the forum (named roles and admins). */
+  /** Edit, hide and delete any thread or post; change visibility (circle leads, admins). */
   canModerate: boolean;
-  /** Edit the name, description, audience and chat links (moderators and whoever made it). */
+  /** Edit the section's description and chat links (moderators). */
   canManage: boolean;
 };
 
+/** Access to a section (or, for old links, an old board). */
 export function forumAccess(forum: ForumForAccess, viewer: ForumViewer): ForumAccess {
   const member = viewer.circleRole !== null;
   const canView = viewer.isAdmin || forum.visibility === "stewards" || (forum.circle_id !== null && member);
   const canModerate = viewer.isAdmin || (forum.circle_id !== null && viewer.circleRole === "lead");
   return {
     canView,
-    canPost: canView && !forum.archived_at,
+    canPost: canView && !forum.archived_at && (forum.circle_id === null || member || viewer.isAdmin),
     canModerate,
-    canManage: canModerate || (canView && forum.created_by === viewer.id),
+    canManage: canModerate,
   };
 }
 
-/** Q9.1: no circle (the whole alliance) = admins only; a circle = its members or admins. */
+/** The thread facts the access rules need. */
+export type ThreadForAccess = { visibility: ThreadVisibility; created_by: number | null; hidden_at: string | null };
+
+export type ThreadAccess = {
+  canView: boolean;
+  canReply: boolean;
+  canModerate: boolean;
+  /** Change the title and public/private (the starter and moderators). */
+  canEdit: boolean;
+};
+
+/** Whether this person may read a thread with this visibility in this section. */
+export function canSeeThreadVisibility(
+  visibility: ThreadVisibility,
+  circleId: number | null,
+  viewer: { isAdmin: boolean; circleRole: "member" | "lead" | null },
+): boolean {
+  return visibility === "public" || circleId === null || viewer.isAdmin || viewer.circleRole !== null;
+}
+
+export function threadAccess(thread: ThreadForAccess, forum: ForumForAccess, viewer: ForumViewer): ThreadAccess {
+  const section = forumAccess(forum, viewer);
+  const hiddenOk = !thread.hidden_at || canSeeHidden(thread.created_by, viewer.id, section.canModerate);
+  const canView = section.canView && hiddenOk && canSeeThreadVisibility(thread.visibility, forum.circle_id, viewer);
+  return {
+    canView,
+    canReply: canView && !forum.archived_at && (!thread.hidden_at || section.canModerate),
+    canModerate: canView && section.canModerate,
+    canEdit: canView && (section.canModerate || (thread.created_by !== null && thread.created_by === viewer.id)),
+  };
+}
+
+/** Anyone signed in can start an Alliance-wide thread; a circle's members (and admins) in its section. */
 export function canCreateForum(circleId: number | null, viewer: ForumViewer): boolean {
-  if (viewer.isAdmin) return true;
-  return circleId !== null && viewer.circleRole !== null;
+  if (viewer.isAdmin || circleId === null) return true;
+  return viewer.circleRole !== null;
 }
 
 /** Who may see a hidden post or thread: moderators and the person who wrote it. */

@@ -2,6 +2,9 @@
 import Base from "../../layouts/Base.astro";
 import WeAllCircle from "../../components/WeAllCircle.astro";
 import DashFeedCard from "../../components/DashFeedCard.astro";
+import AssignedItems from "../../components/AssignedItems.astro";
+import LocalTime from "../../components/LocalTime.astro";
+import { PODS_ENABLED } from "../../lib/features";
 import { currentUser, hasRole } from "../../lib/auth";
 import {
   getDashboardBundle,
@@ -10,21 +13,21 @@ import {
   countPendingPods,
   getNotificationSummary,
   listEventsForUser,
-  listPendingAimsDomainFor,
   listPendingCircleInvitationsForUser,
   listEndedRoleTerms,
   listPendingCircleSetupsForUser,
   listUserCircles,
   listPollsWaitingFor,
   listAgendaSuggestionsToApprove,
-  listCommonsReviewsFor,
+  listPendingCommonsItemsFor,
   listRecentForumThreadsFor,
-  countPendingFaqSuggestions,
+  listPendingFaqSuggestions,
+  listPendingApplications,
+  listPendingCircleJoins,
   getOnboardingFacts,
 } from "../../lib/db";
 import MeetSuggestions from "../../components/MeetSuggestions.astro";
 import { onboardingHidden, onboardingSteps } from "../../lib/onboarding";
-import { NAMED_ROLE_LABELS, formatTermDate } from "../../lib/circle-roles";
 import { isToday, isUpcoming } from "../../lib/events";
 import { DASHBOARD_PANELS, panelInfo, type PanelKey } from "../../lib/dashboard-panels";
 
@@ -46,12 +49,12 @@ const circles = await listUserCircles(user.id);
 const nowMs = Date.now();
 const nowDate = new Date();
 
-// Alliance updates, Circle updates and Messages all come from the same bundle.
-const needsBundle = shows("alliance") || shows("circles") || shows("messages") || shows("assigned");
+// Updates and Messages come from the same bundle (already newest first).
+const needsBundle = shows("updates") || shows("messages");
 const dash = needsBundle ? await getDashboardBundle(user.id, isAdmin) : null;
 const ofKinds = (...kinds: string[]) => (dash?.activity ?? []).filter((a) => kinds.includes(a.kind));
-const allianceItems = ofKinds("alliance", "network").slice(0, 6);
-const circleItems = ofKinds("commons", "circle").slice(0, 6);
+// 2026-12-21: one combined Updates feed (Alliance news, new members, circles, Commons, forums).
+const updateItems = ofKinds("alliance", "network", "commons", "circle", "forum").slice(0, 10);
 const messageItems = ofKinds("message").slice(0, 6);
 
 // 10.2 Assigned items: everything waiting for this person (was "Circle notifications" and
@@ -60,20 +63,22 @@ const wantAssigned = shows("assigned");
 const pendingSetups = wantAssigned ? await listPendingCircleSetupsForUser(user.id) : [];
 const pendingInvites = wantAssigned ? await listPendingCircleInvitationsForUser(user.id) : [];
 const endedTerms = wantAssigned ? await listEndedRoleTerms(viewer) : [];
-const aimsDomainChanges = wantAssigned ? await listPendingAimsDomainFor(viewer) : [];
+// Purpose/Aim & Domain changes were retired with the new Circle details (2026-12-21).
+const aimsDomainChanges: { circle_name: string; circle_slug: string }[] = [];
 const eventApprovals = wantAssigned ? await listEventApprovalQueue(viewer) : [];
-// Pods (5.4) are approved by admins only.
-const pendingPods = wantAssigned && isAdmin ? await countPendingPods() : 0;
-const commonsReviews = wantAssigned ? await listCommonsReviewsFor(viewer) : [];
+// Pods (5.4) are approved by admins only (and hidden for now).
+const pendingPods = wantAssigned && isAdmin && PODS_ENABLED ? await countPendingPods() : 0;
+const commonsItems = wantAssigned ? await listPendingCommonsItemsFor(viewer) : [];
 const waitingPolls = wantAssigned || shows("polls") ? await listPollsWaitingFor(user.id) : [];
 const agendaToApprove = wantAssigned || shows("agenda") ? await listAgendaSuggestionsToApprove(viewer) : [];
 // 14.2 (Q14.1): suggested FAQ answers wait for an admin.
-const faqSuggestions = wantAssigned && isAdmin ? await countPendingFaqSuggestions() : 0;
-const pendingApplications = dash?.pendingApplications ?? 0;
-const pendingCircleJoins = dash?.pendingCircleJoins ?? 0;
+const faqSuggestions = wantAssigned && isAdmin ? await listPendingFaqSuggestions(viewer) : [];
+// Applications and circle join requests are reviewed by admins.
+const applications = wantAssigned && isAdmin ? await listPendingApplications() : [];
+const circleJoins = wantAssigned && isAdmin ? await listPendingCircleJoins() : [];
 const assignedCount =
-  pendingApplications +
-  pendingCircleJoins +
+  applications.length +
+  circleJoins.length +
   pendingSetups.length +
   pendingInvites.length +
   aimsDomainChanges.length +
@@ -82,8 +87,8 @@ const assignedCount =
   endedTerms.length +
   waitingPolls.length +
   agendaToApprove.length +
-  faqSuggestions +
-  commonsReviews.reduce((n, r) => n + r.waiting, 0);
+  faqSuggestions.length +
+  commonsItems.length;
 
 // Upcoming events. Paused and cancelled events (Q5.11) stay on the Events page but not here.
 const allUpcoming = shows("events")
@@ -119,6 +124,7 @@ const onboardingFacts = await getOnboardingFacts(user.id);
 const checklistHidden = onboardingHidden(onboardingFacts);
 const checklist = onboardingSteps(onboardingFacts);
 const checklistDone = checklist.filter((s) => s.done).length;
+const panelLabel = (key: PanelKey) => panelInfo(key).label;
 // Collapsed, the timeline shows only the next step to do; "Show all steps" opens every node.
 const nextStep = checklist.find((s) => !s.done) ?? null;
 ---
@@ -152,9 +158,22 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
   <section class="dash-tray" data-dash-tray hidden={!customizing} aria-labelledby="dash-tray-heading">
     <h2 id="dash-tray-heading">Customize your dashboard</h2>
     <p class="dash-tray__help">
-      Move panels with the arrows (or drag them), make them narrow or wide, and hide what you don’t need.
+      Drag panels to put them in the order you like, make them narrow or wide, and remove what you don’t need.
       Changes save straight away and only change your own dashboard.
     </p>
+    <h3>Your panels</h3>
+    <ol class="dash-tray__mine" data-dash-mine>
+      {visible.map((p) => (
+        <li class="dash-tray__mine-item" draggable="true" data-mine-item={p.key}>
+          <span class="dash-tray__grip" aria-hidden="true" title="Drag to move">⠿</span>
+          <span class="dash-tray__mine-label">{panelLabel(p.key)}</span>
+          <button type="button" class="link-button" data-mine-act="up" aria-label={`Move ${panelLabel(p.key)} earlier`}>↑</button>
+          <button type="button" class="link-button" data-mine-act="down" aria-label={`Move ${panelLabel(p.key)} later`}>↓</button>
+          <button type="button" class="link-button" data-mine-act="remove" aria-label={`Remove ${panelLabel(p.key)}`}>Remove</button>
+        </li>
+      ))}
+    </ol>
+    <p class="dash-tray__none" data-dash-mine-empty hidden={visible.length > 0}>No panels yet. Add some below.</p>
     <h3>Add a panel</h3>
     <ul class="dash-tray__list" data-dash-hidden-list>
       {DASHBOARD_PANELS.map((p) => {
@@ -192,7 +211,7 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
           {checklistDone === checklist.length ? "Hide checklist" : "Hide for now"}
         </button>
       </div>
-      <ol class="timeline" id="onboarding-timeline" data-onboarding-timeline data-expanded="false">
+      <ol class="timeline" id="onboarding-timeline" data-onboarding-timeline data-expanded="false" style={`--steps: ${checklist.length}`}>
         {checklist.map((step, i) => {
           const isNext = step.key === nextStep?.key;
           return (
@@ -224,9 +243,6 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
       >
         Show all steps
       </button>
-      <p class="onboarding__meet">
-        Want to meet people? <a href="/stewards/directory#meet">See stewards and pods who share your interests</a>.
-      </p>
       <p class="onboarding__status" role="status" data-onboarding-status></p>
     </section>
   )}
@@ -245,7 +261,7 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
           class:list={[
             "dpanel",
             `dpanel--${p.size}`,
-            { "feed-panel": p.key === "alliance", "events-rail": p.key === "events" },
+            { "feed-panel": p.key === "updates", "events-rail": p.key === "events" },
           ]}
           data-panel={p.key}
           data-size={p.size}
@@ -283,104 +299,33 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
               {assignedCount === 0 ? (
                 <p class="feed-empty">Nothing is waiting for you right now.</p>
               ) : (
-                <ul class="assigned__list">
-                  {pendingApplications > 0 && (
-                    <li><a href="/stewards/admin">{plural(pendingApplications, "application")}</a> waiting for review.</li>
-                  )}
-                  {pendingCircleJoins > 0 && (
-                    <li><a href="/stewards/admin">{plural(pendingCircleJoins, "circle request")}</a> waiting for review.</li>
-                  )}
-                  {pendingSetups.map((c) => (
-                    <li>
-                      You’ve been assigned to set up <strong>{c.name}</strong>.{" "}
-                      <a href={`/stewards/circles/${c.slug}/setup`}>Complete circle setup →</a>
-                    </li>
-                  ))}
-                  {pendingInvites.map((inv) => (
-                    <li>
-                      <strong>{inv.invited_by_name}</strong> invited you to join <strong>{inv.circle_name}</strong>.{" "}
-                      <a href="/stewards/circles#invitations">Review invitation →</a>
-                    </li>
-                  ))}
-                  {aimsDomainChanges.map((c) => (
-                    <li data-ad-waiting>
-                      A change to the Purpose/Aim &amp; Domain of <strong>{c.circle_name}</strong> is waiting for your approval.{" "}
-                      <a href={`/stewards/circles/${c.circle_slug}#aims-domain`}>Review →</a>
-                    </li>
-                  ))}
-                  {eventApprovals.length > 0 && (
-                    <li data-event-approvals>
-                      {eventApprovals.length === 1
-                        ? <>The event <strong>{eventApprovals[0].title}</strong> is waiting for your approval.</>
-                        : <>{eventApprovals.length} submitted events are waiting for your approval.</>}{" "}
-                      <a href="/stewards/events#approvals">Review →</a>
-                    </li>
-                  )}
-                  {pendingPods > 0 && (
-                    <li data-pod-approvals>
-                      {pendingPods === 1 ? "A new pod is" : `${pendingPods} new pods are`} waiting for your approval.{" "}
-                      <a href="/stewards/events#pods">Review →</a>
-                    </li>
-                  )}
-                  {waitingPolls.slice(0, 3).map((poll) => (
-                    <li data-assigned-poll={poll.id}>
-                      <strong>{poll.circle_name}</strong> asks for your input: {poll.question}{" "}
-                      <a href={`/stewards/polls/${poll.id}`}>Answer →</a>
-                    </li>
-                  ))}
-                  {waitingPolls.length > 3 && (
-                    <li>…and {plural(waitingPolls.length - 3, "more poll")}. Turn on the <strong>Polls waiting for me</strong> panel to see them all.</li>
-                  )}
-                  {agendaToApprove.length > 0 && (
-                    <li data-assigned-agenda>
-                      {agendaToApprove.length === 1
-                        ? <>The agenda topic <strong>{agendaToApprove[0].title}</strong> ({agendaToApprove[0].circle_name}) is waiting for your approval.</>
-                        : <>{agendaToApprove.length} suggested agenda topics are waiting for your approval.</>}{" "}
-                      <a href={`/stewards/circles/${agendaToApprove[0].circle_slug}/agenda#suggested-heading`}>Review →</a>
-                    </li>
-                  )}
-                  {faqSuggestions > 0 && (
-                    <li data-assigned-faq>
-                      {faqSuggestions === 1 ? "A suggested FAQ answer is" : `${faqSuggestions} suggested FAQ answers are`} waiting for your approval.{" "}
-                      <a href="/stewards/faq#suggestions">Review →</a>
-                    </li>
-                  )}
-                  {commonsReviews.map((r) => (
-                    <li data-assigned-commons={r.circle_slug}>
-                      {r.waiting === 1 ? "A Commons item" : `${r.waiting} Commons items`} in <strong>{r.circle_name}</strong>{" "}
-                      {r.waiting === 1 ? "is" : "are"} waiting for review.{" "}
-                      <a href={`/stewards/commons?circle=${r.circle_slug}`}>Review →</a>
-                    </li>
-                  ))}
-                  {endedTerms.map((t) => (
-                    <li>
-                      <strong>{t.display_name}</strong>’s term as {NAMED_ROLE_LABELS[t.role]} of <strong>{t.circle_name}</strong> ended{" "}
-                      {formatTermDate(t.term_ends_on)}.{" "}
-                      <a href={`/stewards/circles/${t.circle_slug}/edit#members`}>Renew or change →</a>
-                    </li>
-                  ))}
-                </ul>
+                <AssignedItems
+                  applications={applications}
+                  circleJoins={circleJoins}
+                  setups={pendingSetups}
+                  invites={pendingInvites}
+                  aimsDomainChanges={aimsDomainChanges}
+                  eventApprovals={eventApprovals}
+                  pendingPods={pendingPods}
+                  polls={waitingPolls}
+                  agenda={agendaToApprove}
+                  faqSuggestions={faqSuggestions}
+                  commonsItems={commonsItems}
+                  endedTerms={endedTerms}
+                />
               )}
             </div>
           )}
 
-          {p.key === "alliance" && (
+          {p.key === "updates" && (
             <>
-              <p class="dpanel__sub">What’s new across the Alliance</p>
-              {allianceItems.length === 0 ? (
-                <p class="feed-empty">No Alliance news yet. <a href="/stewards/directory">Browse the directory</a>.</p>
+              <p class="dpanel__sub">What’s new across the Alliance and in your circles</p>
+              {updateItems.length === 0 ? (
+                <p class="feed-empty">Nothing new yet. <a href="/stewards/directory">Browse the directory</a> or <a href="/stewards/circles">join a circle</a>.</p>
               ) : (
-                <ul class="feed-list">{allianceItems.map((item) => <li><DashFeedCard item={item} /></li>)}</ul>
+                <ul class="feed-list">{updateItems.map((item) => <li><DashFeedCard item={item} /></li>)}</ul>
               )}
             </>
-          )}
-
-          {p.key === "circles" && (
-            circleItems.length === 0 ? (
-              <p class="feed-empty">Nothing new in your circles yet. <a href="/stewards/circles">Join a circle</a>.</p>
-            ) : (
-              <ul class="feed-list">{circleItems.map((item) => <li><DashFeedCard item={item} /></li>)}</ul>
-            )
           )}
 
           {p.key === "messages" && (
@@ -502,7 +447,7 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
                             <span class="event-row__day">{parts.dayNum}</span>
                           </span>
                           <span class="event-row__body">
-                            <span class="event-row__time">{parts.time} UTC</span>
+                            <span class="event-row__time"><LocalTime iso={e.starts_at} format="time" eventTimeZone={e.time_zone} /></span>
                             <span class="event-row__title">{e.title}</span>
                             <span class="event-row__meta">
                               {e.circle_name ? (
@@ -537,6 +482,13 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
       );
     })}
   </div>
+
+  <dialog class="popup members-dialog" data-members-dialog aria-labelledby="members-dialog-title">
+    <h2 id="members-dialog-title" data-members-dialog-title>New members</h2>
+    <p class="meta">Click a name to see their profile.</p>
+    <ul class="members-dialog__list" data-members-dialog-list></ul>
+    <p class="members-dialog__actions"><button type="button" class="btn btn--quiet" data-members-dialog-close>Close</button></p>
+  </dialog>
 
   <script is:inline>
     // 14.1: open or close the timeline (remembered in this browser).
@@ -620,7 +572,7 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
     margin: var(--space-4) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--steps, 5), minmax(0, 1fr));
     position: relative;
   }
 
@@ -731,7 +683,7 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
 
   /* With everything done there's no next step: show the whole timeline. */
   .timeline[data-expanded="false"]:not(:has(.is-next)) {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--steps, 5), minmax(0, 1fr));
   }
 
   .timeline[data-expanded="false"]:not(:has(.is-next))::before {
@@ -1092,20 +1044,100 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
     text-decoration: underline;
   }
 
-  /* Assigned items (10.2) */
-  .assigned__list {
+  .members-dialog {
+    max-width: 28rem;
+  }
+
+  .members-dialog__list {
     list-style: none;
-    margin: 0;
+    margin: var(--space-3) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+    max-height: 60vh;
+    overflow: auto;
+  }
+
+  .members-dialog__person {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .members-dialog__open {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    background: none;
+    border: 0;
+    padding: var(--space-1);
+    font: inherit;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+  }
+
+  .members-dialog__open:hover {
+    background: var(--color-surface-subtle);
+  }
+
+  .members-dialog__open img {
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .members-dialog__mail {
+    background: none;
+    border: 1.5px solid var(--color-surface-subtle);
+    border-radius: var(--radius-sm);
+    padding: 0.2rem 0.6rem;
+    font-size: 1.1rem;
+    cursor: pointer;
+  }
+
+  .members-dialog__actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-4);
+  }
+
+  /* Customize: the list of panels you have, in order (drag, arrows or Remove). */
+  .dash-tray__mine {
+    list-style: none;
+    margin: 0 0 var(--space-4);
     padding: 0;
     display: grid;
     gap: var(--space-2);
   }
 
-  .assigned__list li {
+  .dash-tray__mine-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
     padding: 0.5rem 0.75rem;
+    border: 1.5px solid var(--color-surface-subtle);
     border-radius: var(--radius-sm);
-    background: var(--color-surface-subtle);
-    font-size: var(--text-sm);
+    background: var(--color-surface);
+    cursor: grab;
+  }
+
+  .dash-tray__mine-item.is-dragging {
+    opacity: 0.5;
+  }
+
+  .dash-tray__mine-item.is-drop-target {
+    border-color: var(--color-ink);
+  }
+
+  .dash-tray__mine-label {
+    flex: 1;
+    font-weight: 700;
+  }
+
+  .dash-tray__grip {
+    color: var(--color-muted);
   }
 
   /* Forums, polls, agenda */
@@ -1347,6 +1379,55 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
 </style>
 
 <script>
+  // New members cards (client request 2026-12-21): list who joined, each opening their profile
+  // (the profile pop-up has a Message button); the envelope messages them straight away.
+  {
+    const dialog = document.querySelector<HTMLDialogElement>("[data-members-dialog]");
+    const listEl = dialog?.querySelector<HTMLElement>("[data-members-dialog-list]");
+    const titleEl = dialog?.querySelector<HTMLElement>("[data-members-dialog-title]");
+    dialog?.querySelector("[data-members-dialog-close]")?.addEventListener("click", () => dialog.close());
+    document.addEventListener("click", (event) => {
+      const card = (event.target as HTMLElement).closest<HTMLElement>("[data-members]");
+      if (!card || !dialog || !listEl) return;
+      const people = JSON.parse(card.dataset.members || "[]") as { id: number; name: string; avatarSrc: string }[];
+      if (titleEl) titleEl.textContent = card.dataset.membersTitle || "New members";
+      listEl.replaceChildren(
+        ...people.map((person) => {
+          const li = document.createElement("li");
+          li.className = "members-dialog__person";
+          const open = document.createElement("button");
+          open.type = "button";
+          open.className = "members-dialog__open";
+          open.dataset.profileId = String(person.id);
+          const img = document.createElement("img");
+          img.src = person.avatarSrc;
+          img.alt = "";
+          img.width = 36;
+          img.height = 36;
+          const name = document.createElement("span");
+          name.textContent = person.name;
+          open.append(img, name);
+          open.addEventListener("click", () => dialog.close());
+          const mail = document.createElement("button");
+          mail.type = "button";
+          mail.className = "members-dialog__mail";
+          mail.setAttribute("aria-label", `Message ${person.name}`);
+          mail.title = `Message ${person.name}`;
+          mail.textContent = "✉";
+          mail.addEventListener("click", () => {
+            dialog.close();
+            document.dispatchEvent(
+              new CustomEvent("message-popup:open", { detail: { id: person.id, name: person.name, avatarSrc: person.avatarSrc } }),
+            );
+          });
+          li.append(open, mail);
+          return li;
+        }),
+      );
+      dialog.showModal();
+    });
+  }
+
   // Roadmap 5.9: RSVP from the dashboard without leaving the page.
   document.querySelectorAll<HTMLButtonElement>("[data-rsvp-quick]").forEach((button) => {
     button.addEventListener("click", async () => {
@@ -1428,12 +1509,82 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
     toggle.addEventListener("click", () => setCustomizing(!grid.classList.contains("is-customizing")));
     if (grid.classList.contains("is-customizing")) setCustomizing(true);
 
+    const mine = tray.querySelector<HTMLElement>("[data-dash-mine]");
+    const mineItems = () => Array.from(mine?.querySelectorAll<HTMLElement>("[data-mine-item]") ?? []);
+
     const refreshTray = () => {
       const hidden = new Set(layout.filter((s) => s.hidden).map((s) => s.key));
       tray.querySelectorAll<HTMLElement>("[data-tray-item]").forEach((li) => (li.hidden = !hidden.has(li.dataset.trayItem!)));
       const none = tray.querySelector<HTMLElement>("[data-dash-none-hidden]");
       if (none) none.hidden = hidden.size > 0;
+      // "Your panels" follows the dashboard's order.
+      if (mine) {
+        const items = new Map(mineItems().map((li) => [li.dataset.mineItem!, li]));
+        for (const el of panels()) {
+          const li = items.get(el.dataset.panel!);
+          if (li) mine.append(li);
+          items.delete(el.dataset.panel!);
+        }
+        items.forEach((li) => li.remove());
+        const empty = tray.querySelector<HTMLElement>("[data-dash-mine-empty]");
+        if (empty) empty.hidden = mineItems().length > 0;
+      }
     };
+
+    // Put the dashboard's panels in the order of "Your panels".
+    const applyMineOrder = () => {
+      const byKey = new Map(panels().map((el) => [el.dataset.panel!, el]));
+      for (const li of mineItems()) {
+        const el = byKey.get(li.dataset.mineItem!);
+        if (el) grid.append(el);
+      }
+    };
+
+    mine?.addEventListener("click", async (ev) => {
+      const button = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-mine-act]");
+      if (!button || !mine) return;
+      const li = button.closest<HTMLElement>("[data-mine-item]")!;
+      const act = button.dataset.mineAct;
+      if (act === "up" && li.previousElementSibling) mine.insertBefore(li, li.previousElementSibling);
+      else if (act === "down" && li.nextElementSibling) mine.insertBefore(li.nextElementSibling, li);
+      else if (act === "remove") {
+        grid.querySelector<HTMLElement>(`[data-panel="${li.dataset.mineItem}"]`)?.remove();
+        li.remove();
+      } else return;
+      applyMineOrder();
+      if (button.isConnected) button.focus();
+      if (await save(readLayout())) refreshTray();
+    });
+
+    let draggedMine: HTMLElement | null = null;
+    mine?.addEventListener("dragstart", (ev) => {
+      draggedMine = (ev.target as HTMLElement).closest<HTMLElement>("[data-mine-item]");
+      if (!draggedMine) return;
+      draggedMine.classList.add("is-dragging");
+      ev.dataTransfer?.setData("text/plain", draggedMine.dataset.mineItem!);
+    });
+    mine?.addEventListener("dragover", (ev) => {
+      if (!draggedMine) return;
+      const over = (ev.target as HTMLElement).closest<HTMLElement>("[data-mine-item]");
+      if (!over || over === draggedMine) return;
+      ev.preventDefault();
+      mineItems().forEach((li) => li.classList.toggle("is-drop-target", li === over));
+    });
+    mine?.addEventListener("drop", async (ev) => {
+      if (!draggedMine || !mine) return;
+      const over = (ev.target as HTMLElement).closest<HTMLElement>("[data-mine-item]");
+      if (!over || over === draggedMine) return;
+      ev.preventDefault();
+      const all = mineItems();
+      mine.insertBefore(draggedMine, all.indexOf(draggedMine) > all.indexOf(over) ? over : over.nextElementSibling);
+      applyMineOrder();
+      await save(readLayout());
+    });
+    mine?.addEventListener("dragend", () => {
+      draggedMine?.classList.remove("is-dragging");
+      draggedMine = null;
+      mineItems().forEach((li) => li.classList.remove("is-drop-target"));
+    });
 
     grid.addEventListener("click", async (ev) => {
       const button = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-panel-tools] button[data-act]");
@@ -1503,7 +1654,7 @@ const nextStep = checklist.find((s) => !s.done) ?? null;
       const all = panels();
       const before = all.indexOf(dragged) > all.indexOf(over) ? over : over.nextElementSibling;
       grid.insertBefore(dragged, before);
-      await save(readLayout());
+      if (await save(readLayout())) refreshTray();
     });
     grid.addEventListener("dragend", () => {
       dragged?.classList.remove("is-dragging");

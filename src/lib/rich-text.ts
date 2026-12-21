@@ -8,9 +8,11 @@
 // - tags are re-balanced so nothing leaks out of the box
 // Call it before saving AND before showing, so older or hand-edited rows stay safe too.
 
-const ALLOWED = new Set(["p", "br", "strong", "em", "u", "h3", "h4", "ul", "ol", "li", "blockquote", "a"]);
+// 2026-12-21: also img (pictures in circle About text and Text / Photo widgets), with a safe src
+// (http, https or this site) and alt only.
+const ALLOWED = new Set(["p", "br", "strong", "em", "u", "h3", "h4", "ul", "ol", "li", "blockquote", "a", "img"]);
 const RENAME: Record<string, string> = { b: "strong", i: "em", h1: "h3", h2: "h3", h5: "h4", h6: "h4", div: "p" };
-const VOID = new Set(["br"]);
+const VOID = new Set(["br", "img"]);
 /** Tags whose contents are dropped too, not just the tag. */
 const DROP_WITH_CONTENT = new Set([
   "script", "style", "iframe", "object", "embed", "template", "noscript", "textarea", "select",
@@ -62,6 +64,20 @@ function hrefFrom(attrs: string): string | null {
   return safeHref(m[1] ?? m[2] ?? m[3] ?? "");
 }
 
+function attrFrom(attrs: string, attr: string): string | null {
+  const m = attrs.match(new RegExp(`(?:^|\\s)${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`, "i"));
+  return m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? "") : null;
+}
+
+/** A picture's address, or null: only http(s) and paths on this site (no data: or javascript:). */
+function imgSrcFrom(attrs: string): string | null {
+  const raw = attrFrom(attrs, "src");
+  if (!raw) return null;
+  const src = raw.replace(/[\u0000-\u0020\u007f-\u009f]/g, "");
+  if (/^https?:\/\//i.test(src) || /^\/(?!\/)/.test(src)) return src;
+  return null;
+}
+
 const MAX_DEPTH = 20;
 
 export function cleanRichText(input: string): string {
@@ -103,6 +119,14 @@ export function cleanRichText(input: string): string {
       if (!VOID.has(name)) closeTo(name);
       continue;
     }
+    if (name === "img") {
+      const src = imgSrcFrom(m[2] ?? "");
+      if (src) {
+        const alt = (attrFrom(m[2] ?? "", "alt") ?? "").slice(0, 200);
+        out.push(`<img src="${escapeText(src)}" alt="${escapeText(alt)}" loading="lazy">`);
+      }
+      continue;
+    }
     if (VOID.has(name)) {
       out.push(`<${name}>`);
       continue;
@@ -126,7 +150,9 @@ export function cleanRichText(input: string): string {
   return out
     .join("")
     .replace(/<a>([\s\S]*?)<\/a>/g, "$1")
-    .replace(/<(p|h3|h4|li|blockquote|strong|em|u)>(\s|<br>|&nbsp;)*<\/\1>/g, "")
+    .replace(/<(p|h3|h4|blockquote|strong|em|u)>(\s|<br>|&nbsp;)*<\/\1>/g, "")
+    // An empty bullet the writer left (<li><br></li>, like the About this circle starter text) stays.
+    .replace(/<li>(\s|&nbsp;)*<\/li>/g, "")
     .replace(/<(ul|ol)>\s*<\/\1>/g, "")
     .trim();
 }
